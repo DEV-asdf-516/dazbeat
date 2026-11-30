@@ -4,7 +4,7 @@ import { defineConfig } from 'vitest/config';
 export default defineConfig({
   test: {
     environment: 'node',
-    include: ['tests/pocketbase/integration/**/*.test.ts'],
+    include: ['tests/pocketbase/integration/**/*.test.ts', 'tests/deploy/integration/**/*.test.ts'],
     globalSetup: ['tests/pocketbase/integration/globalSetup.ts'],
     passWithNoTests: false,
     clearMocks: true,

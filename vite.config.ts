@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { build, defineConfig } from 'vite';
+import { readPublicAssetVersions } from './publicAssetVersions.js';
 import { en } from './src/i18n/messages/en.js';
 import { ja } from './src/i18n/messages/ja.js';
 import { ko } from './src/i18n/messages/ko.js';
@@ -47,7 +48,9 @@ const APP_VERSION = packageJson.version;
 export default defineConfig({
   define: {
     __APP_VERSION__: JSON.stringify(APP_VERSION),
+    __PUBLIC_ASSET_VERSIONS__: JSON.stringify(await readPublicAssetVersions()),
   },
+  build: { assetsDir: 'bundle' },
   // 내부망 기기가 IP 가 바뀌어도 접속하도록 PocketBase 를 같은 출처로 넘긴다.
   // Host 를 유지해야 출처 검사가 같은 호스트로 본다.
   server: {

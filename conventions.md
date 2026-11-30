@@ -30,6 +30,7 @@
 - `pbQuery.ts` `where`·`select`(fields·expand)·`ne`·`like`·`backRelation`·`asc`·`desc`(정렬 키): 필터·fields·expand 문자열.
 - `pbSql.ts` `column`·`columns`·`columnAs`·`orderTerms`·`joinOn`: 조인한 dbx 쿼리의 열·ON·조건·정렬 이름.
 - `pbCollections.ts`: 컬렉션 spec(이름 + 조회에 쓰는 필드). 새 필드로 조회하면 여기에 추가한다.
+- `publicAsset.ts` `publicAssetUrl`(빌드 때 정한 내용 해시를 `?v=` 로 붙임): `public/assets` 의 `/assets/…` 문자열 직접 사용.
 
 ### 2.2 순수·I/O 폴더
 
@@ -67,6 +68,10 @@ Phaser 씬과 UI. `backend/`·`createI18n.ts`를 import하지 않고 `src/main.t
   - `service.ts`: 판단과 흐름(repository 결과를 해석·거절하는 `load*`).
   - export 함수 이름의 동사는 `eslint.config.mjs`의 `LIB_FUNCTION_VERBS`. 새 동사는 기존 동사로 안 될 때만 더한다.
 - `seed/`: 로컬 개발용 시드.
+
+### 2.6 `deploy/`
+
+- 운영 배포 구성(compose, Caddy, 배포 스크립트). 앱 코드를 import 하지 않고, 스크립트는 bash 3.2 와 GNU, BSD 공통 도구만 써서 `bash <경로>` 로 부른다.
 
 ## 3. Phaser 화면 (`src/game/`)
 
@@ -226,3 +231,4 @@ Phaser 씬과 UI. `backend/`·`createI18n.ts`를 import하지 않고 `src/main.t
 ## 8. 안전
 
 - 비밀값은 `.env`에 두고 커밋하지 않는다. `.env` 변수 이름은 `.env.example`에 값 없이 기록하고, 서버 훅 변수(`DAZBEAT_`)는 docker-compose.yml에서 설정하되 비밀값은 `.env`에서 받아 넘긴다.
+- 서버 비밀값은 서버의 `/etc/dazbeat/.env` 에 두고 이름은 `deploy/.env.example` 에 값 없이 적는다.

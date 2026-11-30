@@ -1,6 +1,6 @@
 import { requireDefined } from '../../../src/invariant.js';
 import type { DbApp, JsvmRuntime, JsvmSecurity, TransactionalApp } from '../jsvm.js';
-import type { RejoinBlockKeys } from './dto.js';
+import type { RejoinBlockKeys, SignInEmail } from './dto.js';
 import {
   deleteUser,
   hasUnknownKeyRows,
@@ -32,6 +32,22 @@ export type RejoinCheck =
       readonly code:
         'rejoin_block_unavailable' | 'account_identity_missing' | 'account_rejoin_blocked';
     };
+
+export type SignInCheck =
+  | { readonly kind: 'allowed' }
+  | { readonly kind: 'rejected'; readonly code: 'sign_in_not_allowed' };
+
+export function checkSignInAllowed(
+  allowedEmails: readonly SignInEmail[],
+  email: SignInEmail,
+): SignInCheck {
+  return allowedEmails.length === 0 || allowedEmails.includes(email)
+    ? { kind: 'allowed' }
+    : {
+        kind: 'rejected',
+        code: 'sign_in_not_allowed',
+      };
+}
 
 function keyIdOf(security: JsvmSecurity, key: string): string {
   return security.hs256(KEY_ID_TEXT, key);

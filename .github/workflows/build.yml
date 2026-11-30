@@ -1,0 +1,60 @@
+name: build
+
+on:
+  push:
+    branches:
+      - test
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Deployment environment
+        required: true
+        type: choice
+        options:
+          - test
+          - production
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.event_name == 'push' && 'test' || inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm run format:check
+      - run: npm test
+      - run: npm run test:integration
+
+  build:
+    needs: check
+    runs-on: ubuntu-24.04
+    environment: ${{ github.event_name == 'push' && 'test' || inputs.environment }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: bash deploy/package.sh ${{ github.event_name == 'push' && 'test' || inputs.environment }} "$RUNNER_TEMP/release"
+        env:
+          VITE_POCKETBASE_URL: ${{ vars.VITE_POCKETBASE_URL }}
+          VITE_PRIVACY_POLICY_URL: ${{ vars.VITE_PRIVACY_POLICY_URL }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dazbeat-${{ github.event_name == 'push' && 'test' || inputs.environment }}
+          path: ${{ runner.temp }}/release
+          retention-days: 30
+          if-no-files-found: error

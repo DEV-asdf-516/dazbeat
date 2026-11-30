@@ -1,5 +1,6 @@
 import Phaser from 'phaser';
 import { requireDefined } from '../../../invariant.js';
+import { publicAssetUrl } from '../../../publicAsset.js';
 import type { CelestialAtlasId, CelestialCatalog } from '../../celestial/state/celestialCatalog.js';
 import { GAME_WIDTH } from '../../app/config.js';
 import { addLight } from '../../ui/view/textures/lightTextures.js';
@@ -29,12 +30,12 @@ const ENDING_STREAK_FADE_DELAY_MS = 520;
 const ENDING_STREAK_FADE_MS = 900;
 const CLEAR_STREAK = {
   key: 'ending-streak',
-  url: '/assets/ui/gameplay/ending-streak.png',
+  url: publicAssetUrl('/assets/ui/gameplay/ending-streak.png'),
 } as const;
 // 곱하기 tint 로는 은청색 빛줄기가 금색이 되지 않아 금색으로 섞은 이미지를 따로 둔다.
 const FULL_COMBO_STREAK = {
   key: 'ending-streak-gold',
-  url: '/assets/ui/gameplay/ending-streak-gold.png',
+  url: publicAssetUrl('/assets/ui/gameplay/ending-streak-gold.png'),
 } as const;
 const CLEAR_LETTER_SPACING_PX = 6;
 const FULL_COMBO_SPARKLE_IDS = [

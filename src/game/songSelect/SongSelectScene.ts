@@ -1,5 +1,6 @@
 import type { i18n as I18n } from 'i18next';
 import Phaser from 'phaser';
+import { publicAssetUrl } from '../../publicAsset.js';
 import { YouTubePlayer, loadYouTubeIframeApi } from '../../audio/YouTubePlayer.js';
 import type { CelestialAtlasId } from '../celestial/state/celestialCatalog.js';
 import type { CelestialCatalog } from '../celestial/state/celestialCatalog.js';
@@ -295,7 +296,7 @@ const ROW_TOP_RANK_RIGHT_X_PX = 690;
 const ROW_TOP_RANK_NUMBER_SIZE_PX = 34;
 const ROW_TITLE_TOP_RANK_GAP_PX = 24;
 const RANKING_ICON_TEXTURE_KEY = 'ui:song-select-ranking';
-const RANKING_ICON_PATH = '/assets/ui/songSelect/ranking.png';
+const RANKING_ICON_PATH = publicAssetUrl('/assets/ui/songSelect/ranking.png');
 const RANKING_ICON_SIZE_PX = 48;
 const RANKING_ICON_GAP_PX = 16;
 const RANKING_TRAILING_WIDTH_PX = RANKING_ICON_GAP_PX + RANKING_ICON_SIZE_PX;

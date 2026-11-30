@@ -1,5 +1,6 @@
 import type Phaser from 'phaser';
 import type { AchievementCatalog } from '../../../../data/achievements.js';
+import { publicAssetUrl } from '../../../../publicAsset.js';
 import { GOOGLE_SIGN_IN_LABEL } from '../../state/accountIdentity.js';
 import type { AccountIdentity, AccountPanelButton } from '../../state/accountIdentity.js';
 import type { ButtonAppearance, ButtonView } from '../../state/buttonPointer.js';
@@ -55,7 +56,7 @@ const UNDERLINE_LOOK = {
 const CARD_ICON_SIZE_PX = 32;
 export const GOOGLE_ICON_IMAGE = {
   key: 'ui:google-g',
-  url: '/assets/ui/google-g.svg',
+  url: publicAssetUrl('/assets/ui/google-g.svg'),
 } as const;
 export const GOOGLE_ICON_SIZE_PX = 48;
 const CARD_ICON_GAP_PX = 20;

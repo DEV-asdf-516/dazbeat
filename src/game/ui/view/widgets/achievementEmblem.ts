@@ -1,4 +1,5 @@
 import type Phaser from 'phaser';
+import { publicAssetUrl } from '../../../../publicAsset.js';
 import type {
   AchievementCatalog,
   AchievementCategory,
@@ -169,7 +170,6 @@ const ALBUM_FRAMES: Readonly<Record<string, AlbumFrame>> = {
     glyphY: 0.49,
   },
 };
-const ALBUM_FRAME_URL_PREFIX = '/assets/ui/achievement/discography/';
 const ALBUM_GLYPH_SCALE = 0.725;
 // 원형 틀과 같은 기호 그림을 쓰려고 paintChartsSymbol 의 기호 중심을 기준으로 줄인다.
 const ALBUM_GLYPH_PIVOT: Point = [50, 45];
@@ -187,7 +187,7 @@ export function queueAchievementEmblemLoads(scene: Phaser.Scene): void {
     scene,
     Object.values(ALBUM_FRAMES).map((frame) => ({
       key: albumFrameTextureKey(frame),
-      url: `${ALBUM_FRAME_URL_PREFIX}${frame.fileName}.png`,
+      url: publicAssetUrl(`/assets/ui/achievement/discography/${frame.fileName}.png`),
     })),
     'achievement album frame',
   );
