@@ -269,6 +269,15 @@ fi
     expect(existsSync(join(deployRoot, '.deploy.lock'))).toBe(false);
   });
 
+  it('activates a test release that allows every Google account to sign in', async () => {
+    await writeServerEnvironment({ signInAllowedEmails: '' });
+
+    const result = await runActivate(NEW_RELEASE_ID);
+
+    expect(result.code).toBe(0);
+    expect(await readlink(join(deployRoot, 'current'))).toBe(`releases/${NEW_RELEASE_ID}`);
+  });
+
   it('does not create another backup when the release is already active', async () => {
     expect((await runActivate(NEW_RELEASE_ID)).code).toBe(0);
     const backupsBefore = await backupNames();
