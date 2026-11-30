@@ -119,8 +119,8 @@ validate_release() {
     return 1
   fi
   if [ "$server_environment" = test ]; then
-    if [ -z "$allowed_client_ips" ] || [ -z "$sign_in_allowed_emails" ]; then
-      echo "Test servers require both access allowlists." >&2
+    if [ -z "$allowed_client_ips" ]; then
+      echo "Test servers require a client IP allowlist." >&2
       return 1
     fi
   elif [ -n "$allowed_client_ips" ] || [ -n "$sign_in_allowed_emails" ]; then
