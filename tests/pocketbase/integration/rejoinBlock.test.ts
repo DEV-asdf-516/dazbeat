@@ -37,7 +37,7 @@ interface OAuthServer {
   tempDir: string;
 }
 
-async function startOAuthServer(keys: KeyEnv): Promise<OAuthServer> {
+async function startOAuthServer(keys: KeyEnv, allowedEmails = ''): Promise<OAuthServer> {
   const dir = await createTempDir('rejoin-block');
   // Changing the users OAuth settings or deleting a collection makes PocketBase write automigrate
   // files, so they go to a copy.
@@ -46,8 +46,9 @@ async function startOAuthServer(keys: KeyEnv): Promise<OAuthServer> {
   const server = await startPocketBase({
     dataDir: join(dir, 'data'),
     migrationsDir,
-    // Both variables are always given so the developer's shell values never leak in.
+    // These variables are always given so the developer's shell values never leak in.
     env: {
+      DAZBEAT_SIGN_IN_ALLOWED_EMAILS: allowedEmails,
       DAZBEAT_REJOIN_BLOCK_HMAC_KEY: keys.current,
       DAZBEAT_REJOIN_BLOCK_HMAC_RETIRED_KEYS: keys.retired ?? '',
     },
@@ -133,8 +134,8 @@ async function expectRejected(
 
 const instances: OAuthServer[] = [];
 
-async function startSeparate(keys: KeyEnv): Promise<OAuthServer> {
-  const instance = await startOAuthServer(keys);
+async function startSeparate(keys: KeyEnv, allowedEmails = ''): Promise<OAuthServer> {
+  const instance = await startOAuthServer(keys, allowedEmails);
   instances.push(instance);
   return instance;
 }
@@ -254,6 +255,35 @@ describe('Google OAuth rejoin block', () => {
 
     await superuser.collection('_externalAuths').delete(link.id);
     expect(await countLinks(superuser, identity.sub)).toBe(0);
+  });
+});
+
+describe('Google OAuth sign-in allowlist', () => {
+  it('normalizes allowed emails and rejects other accounts without creating records', async () => {
+    const instance = await startSeparate(
+      { current: REJOIN_TEST_KEY },
+      ' Allowed@Example.com , second@example.com ',
+    );
+    const { superuser } = instance.server;
+    const allowed = {
+      ...newIdentity(),
+      email: 'allowed@example.com',
+    };
+
+    const first = await signIn(instance, allowed);
+    const again = await signIn(instance, allowed);
+
+    expect(first.token).not.toBe('');
+    expect(again.record.id).toBe(first.record.id);
+    expect(await countUsers(superuser, allowed.email)).toBe(1);
+    expect(await countLinks(superuser, allowed.sub)).toBe(1);
+
+    const rejected = newIdentity();
+
+    await expectRejected(signIn(instance, rejected), 403, 'sign_in_not_allowed');
+
+    expect(await countUsers(superuser, rejected.email)).toBe(0);
+    expect(await countLinks(superuser, rejected.sub)).toBe(0);
   });
 });
 

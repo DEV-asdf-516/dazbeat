@@ -1,4 +1,5 @@
 import Phaser from 'phaser';
+import { publicAssetUrl } from '../../../../publicAsset.js';
 import type { CelestialCatalog } from '../../../celestial/state/celestialCatalog.js';
 import { addCelestialSprite, playCelestialOnce } from '../../../celestial/view/celestialSprites.js';
 import type { CelestialTextureUse } from '../../../celestial/view/celestialSprites.js';
@@ -21,7 +22,7 @@ const LOGO_GLINT_POSITION_PX = {
 const CHARACTER_TEXTURE_KEY = 'ui:dazbee-constellation';
 export const TITLE_CHARACTER_IMAGE = {
   key: CHARACTER_TEXTURE_KEY,
-  url: '/assets/ui/main/dazbee-constellation-lineart.png',
+  url: publicAssetUrl('/assets/ui/main/dazbee-constellation-lineart.png'),
 } as const;
 const CHARACTER_CENTER_PX = {
   x: 1400,

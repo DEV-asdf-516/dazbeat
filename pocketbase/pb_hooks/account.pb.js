@@ -43,19 +43,31 @@ routerAdd(
   $apis.bodyLimit(4096),
 );
 
-// 기존 로그인, 이메일로 기존 계정에 연결, 신규 가입 모두 이 확인을 지난다. 확인과 e.next() 를 한
-// 트랜잭션에 두어 계정 삭제와 끼어들지 못하게 한다.
+// 기존 로그인, 이메일로 기존 계정에 연결, 신규 가입 모두 허용 목록과 재가입 차단 확인을 지난다.
+// 재가입 차단 확인과 e.next() 를 한 트랜잭션에 두어 계정 삭제와 끼어들지 못하게 한다.
 onRecordAuthWithOAuth2Request((e) => {
-  const { parseRejoinBlockKeys, InvalidRejoinBlockKeysError, ACCOUNT_REJECTIONS } = require(
-    `${__hooks}/lib/account/dto.cjs`,
-  );
-  const { checkRejoin } = require(`${__hooks}/lib/account/service.cjs`);
+  const {
+    parseRejoinBlockKeys,
+    parseSignInAllowedEmails,
+    parseSignInEmail,
+    InvalidRejoinBlockKeysError,
+    ACCOUNT_REJECTIONS,
+  } = require(`${__hooks}/lib/account/dto.cjs`);
+  const { checkRejoin, checkSignInAllowed } = require(`${__hooks}/lib/account/service.cjs`);
   const reject = (code) =>
     e.json(ACCOUNT_REJECTIONS[code].status, {
       status: ACCOUNT_REJECTIONS[code].status,
       code,
       message: ACCOUNT_REJECTIONS[code].message,
     });
+
+  const signInCheck = checkSignInAllowed(
+    parseSignInAllowedEmails($os.getenv('DAZBEAT_SIGN_IN_ALLOWED_EMAILS')),
+    parseSignInEmail(e.oAuth2User.email),
+  );
+  if (signInCheck.kind === 'rejected') {
+    return reject(signInCheck.code);
+  }
 
   let keys;
   try {

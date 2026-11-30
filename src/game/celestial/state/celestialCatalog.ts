@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { toParseIssue } from '../../../data/parseIssue.js';
+import { publicAssetUrl } from '../../../publicAsset.js';
 
 /** 화면 코드가 id 마다 종류(이미지·정적·animation)에 기대므로 이 분류는 코드 쪽 계약이고, 로드할 때 manifest 와 정확히 같은지 확인한다. */
 const IMAGE_ROLE_IDS = ['R01', 'R02', 'R03', 'R05', 'R50'] as const;
@@ -114,7 +115,7 @@ export interface CelestialCatalog {
   nodeOnlyFinish: readonly CelestialSequenceStep[];
 }
 
-const MANIFEST_URL = '/assets/ui/celestial-manifest.json';
+const MANIFEST_URL = publicAssetUrl('/assets/ui/celestial-manifest.json');
 const PUBLIC_PREFIX = 'public/';
 const FINISH_SEQUENCE = 'constellation-finish';
 const ATLAS_FAMILIES = ['S', 'A', 'C', 'G', 'R', 'T'] as const;
@@ -285,7 +286,7 @@ function toUrl(filePath: string): string {
   if (!filePath.startsWith(PUBLIC_PREFIX)) {
     throw invalid(MANIFEST_URL, `path ${filePath} does not start with ${PUBLIC_PREFIX}`);
   }
-  return `/${filePath.slice(PUBLIC_PREFIX.length)}`;
+  return publicAssetUrl(`/${filePath.slice(PUBLIC_PREFIX.length)}`);
 }
 
 function textureKeyOf(url: string): string {

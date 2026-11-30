@@ -1,6 +1,7 @@
 import type { i18n as I18n } from 'i18next';
 import Phaser from 'phaser';
 import type { AchievementCatalog } from '../../data/achievements.js';
+import { publicAssetUrl } from '../../publicAsset.js';
 import type { LocalSave } from '../../storage/LocalSave.js';
 import type { CelestialCatalog } from '../celestial/state/celestialCatalog.js';
 import { parseLanguage } from '../../i18n/language.js';
@@ -135,13 +136,13 @@ const MENU_FOCUS_HALO_ID = 'R29';
 const MENU_FOCUS_NODE_X_PX = QUIET_PADDING_PX.xPx - LIST_ROW.nodeOffsetXPx;
 const YOUTUBE_URL = 'https://www.youtube.com/@dazbeeee';
 const YOUTUBE_ICON_TEXTURE_KEY = 'ui:youtube';
-const YOUTUBE_ICON_PATH = '/assets/ui/youtube.svg';
+const YOUTUBE_ICON_PATH = publicAssetUrl('/assets/ui/youtube.svg');
 const YOUTUBE_ICON_SIZE_PX = 54;
 // youtube.svg 는 80 칸 높이에서 빨간 몸통이 64 칸에서 끝나, 그 바닥을 CONTROLS 기준선에 맞춘다.
 const YOUTUBE_ICON_BODY_BOTTOM_RATIO = 64 / 80;
 const NOTICE_ICON_IMAGE = {
   key: 'ui:notice',
-  url: '/assets/ui/main/notice.png',
+  url: publicAssetUrl('/assets/ui/main/notice.png'),
 } as const;
 const NOTICE_ICON_SIZE_PX = 48;
 const NOTICE_YOUTUBE_GAP_PX = 4;

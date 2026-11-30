@@ -1,5 +1,6 @@
 import type { i18n as I18n } from 'i18next';
 import Phaser from 'phaser';
+import { publicAssetUrl } from '../../publicAsset.js';
 import { ACHIEVEMENT_SETS } from '../../data/achievements.js';
 import type {
   AchievementCatalog,
@@ -248,7 +249,7 @@ const FEATURED_CENTER_Y_PX = 256;
 const FEATURED_EMBLEM_SIZE_PX = 40;
 const FEATURED_NAME_GAP_PX = 12;
 const PEN_TEXTURE_KEY = 'ui:profile-pen';
-const PEN_PATH = '/assets/ui/profile/pen.png';
+const PEN_PATH = publicAssetUrl('/assets/ui/profile/pen.png');
 const PEN_SIZE_PX = 24;
 const GROUP_TITLE_WEIGHT = 700;
 const SUMMARY_TAB_LABEL_KEYS = {
