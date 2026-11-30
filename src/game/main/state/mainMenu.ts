@@ -27,8 +27,18 @@ import {
 import type { ControlsButton, ControlsPanel } from '../../app/controlsGuide.js';
 import { readAccelerationNoticeKey } from './accelerationNotice.js';
 import type { AccelerationNotice } from './accelerationNotice.js';
-import { NOTICE_VIEWPORT_HEIGHT_PX } from './noticeBoard.js';
-import type { NoticeBoard, NoticeFeed } from './noticeBoard.js';
+import {
+  NOTICE_VIEWPORT_HEIGHT_PX,
+  getNoticeLinkButton,
+  isNoticeLinkButton,
+} from './noticeBoard.js';
+import type {
+  NoticeBoard,
+  NoticeFeed,
+  NoticeLinkAppearance,
+  NoticeLinkButton,
+  NoticeLinkCopy,
+} from './noticeBoard.js';
 
 export type MainMenuItem = 'play' | 'practice' | 'chartEditor' | 'settings' | 'credits';
 
@@ -58,7 +68,8 @@ export type MainButton =
   | SignInFailureButton
   | 'noticeBoardDismiss'
   | 'noticeBoardClose'
-  | 'noticeBoardCloseIcon';
+  | 'noticeBoardCloseIcon'
+  | NoticeLinkButton;
 
 export interface MainState {
   readonly account: AccountState;
@@ -181,12 +192,13 @@ export function closeAccelerationNotice(state: MainState): MainState {
 const OPENED_NOTICE_BOARD: NoticeBoard = {
   kind: 'open',
   scrollPx: 0,
+  copied: null,
 };
 
 export function receiveNotices(
   state: MainState,
   items: readonly Notice[],
-  contentHeightPx: number,
+  layout: { readonly contentHeightPx: number; readonly links: readonly string[] },
   isAutoOpenDue: boolean,
 ): MainState {
   if (items.length === 0) {
@@ -199,7 +211,8 @@ export function receiveNotices(
     notices: {
       kind: 'ready',
       items,
-      contentHeightPx,
+      contentHeightPx: layout.contentHeightPx,
+      links: layout.links,
     },
     noticeBoard: isAutoOpenDue ? autoOpened : state.noticeBoard,
   };
@@ -220,13 +233,14 @@ export function closeNoticeBoard(state: MainState): MainState {
   if (state.noticeBoard.kind === 'closed') {
     return state;
   }
+  const hover = unhoverButton(
+    unhoverButton(unhoverButton(state.hover, 'noticeBoardDismiss'), 'noticeBoardClose'),
+    'noticeBoardCloseIcon',
+  );
   return {
     ...state,
     noticeBoard: { kind: 'closed' },
-    hover: unhoverButton(
-      unhoverButton(unhoverButton(state.hover, 'noticeBoardDismiss'), 'noticeBoardClose'),
-      'noticeBoardCloseIcon',
-    ),
+    hover: hover?.kind === 'button' && isNoticeLinkButton(hover.button) ? null : hover,
   };
 }
 
@@ -250,10 +264,54 @@ export function scrollNoticeBoard(state: MainState, deltaPx: number): MainState 
     : {
         ...state,
         noticeBoard: {
-          kind: 'open',
+          ...noticeBoard,
           scrollPx,
         },
       };
+}
+
+export function getNoticeLinkText(state: MainState, link: NoticeLinkButton): string | undefined {
+  return state.notices.kind === 'ready'
+    ? state.notices.links.find((_, index) => getNoticeLinkButton(index) === link)
+    : undefined;
+}
+
+export function markNoticeLinkCopied(state: MainState, copy: NoticeLinkCopy): MainState {
+  return state.noticeBoard.kind === 'open'
+    ? {
+        ...state,
+        noticeBoard: {
+          ...state.noticeBoard,
+          copied: copy,
+        },
+      }
+    : state;
+}
+
+export function expireNoticeLinkCopy(state: MainState, copy: NoticeLinkCopy): MainState {
+  return state.noticeBoard.kind === 'open' && state.noticeBoard.copied === copy
+    ? {
+        ...state,
+        noticeBoard: {
+          ...state.noticeBoard,
+          copied: null,
+        },
+      }
+    : state;
+}
+
+export function getNoticeLinkAppearances(state: MainState): readonly NoticeLinkAppearance[] {
+  if (state.notices.kind !== 'ready') {
+    return [];
+  }
+  const copied = state.noticeBoard.kind === 'open' ? state.noticeBoard.copied : null;
+  return state.notices.links.map((_, index) => {
+    const button = getNoticeLinkButton(index);
+    if (copied?.link === button) {
+      return 'copied';
+    }
+    return isButtonHovered(state.hover, button) ? 'hovered' : 'idle';
+  });
 }
 
 export function getMainSignInFailure(state: MainState): SignInFailure | 'none' {
@@ -396,6 +454,7 @@ export type MainRegion =
   | 'noticeBoard'
   | 'noticeBoardScroll'
   | 'noticeBoardButtons'
+  | 'noticeBoardLinks'
   | 'menuFocusMotion'
   | 'menuItemsMotion'
   | 'youtubeHearts';
@@ -450,6 +509,14 @@ const REGION_SOURCES: Readonly<
     ...readButton('noticeBoardDismiss'),
     ...readButton('noticeBoardClose'),
     ...readButton('noticeBoardCloseIcon'),
+  ],
+  noticeBoardLinks: [
+    (state) => state.notices,
+    (state) =>
+      state.hover?.kind === 'button' && isNoticeLinkButton(state.hover.button)
+        ? state.hover.button
+        : null,
+    (state) => (state.noticeBoard.kind === 'open' ? state.noticeBoard.copied : null),
   ],
 };
 

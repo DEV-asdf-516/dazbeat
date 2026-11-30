@@ -311,6 +311,8 @@ await Promise.all([loadSongCatalog(), celestialLoad]).then(
       },
       loadDismissedIds: () => save.loadDismissedNoticeIds(),
       dismiss: (ids) => save.dismissNotices(ids),
+      copyText: async (text) => navigator.clipboard.writeText(text),
+      wait,
     };
     const scenes = [
       new MainScene(
