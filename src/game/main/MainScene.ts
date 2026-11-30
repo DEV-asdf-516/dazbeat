@@ -29,8 +29,10 @@ import {
   getMainMenuItems,
   getMainSignInFailure,
   getNoticeBoardButtonViews,
+  getNoticeLinkAppearances,
   isMainFocused,
 } from './state/mainMenu.js';
+import { getNoticeLinkButton, splitNoticeBody } from './state/noticeBoard.js';
 import { NoticeBoard } from './view/NoticeBoard.js';
 import type { MainMenuItem } from './state/mainMenu.js';
 import { STAYING } from '../app/sceneExit.js';
@@ -424,6 +426,9 @@ export class MainScene extends Phaser.Scene {
               mainView.noticeBoard.renderButtons(dismiss, close, closeIcon);
               break;
             }
+            case 'noticeBoardLinks':
+              mainView.noticeBoard.renderLinks(getNoticeLinkAppearances(next));
+              break;
           }
         }
       },
@@ -463,7 +468,7 @@ export class MainScene extends Phaser.Scene {
                 String(createdDate.getMonth() + 1).padStart(2, '0'),
                 String(createdDate.getDate()).padStart(2, '0'),
               ].join('.'),
-              body: notice.body[language],
+              body: splitNoticeBody(notice.body[language]),
             };
           }),
         );
@@ -599,6 +604,7 @@ export class MainScene extends Phaser.Scene {
         dismiss: pointButton(controller, 'noticeBoardDismiss'),
         close: pointButton(controller, 'noticeBoardClose'),
         closeIcon: pointButton(controller, 'noticeBoardCloseIcon'),
+        link: (index) => pointButton(controller, getNoticeLinkButton(index)),
       }),
       signInFailure: addSignInFailureDialog(this, pointButton(controller, 'signInFailureClose')),
       account: view,

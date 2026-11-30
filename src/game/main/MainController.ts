@@ -22,9 +22,12 @@ import {
   closeMainSignInFailure,
   closeNoticeBoard,
   createMainState,
+  expireNoticeLinkCopy,
   getNoticeIds,
+  getNoticeLinkText,
   hoverMainButton,
   isCurrentAccountAttempt,
+  markNoticeLinkCopied,
   moveMainFocus,
   openNoticeBoard,
   pressMainButton,
@@ -37,7 +40,13 @@ import {
   withAccount,
 } from './state/mainMenu.js';
 import type { MainButton, MainFocus, MainState } from './state/mainMenu.js';
-import { NOTICE_SCROLL_STEP_PX, hasUnseenNotice } from './state/noticeBoard.js';
+import {
+  NOTICE_LINK_COPIED_MS,
+  NOTICE_SCROLL_STEP_PX,
+  hasUnseenNotice,
+  isNoticeLinkButton,
+} from './state/noticeBoard.js';
+import type { NoticeLinkCopy } from './state/noticeBoard.js';
 import type { SoundEffect } from '../ui/view/soundEffects.js';
 import { DIRECTION_STEPS } from '../../range.js';
 import type { ListDirection } from '../../range.js';
@@ -48,7 +57,10 @@ export interface MainScreen {
   activate(item: Exclude<MainFocus, 'notice'>): void;
   isLeaving(): boolean;
   /** 공지 창 안에 글을 배치하고 내용 높이를 돌려준다. */
-  layoutNotices(items: readonly Notice[]): number;
+  layoutNotices(items: readonly Notice[]): {
+    readonly contentHeightPx: number;
+    readonly links: readonly string[];
+  };
 }
 
 export interface AccelerationNoticePorts {
@@ -66,6 +78,8 @@ export interface NoticePorts {
   takeAutoOpen(): boolean;
   loadDismissedIds(): ReadonlySet<string>;
   dismiss(ids: readonly string[]): void;
+  copyText(text: string): Promise<void>;
+  wait(delayMs: number): Promise<void>;
 }
 
 // 닫힌 뒤에는 입력과 늦은 로그인·갱신 결과를 받지 않는다.
@@ -104,13 +118,13 @@ export class MainController {
       if (current === null || items.length === 0) {
         return;
       }
-      const contentHeightPx = this.screen.layoutNotices(items);
+      const layout = this.screen.layoutNotices(items);
       // 열 수 없을 때 차례를 쓰지 않도록 takeAutoOpen 을 맨 뒤에 부른다.
       const isAutoOpenDue =
         !this.screen.isLeaving() &&
         hasUnseenNotice(items, this.notices.loadDismissedIds()) &&
         this.notices.takeAutoOpen();
-      this.apply(receiveNotices(current, items, contentHeightPx, isAutoOpenDue));
+      this.apply(receiveNotices(current, items, layout, isAutoOpenDue));
     });
   }
 
@@ -260,11 +274,38 @@ export class MainController {
             return;
         }
         return;
-      default:
+      default: {
         this.apply(released);
         this.screen.playSound('click');
-        this.screen.activate(button);
+        if (!isNoticeLinkButton(button)) {
+          this.screen.activate(button);
+          return;
+        }
+        const text = getNoticeLinkText(released, button);
+        if (text === undefined) {
+          return;
+        }
+        const copy: NoticeLinkCopy = { link: button };
+        this.notices.copyText(text).then(
+          () => {
+            const copied = this.open;
+            if (copied === null) {
+              return;
+            }
+            this.apply(markNoticeLinkCopied(copied, copy));
+            void this.notices.wait(NOTICE_LINK_COPIED_MS).then(() => {
+              const current = this.open;
+              if (current !== null) {
+                this.apply(expireNoticeLinkCopy(current, copy));
+              }
+            });
+          },
+          (error: unknown) => {
+            console.warn('Failed to copy notice link', error);
+          },
+        );
         return;
+      }
     }
   }
 

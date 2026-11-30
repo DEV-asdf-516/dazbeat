@@ -72,6 +72,8 @@ interface Harness {
   readonly published: Pending<readonly Notice[]>;
   readonly dismissedNoticeIds: (readonly string[])[];
   takeAutoOpenCount(): number;
+  readonly copiedTexts: string[];
+  readonly waits: Pending<void>[];
 }
 
 interface NoticeOptions {
@@ -85,7 +87,9 @@ interface NoticeBoardOptions {
   readonly dismissedIds?: ReadonlySet<string>;
   readonly isAutoOpenAvailable?: boolean;
   readonly contentHeightPx?: number;
+  readonly links?: readonly string[];
   readonly dismiss?: () => void;
+  readonly copyText?: (text: string) => Promise<void>;
 }
 
 const NOTICE_CONTENT_HEIGHT_PX = 1000;
@@ -116,6 +120,8 @@ function createHarness(
   const published = pending<readonly Notice[]>();
   const dismissedNoticeIds: (readonly string[])[] = [];
   let takeAutoOpenCount = 0;
+  const copiedTexts: string[] = [];
+  const waits: Pending<void>[] = [];
   const controller = new MainController(
     {
       getCurrentUser: restore,
@@ -147,7 +153,10 @@ function createHarness(
       playSound: (sound) => sounds.push(sound),
       activate: (item) => activated.push(item),
       isLeaving: () => isLeaving,
-      layoutNotices: () => board.contentHeightPx ?? NOTICE_CONTENT_HEIGHT_PX,
+      layoutNotices: () => ({
+        contentHeightPx: board.contentHeightPx ?? NOTICE_CONTENT_HEIGHT_PX,
+        links: board.links ?? [],
+      }),
     },
     {
       takeBootSoftwareRendering: () => notice.isSoftwareRendering ?? false,
@@ -168,6 +177,15 @@ function createHarness(
       dismiss: (ids) => {
         dismissedNoticeIds.push(ids);
         board.dismiss?.();
+      },
+      copyText: (text) => {
+        copiedTexts.push(text);
+        return board.copyText?.(text) ?? Promise.resolve();
+      },
+      wait: () => {
+        const waited = pending<void>();
+        waits.push(waited);
+        return waited.promise;
       },
     },
   );
@@ -194,6 +212,8 @@ function createHarness(
     published,
     dismissedNoticeIds,
     takeAutoOpenCount: () => takeAutoOpenCount,
+    copiedTexts,
+    waits,
   };
 }
 
@@ -888,6 +908,7 @@ describe('MainController sign-in failure popup', () => {
     expect(failed.noticeBoard).toEqual({
       kind: 'open',
       scrollPx: 0,
+      copied: null,
     });
 
     expect(harness.controller.captureKey(DOWN_KEY)).toBe(true);
@@ -908,10 +929,12 @@ describe('MainController notices', () => {
       kind: 'ready',
       items: NOTICES,
       contentHeightPx: NOTICE_CONTENT_HEIGHT_PX,
+      links: [],
     });
     expect(latest(harness).noticeBoard).toEqual({
       kind: 'open',
       scrollPx: 0,
+      copied: null,
     });
     expect(harness.takeAutoOpenCount()).toBe(1);
   });
@@ -952,6 +975,7 @@ describe('MainController notices', () => {
     expect(latest(harness).noticeBoard).toEqual({
       kind: 'open',
       scrollPx: 0,
+      copied: null,
     });
   });
 
@@ -995,6 +1019,7 @@ describe('MainController notices', () => {
     expect(latest(harness).noticeBoard).toEqual({
       kind: 'open',
       scrollPx: 0,
+      copied: null,
     });
     expect(harness.clickSoundCount()).toBe(clickSounds + 1);
 
@@ -1007,6 +1032,7 @@ describe('MainController notices', () => {
     expect(latest(harness).noticeBoard).toEqual({
       kind: 'open',
       scrollPx: 0,
+      copied: null,
     });
     expect(harness.activated).toEqual([]);
   });
@@ -1081,24 +1107,28 @@ describe('MainController notices', () => {
     expect(latest(harness).noticeBoard).toEqual({
       kind: 'open',
       scrollPx: 0,
+      copied: null,
     });
 
     expect(harness.controller.captureKey(DOWN_KEY)).toBe(true);
     expect(latest(harness).noticeBoard).toEqual({
       kind: 'open',
       scrollPx: NOTICE_SCROLL_STEP_PX,
+      copied: null,
     });
 
     harness.controller.scrollNoticeBoard(maxScrollPx * 2);
     expect(latest(harness).noticeBoard).toEqual({
       kind: 'open',
       scrollPx: maxScrollPx,
+      copied: null,
     });
 
     harness.controller.captureKey(UP_KEY);
     expect(latest(harness).noticeBoard).toEqual({
       kind: 'open',
       scrollPx: maxScrollPx - NOTICE_SCROLL_STEP_PX,
+      copied: null,
     });
   });
 
@@ -1111,5 +1141,92 @@ describe('MainController notices', () => {
     harness.controller.scrollNoticeBoard(NOTICE_SCROLL_STEP_PX);
 
     expect(latest(harness)).toBe(opened);
+  });
+});
+
+const ISSUES_URL = 'github.com/DEV-asdf-516/dazbeat/issues';
+const CONTACT_EMAIL = 'contact@example.com';
+const NOTICE_LINKS = [ISSUES_URL, CONTACT_EMAIL];
+
+describe('MainController notice links', () => {
+  it('copies the clicked link and shows the copied mark until the wait ends', async () => {
+    const harness = createHarness(() => null, {}, { links: NOTICE_LINKS });
+    await arrive(harness);
+    const clickSounds = harness.clickSoundCount();
+
+    click(harness, 'noticeLink:1');
+    await flush();
+
+    expect(harness.copiedTexts).toEqual([CONTACT_EMAIL]);
+    expect(harness.clickSoundCount()).toBe(clickSounds + 1);
+    expect(latest(harness).noticeBoard).toEqual({
+      kind: 'open',
+      scrollPx: 0,
+      copied: { link: 'noticeLink:1' },
+    });
+
+    requireDefined(harness.waits.at(-1), 'Missing wait', harness.waits.length).resolve();
+    await flush();
+
+    expect(latest(harness).noticeBoard).toEqual({
+      kind: 'open',
+      scrollPx: 0,
+      copied: null,
+    });
+  });
+
+  it('keeps the newer copied mark when an earlier wait ends', async () => {
+    const harness = createHarness(() => null, {}, { links: NOTICE_LINKS });
+    await arrive(harness);
+
+    click(harness, 'noticeLink:0');
+    await flush();
+    click(harness, 'noticeLink:1');
+    await flush();
+    requireDefined(harness.waits[0], 'Missing first wait', harness.waits.length).resolve();
+    await flush();
+
+    expect(latest(harness).noticeBoard).toEqual({
+      kind: 'open',
+      scrollPx: 0,
+      copied: { link: 'noticeLink:1' },
+    });
+  });
+
+  it('shows no copied mark when copying fails', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const harness = createHarness(
+      () => null,
+      {},
+      {
+        links: NOTICE_LINKS,
+        copyText: () => Promise.reject(new Error('NotAllowedError')),
+      },
+    );
+    await arrive(harness);
+
+    click(harness, 'noticeLink:0');
+    await flush();
+
+    expect(harness.copiedTexts).toEqual([ISSUES_URL]);
+    expect(latest(harness).noticeBoard).toEqual({
+      kind: 'open',
+      scrollPx: 0,
+      copied: null,
+    });
+    expect(warn).toHaveBeenCalledOnce();
+    warn.mockRestore();
+  });
+
+  it('releases the link hover and the copied mark when the board closes', async () => {
+    const harness = createHarness(() => null, {}, { links: NOTICE_LINKS });
+    await arrive(harness);
+
+    click(harness, 'noticeLink:0');
+    await flush();
+    harness.controller.captureKey(ESCAPE_KEY);
+
+    expect(latest(harness).noticeBoard).toEqual({ kind: 'closed' });
+    expect(latest(harness).hover).toBeNull();
   });
 });

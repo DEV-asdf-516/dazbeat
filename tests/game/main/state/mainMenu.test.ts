@@ -65,6 +65,7 @@ describe('getChangedRegions', () => {
       'noticeBoard',
       'noticeBoardScroll',
       'noticeBoardButtons',
+      'noticeBoardLinks',
       'menuFocusMotion',
     ]);
   });

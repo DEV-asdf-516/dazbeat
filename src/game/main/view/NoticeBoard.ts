@@ -1,7 +1,10 @@
 import type Phaser from 'phaser';
 import type { ButtonView } from '../../ui/state/buttonPointer.js';
+import { HOVER_CURSOR } from '../../ui/view/input/cursor.js';
+import { bindPointer } from '../../ui/view/input/hoverTarget.js';
 import type { PointerActions } from '../../ui/view/input/hoverTarget.js';
 import { getBrushRectTexture } from '../../ui/view/textures/brushRect.js';
+import { createCanvasTexture } from '../../ui/view/textures/canvasTexture.js';
 import { Button, QUIET_PADDING_PX } from '../../ui/view/widgets/Button.js';
 import { createCloseIconButton } from '../../ui/view/widgets/closeIcon.js';
 import {
@@ -10,18 +13,25 @@ import {
 } from '../../ui/view/widgets/ConfirmDialog.js';
 import { ModalFrame } from '../../ui/view/widgets/ModalFrame.js';
 import { ScrollBar } from '../../ui/view/widgets/ScrollBar.js';
-import { CELESTIAL_COLORS, typeStyle } from '../../ui/view/theme.js';
+import { CELESTIAL_COLORS, cssColor, typeStyle } from '../../ui/view/theme.js';
 import { NOTICE_VIEWPORT_HEIGHT_PX } from '../state/noticeBoard.js';
+import type { NoticeBodyPart, NoticeLinkAppearance } from '../state/noticeBoard.js';
 
 export interface NoticeBoardItem {
   readonly title: string;
   readonly dateLabel: string;
-  readonly body: string;
+  readonly body: readonly NoticeBodyPart[];
 }
 
 interface PlacedPiece {
   readonly object: Phaser.GameObjects.Text | Phaser.GameObjects.Image;
   readonly baseYPx: number;
+}
+
+interface LinkPieces {
+  readonly underline: Phaser.GameObjects.Image;
+  readonly copyIcon: Phaser.GameObjects.Image;
+  readonly checkIcon: Phaser.GameObjects.Image;
 }
 
 const PANEL_WIDTH_PX = 920;
@@ -58,6 +68,17 @@ const BODY_LINE_SPACING_PX = 9;
 const TITLE_DATE_GAP_PX = 8;
 const DATE_BODY_GAP_PX = 12;
 const ITEM_DIVIDER_GAP_PX = 28;
+const LINK_ICON_SIZE_PX = 14;
+const LINK_ICON_GAP_PX = 10;
+const LINK_ICON_IDLE_ALPHA = 0.55;
+const LINK_ICON_GRID_UNITS = 14;
+const COPY_ICON_LINE_WIDTH = 1.5;
+const LINK_ICON_APPEARANCE_ALPHA: Readonly<Record<NoticeLinkAppearance, number>> = {
+  idle: LINK_ICON_IDLE_ALPHA,
+  hovered: 1,
+  copied: 0,
+};
+const CHECK_ICON_LINE_WIDTH = 1.8;
 
 export class NoticeBoard {
   private readonly scene: Phaser.Scene;
@@ -66,14 +87,22 @@ export class NoticeBoard {
   private readonly dismiss: Button;
   private readonly close: Button;
   private readonly closeIcon: Button;
+  private readonly linkPointer: (index: number) => PointerActions;
   // 배치 결과다. 공지가 도착할 때 한 번 만들고 스크롤은 기준 y 에서 옮기기만 한다.
   private pieces: readonly PlacedPiece[] = [];
+  private links: readonly LinkPieces[] = [];
 
   constructor(
     scene: Phaser.Scene,
-    pointer: { dismiss: PointerActions; close: PointerActions; closeIcon: PointerActions },
+    pointer: {
+      dismiss: PointerActions;
+      close: PointerActions;
+      closeIcon: PointerActions;
+      link: (index: number) => PointerActions;
+    },
   ) {
     this.scene = scene;
+    this.linkPointer = pointer.link;
     this.frame = new ModalFrame(scene, null);
     this.frame.panel.setSize(PANEL_WIDTH_PX, PANEL_HEIGHT_PX);
     this.frame.placePanel(PANEL_WIDTH_PX, PANEL_HEIGHT_PX);
@@ -113,9 +142,14 @@ export class NoticeBoard {
     ]);
   }
 
-  layout(items: readonly NoticeBoardItem[]): number {
+  layout(items: readonly NoticeBoardItem[]): {
+    readonly contentHeightPx: number;
+    readonly links: readonly string[];
+  } {
     this.pieces.forEach(({ object }) => object.destroy());
     const pieces: PlacedPiece[] = [];
+    const links: LinkPieces[] = [];
+    const linkTexts: string[] = [];
     let yPx = 0;
     const place = (object: PlacedPiece['object']): void => {
       pieces.push({
@@ -152,11 +186,61 @@ export class NoticeBoard {
       yPx += TITLE_DATE_GAP_PX;
       place(addText(item.dateLabel, DATE_TYPE, CELESTIAL_COLORS.textSecondary, 0));
       yPx += DATE_BODY_GAP_PX;
-      place(addText(item.body, BODY_TYPE, CELESTIAL_COLORS.textNeutral, BODY_LINE_SPACING_PX));
+      for (const [partIndex, part] of item.body.entries()) {
+        if (partIndex > 0) {
+          yPx += BODY_LINE_SPACING_PX;
+        }
+        const text = addText(
+          part.text,
+          BODY_TYPE,
+          CELESTIAL_COLORS.textNeutral,
+          BODY_LINE_SPACING_PX,
+        );
+        if (part.kind === 'text') {
+          place(text);
+          continue;
+        }
+        const pointer = this.linkPointer(links.length);
+        const iconXPx = PADDING_PX + text.width + LINK_ICON_GAP_PX;
+        const iconYPx = yPx + (text.height - LINK_ICON_SIZE_PX) / 2;
+        const addIcon = (textureKey: string): Phaser.GameObjects.Image => {
+          const icon = this.scene.add.image(iconXPx, 0, textureKey).setOrigin(0, 0);
+          pieces.push({
+            object: icon,
+            baseYPx: iconYPx,
+          });
+          return icon;
+        };
+        const underline = this.scene.add
+          .image(PADDING_PX, 0, this.getUnderlineTexture(Math.ceil(text.width)))
+          .setOrigin(0, 0)
+          .setAlpha(0);
+        pieces.push({
+          object: underline,
+          baseYPx: yPx + text.height,
+        });
+        const copyIcon = addIcon(this.getCopyIconTexture()).setAlpha(LINK_ICON_IDLE_ALPHA);
+        const checkIcon = addIcon(this.getCheckIconTexture()).setAlpha(0);
+        for (const target of [text, copyIcon]) {
+          target.setInteractive({ cursor: HOVER_CURSOR });
+          bindPointer(target, pointer);
+        }
+        linkTexts.push(part.text);
+        links.push({
+          underline,
+          copyIcon,
+          checkIcon,
+        });
+        place(text);
+      }
     }
     this.pieces = pieces;
+    this.links = links;
     this.frame.container.add(pieces.map(({ object }) => object));
-    return yPx;
+    return {
+      contentHeightPx: yPx,
+      links: linkTexts,
+    };
   }
 
   render(labels: { readonly dismiss: string; readonly close: string } | null): void {
@@ -216,6 +300,76 @@ export class NoticeBoard {
         heightPx: NOTICE_VIEWPORT_HEIGHT_PX,
       },
     );
+  }
+
+  renderLinks(appearances: readonly NoticeLinkAppearance[]): void {
+    for (const [index, { underline, copyIcon, checkIcon }] of this.links.entries()) {
+      const appearance = appearances[index] ?? 'idle';
+      underline.setAlpha(appearance === 'idle' ? 0 : 1);
+      copyIcon.setAlpha(LINK_ICON_APPEARANCE_ALPHA[appearance]);
+      checkIcon.setAlpha(appearance === 'copied' ? 1 : 0);
+    }
+  }
+
+  private getUnderlineTexture(widthPx: number): string {
+    return getBrushRectTexture(this.scene, {
+      widthPx,
+      heightPx: 1,
+      radiusPx: 0,
+      fillColor: CELESTIAL_COLORS.textNeutral,
+      fillAlpha: 1,
+      border: null,
+    });
+  }
+
+  private getCopyIconTexture(): string {
+    const key = `notice-copy-icon:${LINK_ICON_SIZE_PX}`;
+    createCanvasTexture(
+      this.scene,
+      {
+        key,
+        widthPx: LINK_ICON_SIZE_PX,
+        heightPx: LINK_ICON_SIZE_PX,
+      },
+      (context) => {
+        const scale = LINK_ICON_SIZE_PX / LINK_ICON_GRID_UNITS;
+        context.scale(scale, scale);
+        context.strokeStyle = cssColor(CELESTIAL_COLORS.textNeutral);
+        context.lineWidth = COPY_ICON_LINE_WIDTH;
+        context.strokeRect(4.5, 4.5, 8, 8);
+        context.beginPath();
+        context.moveTo(2, 9.5);
+        context.lineTo(2, 1.5);
+        context.lineTo(9.5, 1.5);
+        context.stroke();
+      },
+    );
+    return key;
+  }
+
+  private getCheckIconTexture(): string {
+    const key = `notice-check-icon:${LINK_ICON_SIZE_PX}`;
+    createCanvasTexture(
+      this.scene,
+      {
+        key,
+        widthPx: LINK_ICON_SIZE_PX,
+        heightPx: LINK_ICON_SIZE_PX,
+      },
+      (context) => {
+        const scale = LINK_ICON_SIZE_PX / LINK_ICON_GRID_UNITS;
+        context.scale(scale, scale);
+        context.strokeStyle = cssColor(CELESTIAL_COLORS.textNeutral);
+        context.lineWidth = CHECK_ICON_LINE_WIDTH;
+        context.lineCap = 'square';
+        context.beginPath();
+        context.moveTo(1.8, 7.4);
+        context.lineTo(5.4, 11);
+        context.lineTo(12.2, 3.4);
+        context.stroke();
+      },
+    );
+    return key;
   }
 
   private getDividerTexture(widthPx = DIVIDER_WIDTH_PX): string {
