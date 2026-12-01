@@ -5,6 +5,7 @@ export const ja: Messages = {
     loading: 'ゲームを読み込み中です...',
     loadFailed: 'ゲームデータを読み込めませんでした。',
     checkConnection: '接続状態を確認してから、もう一度お試しください。',
+    mobileUnsupported: 'あっ、モバイルは対応予定です！ ごめんね！',
   },
   main: {
     accelerationNotice: {

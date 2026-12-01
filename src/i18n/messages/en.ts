@@ -5,6 +5,7 @@ export const en: Messages = {
     loading: 'Loading the game...',
     loadFailed: 'Failed to load game data.',
     checkConnection: 'Check your connection and try again.',
+    mobileUnsupported: 'Oops, mobile support is on the way! Sorry!',
   },
   main: {
     accelerationNotice: {
