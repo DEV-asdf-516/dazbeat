@@ -23,6 +23,7 @@
     "tests/**/*.ts",
     "pocketbase/**/*.ts",
     "publicAssetVersions.ts",
+    "mobileNoticeFonts.ts",
     "vite.config.ts",
     "vitest.config.ts",
     "vite.hooks.config.ts",

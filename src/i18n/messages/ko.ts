@@ -3,6 +3,7 @@ export const ko = {
     loading: '게임을 로딩 중입니다...',
     loadFailed: '게임 데이터를 불러오지 못했습니다.',
     checkConnection: '연결 상태를 확인한 후 다시 시도해 주세요.',
+    mobileUnsupported: '앗, 모바일은 지원 예정이에요! 미안!',
   },
   main: {
     accelerationNotice: {
