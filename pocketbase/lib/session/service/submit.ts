@@ -1,16 +1,22 @@
 import type { AchievementId } from '../../../../src/data/achievements.js';
+import type { PlaySubmission } from '../../../../src/data/playSubmission.js';
 import type { PlayReview } from '../../../../src/data/ranking.js';
 import { requireDefined } from '../../../../src/invariant.js';
 import type { FinishedGameplayResult } from '../../../../src/rhythm/types.js';
 import type { JsvmRuntime, DbApp, TransactionalApp } from '../../jsvm.js';
 import { readUserRank } from '../../ranking/repository.js';
 import type { ReviewStatus } from '../../review/dto.js';
-import { savePlayResult } from '../../review/repository.js';
+import { savePlayInput, savePlayResult } from '../../review/repository.js';
 import { applyApprovedPlay } from '../../review/service/approve.js';
-import { deletePlaySessions, readCurrentChart, readOwnSession } from '../repository.js';
-import type { AutoplayCheck } from './verify.js';
+import {
+  deletePlaySessions,
+  readCurrentChart,
+  readSubmittableSession,
+  saveChartSnapshot,
+} from '../repository.js';
+import type { AutoplayCheck, InputSignals } from './verify.js';
 
-type PlayedSession = NonNullable<ReturnType<typeof readOwnSession>>;
+type PlayedSession = NonNullable<ReturnType<typeof readSubmittableSession>>;
 
 export type SessionConsumption =
   { readonly kind: 'consumed'; readonly played: PlayedSession } | { readonly kind: 'notFound' };
@@ -25,9 +31,9 @@ export function consumePlaySession(
   sessionId: string,
   userId: string,
 ): SessionConsumption {
-  let played = undefined as ReturnType<typeof readOwnSession> | undefined;
+  let played = undefined as ReturnType<typeof readSubmittableSession> | undefined;
   app.runInTransaction((tx) => {
-    played = readOwnSession(runtime, tx, sessionId, userId);
+    played = readSubmittableSession(runtime, tx, sessionId, userId);
     if (played !== undefined) {
       deletePlaySessions(runtime, tx, { id: sessionId });
     }
@@ -57,10 +63,13 @@ export function recordPlayResult(
     readonly played: PlayedSession;
     readonly result: FinishedGameplayResult;
     readonly autoplayCheck: AutoplayCheck;
+    readonly submission: PlaySubmission;
+    readonly inputSignals: InputSignals;
     readonly nowMs: number;
   },
 ): PlayRecording {
-  const { userId, sessionId, played, result, autoplayCheck, nowMs } = play;
+  const { userId, sessionId, played, result, autoplayCheck, submission, inputSignals, nowMs } =
+    play;
   let recorded: PlayRecording | undefined;
   app.runInTransaction((tx) => {
     // 곡 공개 여부와 채보의 현재 revision 을 같은 시점에 읽어, 플레이 중 비공개로 바뀌었거나 수정된
@@ -73,8 +82,9 @@ export function recordPlayResult(
     }
     const reviewStatus: ReviewStatus = autoplayCheck.kind === 'suspicious' ? 'pending' : 'approved';
     // 랭킹·업적은 실제로 검증한 채보에 귀속해야 해서 세션의 revision 을 쓴다.
-    const chartRevision = played.verification.chartRevision;
-    savePlayResult(runtime, tx, {
+    const { verification } = played;
+    const { chartRevision } = verification;
+    const playResultId = savePlayResult(runtime, tx, {
       user: userId,
       session: sessionId,
       song: played.current.song,
@@ -90,8 +100,20 @@ export function recordPlayResult(
       autoplayCheck: autoplayCheck.kind,
       autoplayReasons: autoplayCheck.reasons,
       inputStats: autoplayCheck.stats,
+      inputSignals,
       reviewStatus,
       achievedAtMs: nowMs,
+    });
+    savePlayInput(runtime, tx, {
+      playResult: playResultId,
+      submission,
+      songKey: verification.songKey,
+      gameStartMs: verification.gameStartMs,
+      gameEndMs: verification.gameEndMs,
+    });
+    saveChartSnapshot(runtime, tx, {
+      revision: chartRevision,
+      data: verification.chartData,
     });
     if (reviewStatus === 'pending') {
       recorded = {

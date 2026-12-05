@@ -1,7 +1,7 @@
 import type { i18n as I18n } from 'i18next';
 import Phaser from 'phaser';
 import { SONG_FILTERS } from '../../data/songs.js';
-import { canCurrentUserOpenChartEditor } from '../app/accountState.js';
+import { canOpenChartEditor } from '../app/accountState.js';
 import type { AccountAuth } from '../app/accountState.js';
 import { createEditorLayout } from './state/chartEditorLayout.js';
 import { GAME_HEIGHT, GAME_WIDTH } from '../app/config.js';
@@ -90,7 +90,7 @@ export class ChartEditorSelectScene extends Phaser.Scene {
 
   create(data: ChartEditorSelectSceneData): void {
     // 메뉴 노출과 별개로 직접 진입도 막아야 하므로, 화면·리스너를 만들기 전에 권한부터 판정한다.
-    if (!canCurrentUserOpenChartEditor(this.auth)) {
+    if (!canOpenChartEditor(this.auth.getCurrentUser())) {
       startScene(this, 'main');
       return;
     }

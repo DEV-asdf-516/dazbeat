@@ -1,5 +1,6 @@
 .agent-work/
 node_modules/
+.venv-chartgen/
 dist/
 dist-ssr/
 coverage/

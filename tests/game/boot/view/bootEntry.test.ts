@@ -184,9 +184,7 @@ async function openPage(options: PageOptions): Promise<Page> {
       }
       const matched = listeners.filter((listener) => listener.type === type);
       listeners = listeners.filter((listener) => !(listener.type === type && listener.isOnce));
-      for (const listener of matched) {
-        listener.callback();
-      }
+      matched.forEach((listener) => listener.callback());
     },
   };
 }

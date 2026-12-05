@@ -35,8 +35,8 @@ const IDENTITY_NAME_TYPE = {
 } as const;
 const IDENTITY_TEXT_MAX_WIDTH_PX = 280;
 // 판 없이 배경 그림 위에 바로 올리므로 밝은 성운 위에서도 읽히게 그림자를 깐다.
-const IDENTITY_TEXT_SHADOW_COLOR = rgba(CELESTIAL_COLORS.background, 0.85);
-const IDENTITY_TEXT_SHADOW_BLUR_PX = 10;
+export const IDENTITY_TEXT_SHADOW_COLOR = rgba(CELESTIAL_COLORS.background, 0.85);
+export const IDENTITY_TEXT_SHADOW_BLUR_PX = 10;
 const UNDERLINE_SHOWN: Record<ButtonAppearance, boolean> = {
   disabled: false,
   idle: false,

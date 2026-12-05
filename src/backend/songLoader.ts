@@ -41,7 +41,6 @@ const songSearchResponse = z.object({
       collectionName: z.string(),
     }),
   ),
-  totalItems: z.number().nullable(),
   next: z
     .object({
       releasedOn: z.string(),
@@ -61,15 +60,16 @@ function readCharts(record: RecordModel): SongCharts {
     throw new Error(`Invalid songs record ${record.id}: ${path} ${reason}`);
   }
   const charts: SongCharts = {};
-  for (const { id, difficulty, laneCount, level } of result.data?.charts_via_song ?? []) {
-    charts[laneCount] = {
-      ...charts[laneCount],
-      [difficulty]: {
-        id,
-        level,
-      },
-    };
-  }
+  (result.data?.charts_via_song ?? []).forEach(
+    ({ id, difficulty, laneCount, level }) =>
+      (charts[laneCount] = {
+        ...charts[laneCount],
+        [difficulty]: {
+          id,
+          level,
+        },
+      }),
+  );
   return charts;
 }
 
@@ -121,6 +121,5 @@ export async function loadSongBatch(
   return {
     songs: result.data.items.map((record) => parseSongRecord(pb, record)),
     next: result.data.next,
-    totalCount: result.data.totalItems,
   };
 }

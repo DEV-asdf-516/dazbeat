@@ -87,6 +87,7 @@ routerAdd(
     } = require(`${__hooks}/lib/ranking/dto.cjs`);
     const { loadMyRankings } = require(`${__hooks}/lib/ranking/service.cjs`);
     const { HTTP_STATUS } = require(`${__hooks}/lib/pbQuery.cjs`);
+    const fail = (status, code, message) => e.json(status, { status, code, message });
 
     const {
       sort: rawSort,
@@ -95,33 +96,34 @@ routerAdd(
       afterValue,
       afterChartId,
     } = e.requestInfo().query;
+    let query;
     try {
       const sort = parseRankedChartSort(rawSort);
-      const { items, next } = loadMyRankings(
-        { DynamicModel, arrayOf, dbx: $dbx },
-        e.app,
-        e.auth.id,
-        {
-          sort,
-          laneCount: parseRankedChartLaneCount(laneCount),
-          difficulty: parseRankedChartDifficulty(difficulty),
-          cursor: parseRankedChartCursor(sort, afterValue, afterChartId),
-        },
-      );
-      return e.json(HTTP_STATUS.ok, {
-        items: items.map(({ achievedAtMs, ...chart }) => ({
-          ...chart,
-          achievedAt: new Date(achievedAtMs).toISOString(),
-        })),
-        next,
-      });
+      query = {
+        sort,
+        laneCount: parseRankedChartLaneCount(laneCount),
+        difficulty: parseRankedChartDifficulty(difficulty),
+        cursor: parseRankedChartCursor(sort, afterValue, afterChartId),
+      };
     } catch (error) {
       if (error instanceof InvalidRankingRequestError) {
-        const { status } = RANKING_REJECTIONS[error.code];
-        return e.json(status, { status, code: error.code, message: error.message });
+        return fail(RANKING_REJECTIONS[error.code].status, error.code, error.message);
       }
       throw error;
     }
+    const { items, next } = loadMyRankings(
+      { DynamicModel, arrayOf, dbx: $dbx },
+      e.app,
+      e.auth.id,
+      query,
+    );
+    return e.json(HTTP_STATUS.ok, {
+      items: items.map(({ achievedAtMs, ...chart }) => ({
+        ...chart,
+        achievedAt: new Date(achievedAtMs).toISOString(),
+      })),
+      next,
+    });
   },
   $apis.requireAuth('users'),
   $apis.bodyLimit(4096),

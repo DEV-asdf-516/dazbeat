@@ -15,9 +15,8 @@ import type { ButtonHover, ButtonView } from '../../ui/state/buttonPointer.js';
 import type { ScrollBarScroll } from '../../ui/state/scrollBarScroll.js';
 import type { SongFeedStatus } from '../../app/SongFeed.js';
 import { readMenuAction } from '../../ui/state/menuAction.js';
+import { isComposingKey } from '../../ui/state/composingKey.js';
 import type { ListDirection } from '../../../range.js';
-
-const IME_PROCESS_KEY_CODE = 229;
 
 export interface SongListState {
   readonly songCount: number;
@@ -309,8 +308,7 @@ function readLoadMoreFailureCommand(key: SongListKey): SongListCommand | null {
 function readSearchCommand(key: SongListKey): SongListCommand | null {
   switch (key.code) {
     case 'Enter':
-      // Chrome 은 조합 중 keydown 에 isComposing 을, Safari 는 조합을 확정하는 Enter 를 keyCode 229 로 보낸다.
-      return key.isComposing || key.keyCode === IME_PROCESS_KEY_CODE ? null : { kind: 'search' };
+      return isComposingKey(key) ? null : { kind: 'search' };
     case 'Escape':
       return { kind: 'blurSearch' };
     default:

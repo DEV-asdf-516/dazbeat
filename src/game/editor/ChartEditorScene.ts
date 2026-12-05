@@ -7,7 +7,7 @@ import { getNoteTimeAtY, getNoteY } from '../../rhythm/notePosition.js';
 import type { Difficulty, LaneCount } from '../../rhythm/types.js';
 import type { LocalSave } from '../../storage/LocalSave.js';
 import { getAudibleVolume } from '../../storage/settings.js';
-import { canCurrentUserOpenChartEditor } from '../app/accountState.js';
+import { canOpenChartEditor } from '../app/accountState.js';
 import type { AccountAuth } from '../app/accountState.js';
 import type { CelestialCatalog } from '../celestial/state/celestialCatalog.js';
 import { ChartEditorController } from './ChartEditorController.js';
@@ -241,7 +241,7 @@ export class ChartEditorScene extends Phaser.Scene {
 
   create(data: ChartEditorSceneData): void {
     // 메뉴 노출과 별개로 직접 진입도 막아야 하므로, 화면·리스너를 만들기 전에 권한부터 판정한다.
-    if (!canCurrentUserOpenChartEditor(this.auth)) {
+    if (!canOpenChartEditor(this.auth.getCurrentUser())) {
       startScene(this, 'main');
       return;
     }
@@ -926,9 +926,9 @@ export class ChartEditorScene extends Phaser.Scene {
       [0, video.topPx, video.leftPx, video.heightPx],
       [videoRightXPx, video.topPx, GAME_WIDTH - videoRightXPx, video.heightPx],
     ];
-    for (const [xPx, yPx, widthPx, heightPx] of rects) {
-      this.add.rectangle(xPx, yPx, widthPx, heightPx, CELESTIAL_COLORS.background).setOrigin(0, 0);
-    }
+    rects.forEach(([xPx, yPx, widthPx, heightPx]) =>
+      this.add.rectangle(xPx, yPx, widthPx, heightPx, CELESTIAL_COLORS.background).setOrigin(0, 0),
+    );
   }
 
   private addSectionLabel(label: string, yPx: number): Phaser.GameObjects.Text {

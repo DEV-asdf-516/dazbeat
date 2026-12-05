@@ -1,3 +1,5 @@
+import { requireDefined } from '../invariant.js';
+
 export type Language = 'ko' | 'ja' | 'en';
 
 export const LANGUAGES: readonly Language[] = ['ko', 'ja', 'en'];
@@ -13,6 +15,10 @@ const FALLBACK_LANGUAGE: Language = 'en';
 
 export function parseLanguage(value: unknown): Language | undefined {
   return LANGUAGES.find((language) => language === value);
+}
+
+export function getLanguage(i18n: { readonly language: string }): Language {
+  return requireDefined(parseLanguage(i18n.language), 'Unsupported language', i18n.language);
 }
 
 export function detectLanguage(preferred: readonly string[]): Language {

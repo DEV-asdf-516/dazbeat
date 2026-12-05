@@ -1,15 +1,8 @@
 import { CHARTS, SONG_LIST_FIELDS, SONGS } from '../../../src/pbCollections.js';
 import { collectionSpec, desc } from '../../../src/pbQuery.js';
 import { column, columns, joinOn, orderTerms } from '../../../src/pbSql.js';
-import { selectRow, selectRows } from '../jsvm.js';
-import type {
-  DbApp,
-  Dbx,
-  DbxExpression,
-  JsvmRuntime,
-  QueryBuilderApp,
-  SelectQuery,
-} from '../jsvm.js';
+import { selectRows } from '../jsvm.js';
+import type { DbApp, Dbx, DbxExpression, JsvmRuntime, QueryBuilderApp } from '../jsvm.js';
 import type { SongSearchChart, SongSearchPage, SongSearchRequest, TitleSearch } from './dto.js';
 
 const SONG_SEARCH_BATCH_SIZE = 100;
@@ -26,7 +19,6 @@ export interface SongSearchQuery {
   readonly condition: DbxExpression | null;
   readonly orderBy: readonly string[];
   readonly limit: number;
-  readonly isCountNeeded: boolean;
 }
 
 function compileTitleClause(dbx: Dbx, title: TitleSearch) {
@@ -94,7 +86,6 @@ export function buildSongSearchQuery(dbx: Dbx, request: SongSearchRequest): Song
     condition: conditions.length === 0 ? null : dbx.and(...conditions),
     orderBy: orderTerms(SONGS, [desc('releasedOn'), desc('id')]),
     limit: SONG_SEARCH_BATCH_SIZE,
-    isCountNeeded: cursor === null,
   };
 }
 
@@ -110,30 +101,20 @@ export function readSongSearchPage(
   if (String(chartsCollection.viewRule) !== CHARTS_VIEW_RULE) {
     throw new Error('Charts view rule no longer matches the search visibility');
   }
-  // 목록과 개수는 같은 곡을 세야 하므로 같은 join 과 조건을 쓴다.
-  const matchSearch = (query: SelectQuery) => {
-    const joined =
-      search.join === null ? query : query.innerJoin(search.join.table, dbx.exp(search.join.on));
-    return search.condition === null ? joined : joined.andWhere(search.condition);
-  };
-  const totalItems = search.isCountNeeded
-    ? selectRow(
-        runtime,
-        { total: 'int' },
-        matchSearch(app.db().select('COUNT(*) AS total').from(SONGS.name)),
-      ).total
-    : null;
-
   const matched = runtime.arrayOf(new runtime.Record(songsCollection));
   // 곡 목록이 쓰는 필드만 고른다. collectionId 와 collectionName 은 열이 아니라 컬렉션에서 따라온다.
-  matchSearch(
-    app.recordQuery(songsCollection).select(
-      ...columns(
-        SONGS,
-        SONG_LIST_FIELDS.filter((field) => field !== 'collectionId' && field !== 'collectionName'),
-      ),
+  const selected = app.recordQuery(songsCollection).select(
+    ...columns(
+      SONGS,
+      SONG_LIST_FIELDS.filter((field) => field !== 'collectionId' && field !== 'collectionName'),
     ),
-  )
+  );
+  const joined =
+    search.join === null
+      ? selected
+      : selected.innerJoin(search.join.table, dbx.exp(search.join.on));
+  const filtered = search.condition === null ? joined : joined.andWhere(search.condition);
+  filtered
     .orderBy(...search.orderBy)
     .limit(search.limit + 1)
     .all(matched);
@@ -141,7 +122,6 @@ export function readSongSearchPage(
   const hasMore = matched.length > search.limit;
   if (songs.length === 0) {
     return {
-      totalItems,
       songs,
       chartsBySong: new Map(),
       hasMore,
@@ -174,7 +154,6 @@ export function readSongSearchPage(
     chartsBySong.set(songId, songCharts);
   }
   return {
-    totalItems,
     songs,
     chartsBySong,
     hasMore,

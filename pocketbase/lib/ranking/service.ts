@@ -6,7 +6,8 @@ import type {
   RankedChartQuery,
 } from '../../../src/data/ranking.js';
 import { requireDefined } from '../../../src/invariant.js';
-import type { DbApp, JsvmRecord, JsvmRuntime, TransactionalApp } from '../jsvm.js';
+import { getAuthUserId } from '../jsvm.js';
+import type { DbApp, JsvmAuth, JsvmRecord, JsvmRuntime, TransactionalApp } from '../jsvm.js';
 import {
   findGuestPlayerCountRecord,
   hasOtherRevisionScore,
@@ -59,8 +60,9 @@ export function loadLeaderboard(
   runtime: QueryRuntime,
   app: DbApp,
   chartId: string,
-  userId: string | null,
+  auth: JsvmAuth | null,
 ): LeaderboardLoad {
+  const userId = getAuthUserId(auth);
   const chart = readPublishedChart(runtime, app, chartId);
   if (chart === undefined) {
     return { kind: 'notFound' };

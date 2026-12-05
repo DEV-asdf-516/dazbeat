@@ -1,8 +1,16 @@
 import type PocketBase from 'pocketbase';
 import type { RecordModel } from 'pocketbase';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { parseChart } from '../../../src/data/chartSchema.js';
+import { parsePlaySubmission } from '../../../src/data/playSubmission.js';
 import { requireDefined } from '../../../src/invariant.js';
-import { EARNED_CHART_MARKS, PLAY_RESULTS, SCORES } from '../../../src/pbCollections.js';
+import {
+  CHART_SNAPSHOTS,
+  EARNED_CHART_MARKS,
+  PLAY_INPUTS,
+  PLAY_RESULTS,
+  SCORES,
+} from '../../../src/pbCollections.js';
 import { where } from '../../../src/pbQuery.js';
 import { replayGameplay } from '../../../src/rhythm/replay.js';
 import type { Chart, InputEvent, Lane, Note } from '../../../src/rhythm/types.js';
@@ -266,5 +274,138 @@ describe('POST /api/dazbeat/play/{sessionId}/result autoplay check', () => {
     const records = player.client.collection(PLAY_RESULTS.name);
     await expect(records.getList()).rejects.toMatchObject({ status: 403 });
     await expect(records.getOne(playResult.id)).rejects.toMatchObject({ status: 403 });
+  });
+});
+
+const RECORDED_SONG_KEY = 'input-recorded';
+
+async function findPlayInputs(playResultId: string): Promise<RecordModel[]> {
+  const { expression, params } = where(PLAY_INPUTS, [{ playResult: playResultId }]);
+  return server.superuser
+    .collection(PLAY_INPUTS.name)
+    .getFullList({ filter: server.superuser.filter(expression, params) });
+}
+
+async function findChartSnapshots(revision: string): Promise<RecordModel[]> {
+  const { expression, params } = where(CHART_SNAPSHOTS, [{ revision }]);
+  return server.superuser
+    .collection(CHART_SNAPSHOTS.name)
+    .getFullList({ filter: server.superuser.filter(expression, params) });
+}
+
+function scatteredPlay(chart: Chart): InputEvent[] {
+  return pressAll(chart, (index) =>
+    requireDefined(
+      SCATTERED_OFFSETS_MS[index % SCATTERED_OFFSETS_MS.length],
+      'Missing scattered offset',
+      index,
+    ),
+  );
+}
+
+describe('POST /api/dazbeat/play/{sessionId}/result input recording', () => {
+  it('stores the input, the signals and one chart snapshot per revision for approved and pending plays', async () => {
+    const recordedChart = chartOf(RECORDED_SONG_KEY, [...longChart.notes]);
+    const song = await createSong(server.superuser, RECORDED_SONG_KEY, LONG_GAME_END_MS);
+    const chartRecord = await createChart(server.superuser, song.id, 'easy', recordedChart);
+    const revision = String(chartRecord['revision']);
+    const player = await newPlayer();
+    const approvedInputs = scatteredPlay(recordedChart);
+    const approvedSession = await startRankedPlay(player, chartRecord);
+
+    const approved = await submitResult(player.client, approvedSession, approvedInputs);
+
+    expect(approved.body['review']).toMatchObject({ kind: 'approved' });
+    const approvedResult = await findPlayResult(approvedSession);
+    expect(approvedResult['inputSignals']).toMatchObject({
+      pressCount: 50,
+      unmatchedPressRatio: 0,
+      tapHoldCount: 0,
+      holdReleaseCount: 0,
+      nonPerfectRatio: 0,
+    });
+    const [approvedInput, ...extraInputs] = await findPlayInputs(approvedResult.id);
+    expect(extraInputs).toEqual([]);
+    expect(approvedInput).toMatchObject({
+      submission: {
+        inputOffsetMs: 0,
+        events: approvedInputs,
+      },
+      songKey: RECORDED_SONG_KEY,
+      gameStartMs: 0,
+      gameEndMs: LONG_GAME_END_MS,
+    });
+    const snapshots = await findChartSnapshots(revision);
+    expect(snapshots).toHaveLength(1);
+
+    const replaySong = {
+      gameStartMs: 0,
+      gameEndMs: LONG_GAME_END_MS,
+    };
+    const storedChart = parseChart(
+      requireDefined(snapshots[0], 'Missing chart snapshot', revision)['data'],
+      {
+        id: RECORDED_SONG_KEY,
+        ...replaySong,
+      },
+      'easy',
+      4,
+    );
+    const { events } = parsePlaySubmission(
+      requireDefined(approvedInput, 'Missing play input', approvedResult.id)['submission'],
+      replaySong,
+      storedChart,
+    );
+    const { score, counts, maxCombo } = replayGameplay(storedChart, events).result;
+    expect(approvedResult).toMatchObject({
+      score,
+      counts,
+      maxCombo,
+    });
+
+    const pendingSession = await startRankedPlay(player, chartRecord);
+    const pending = await submitResult(
+      player.client,
+      pendingSession,
+      pressAll(recordedChart, () => 0),
+    );
+
+    expect(pending.body['review']).toMatchObject({ kind: 'pending' });
+    const pendingResult = await findPlayResult(pendingSession);
+    expect(pendingResult['inputSignals']).toMatchObject({ pressCount: 50 });
+    expect(await findPlayInputs(pendingResult.id)).toHaveLength(1);
+    expect(await findChartSnapshots(revision)).toHaveLength(1);
+  });
+
+  it('stores nothing for a rejected submission', async () => {
+    const player = await newPlayer();
+    const sessionId = await startRankedPlay(player, shortChartRecord);
+    const countRecords = async (name: string) =>
+      (await server.superuser.collection(name).getList(1, 1)).totalItems;
+    const inputCount = await countRecords(PLAY_INPUTS.name);
+    const snapshotCount = await countRecords(CHART_SNAPSHOTS.name);
+
+    const { status } = await submitResult(player.client, sessionId, [
+      {
+        lane: 9,
+        kind: 'press',
+        songTimeMs: 1_000,
+      },
+    ]);
+
+    expect(status).toBe(400);
+    await expect(findPlayResult(sessionId)).rejects.toMatchObject({ status: 404 });
+    expect(await countRecords(PLAY_INPUTS.name)).toBe(inputCount);
+    expect(await countRecords(CHART_SNAPSHOTS.name)).toBe(snapshotCount);
+  });
+
+  it('keeps the inputs and chart snapshots out of the player API', async () => {
+    const player = await newPlayer();
+
+    for (const spec of [PLAY_INPUTS, CHART_SNAPSHOTS]) {
+      await expect(player.client.collection(spec.name).getList()).rejects.toMatchObject({
+        status: 403,
+      });
+    }
   });
 });

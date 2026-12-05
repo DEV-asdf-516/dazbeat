@@ -1,6 +1,7 @@
 import type Phaser from 'phaser';
 import type { RankingSubmission } from '../../data/playSession.js';
-import type { ChartRef } from '../../data/songs.js';
+import type { PlaySubmission } from '../../data/playSubmission.js';
+import type { ChartRef, SongFilter } from '../../data/songs.js';
 import type { Difficulty, GameplayResult } from '../../rhythm/types.js';
 import { requestSceneExit } from './sceneExit.js';
 import type { SceneExit } from './sceneExit.js';
@@ -32,11 +33,19 @@ export const MENU_MUSIC_SCENE_KEYS: ReadonlySet<string> = new Set([
 
 export type PlayMode = 'standard' | 'practice';
 
+export interface SongSelectPosition {
+  readonly index: number;
+  readonly topIndex: number;
+  readonly songId: string;
+}
+
 export interface SongSelectRestore {
   readonly feed: SongFeed;
   readonly index: number;
+  readonly topIndex: number;
   readonly songId: string | null;
   readonly difficulty: Difficulty | null;
+  readonly tabPositions: ReadonlyMap<SongFilter, SongSelectPosition>;
 }
 
 export interface SongSelectSceneData {
@@ -84,6 +93,10 @@ export interface GameplaySceneData extends ChartRef {
 export type ResultRanking =
   | { readonly kind: 'none' } // 기록하지 않는 판: 연습 판, 실패 판
   | { readonly kind: 'local' } // 게스트 완주 판: 기록이 이 브라우저에만 남는 판
+  | {
+      readonly kind: 'guest';
+      readonly claim: { readonly sessionId: string; readonly submission: PlaySubmission };
+    }
   | { readonly kind: 'issueFailed' }
   | { readonly kind: 'submitted'; readonly submission: Promise<RankingSubmission> };
 

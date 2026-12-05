@@ -6,6 +6,7 @@ import {
   getAvailableDifficulties,
   stepChart,
 } from '../../../data/songs.js';
+import type { MaintenanceWindow } from '../../../maintenance.js';
 import type { ChartTopRank, MyChartRecord } from '../../../data/ranking.js';
 import type {
   ChartLevel,
@@ -15,6 +16,7 @@ import type {
   SongFilter,
   SongQuery,
 } from '../../../data/songs.js';
+import { getPlayDurationMs } from '../../../rhythm/playTiming.js';
 import { getRank } from '../../../rhythm/rank.js';
 import type { Difficulty, LaneCount, Rank } from '../../../rhythm/types.js';
 import { getChartRecord, recordKey } from '../../../storage/chartRecords.js';
@@ -58,8 +60,10 @@ import {
 } from '../../../range.js';
 import { isShallowEqual } from '../../../shallowEqual.js';
 import type { SongFeed, SongFeedStatus } from '../../app/SongFeed.js';
-import type { SongSelectRestore } from '../../app/sceneRoutes.js';
+import type { SongSelectPosition, SongSelectRestore } from '../../app/sceneRoutes.js';
+import { readMenuAction } from '../../ui/state/menuAction.js';
 import type { MenuAction } from '../../ui/state/menuAction.js';
+import type { PlayMode } from '../../app/sceneRoutes.js';
 import type { ListDirection } from '../../../range.js';
 
 export type SongSelection =
@@ -83,7 +87,10 @@ export type SongSelectButton =
   | 'levelReset'
   | ControlsButton
   | AccountPanelButton
-  | SignInFailureButton;
+  | SignInFailureButton
+  | MaintenanceConfirmButton;
+
+export type MaintenanceConfirmButton = 'maintenanceCancel' | 'maintenancePlay';
 
 export type SongSelectHover =
   | { readonly kind: 'filter'; readonly filter: SongFilter }
@@ -123,6 +130,16 @@ export interface SongSelectState {
   readonly topRanks: ReadonlyMap<string, number>;
   readonly records: SongRecords;
   readonly signInFailure: SignInFailure | 'none';
+  readonly tabPositions: ReadonlyMap<SongFilter, SongSelectPosition>;
+  readonly topIndex: number;
+  readonly visibleRowCount: number;
+  readonly maintenance: MaintenanceWindow | null;
+  readonly maintenanceConfirm: 'closed' | 'open';
+}
+
+interface ChartPreference {
+  readonly difficulty: Difficulty | null;
+  readonly levelRange: ChartLevelRange | null;
 }
 
 export type SongRowAppearance = 'selected' | 'hovered' | 'idle';
@@ -144,24 +161,35 @@ export interface SongSelectView {
   readonly state: SongSelectState;
   readonly notice: SongSelectNotice | null;
   readonly isLoadingMore: boolean;
-  /** 아직 받지 않은 곡까지 포함한 목록 전체 곡 수. 페이지 수 표시에 쓴다. */
   readonly songCount: number;
 }
 
 const NO_TOP_RANKS: ReadonlyMap<string, number> = new Map();
+const NO_CHART_PREFERENCE: ChartPreference = {
+  difficulty: null,
+  levelRange: null,
+};
+const NO_TAB_POSITIONS: ReadonlyMap<SongFilter, SongSelectPosition> = new Map();
 const IDLE_LEVEL_SLIDER: LevelSlider = {
   range: FULL_CHART_LEVEL_RANGE,
   input: { kind: 'idle' },
 };
 
-type SongSelectTarget = Pick<SongSelectRestore, 'index' | 'songId' | 'difficulty'>;
+type SongSelectTarget = Pick<SongSelectRestore, 'index' | 'topIndex' | 'songId' | 'difficulty'>;
 
-export function createSongSelectState(
-  songs: readonly Song[],
-  filter: SongFilter,
-  laneCount: LaneCount,
-  target?: SongSelectTarget,
-): SongSelectState {
+export function createSongSelectState({
+  songs,
+  filter,
+  laneCount,
+  visibleRowCount,
+  target,
+}: {
+  readonly songs: readonly Song[];
+  readonly filter: SongFilter;
+  readonly laneCount: LaneCount;
+  readonly visibleRowCount: number;
+  readonly target?: SongSelectTarget;
+}): SongSelectState {
   if (target === undefined) {
     return {
       filter,
@@ -169,34 +197,53 @@ export function createSongSelectState(
       levelSlider: IDLE_LEVEL_SLIDER,
       songs,
       laneCount,
-      current: selectAt(songs, laneCount, 0, null, null),
+      current: selectAt(songs, laneCount, 0, NO_CHART_PREFERENCE),
       hover: null,
       controls: 'closed',
       topRanks: NO_TOP_RANKS,
       records: { kind: 'loading' },
       signInFailure: 'none',
+      tabPositions: NO_TAB_POSITIONS,
+      topIndex: 0,
+      visibleRowCount,
+      maintenance: null,
+      maintenanceConfirm: 'closed',
     };
   }
-  const found = songs.findIndex((song) => song.id === target.songId);
+  const current = selectAt(songs, laneCount, findPositionIndex(songs, target), {
+    difficulty: target.difficulty,
+    levelRange: null,
+  });
   return {
     filter,
     levelRange: null,
     levelSlider: IDLE_LEVEL_SLIDER,
     songs,
     laneCount,
-    current: selectAt(
-      songs,
-      laneCount,
-      found === -1 ? clamp(target.index, 0, songs.length - 1) : found,
-      target.difficulty,
-      null,
-    ),
+    current,
     hover: null,
     controls: 'closed',
     topRanks: NO_TOP_RANKS,
     records: { kind: 'loading' },
     signInFailure: 'none',
+    tabPositions: NO_TAB_POSITIONS,
+    topIndex: fitKeptRow(current, songs.length, visibleRowCount, target),
+    visibleRowCount,
+    maintenance: null,
+    maintenanceConfirm: 'closed',
   };
+}
+
+export function receiveSongSelectMaintenance(
+  state: SongSelectState,
+  loaded: MaintenanceWindow | null,
+): SongSelectState {
+  return isShallowEqual(loaded, state.maintenance)
+    ? state
+    : {
+        ...state,
+        maintenance: loaded,
+      };
 }
 
 export function withTopRanks(
@@ -264,16 +311,31 @@ export function retryRecords(state: SongSelectState): SongSelectState {
 export function openSongSelect(
   catalog: SongFeed,
   laneCount: LaneCount,
+  visibleRowCount: number,
   restore: SongSelectRestore | undefined,
 ): { readonly feed: SongFeed; readonly state: SongSelectState } {
   if (restore === undefined) {
     return {
       feed: catalog,
-      state: createSongSelectState(catalog.songs, 'all', laneCount),
+      state: createSongSelectState({
+        songs: catalog.songs,
+        filter: 'all',
+        laneCount,
+        visibleRowCount,
+      }),
     };
   }
   const { feed } = restore;
-  const state = createSongSelectState(feed.songs, feed.query.category, laneCount, restore);
+  const state: SongSelectState = {
+    ...createSongSelectState({
+      songs: feed.songs,
+      filter: feed.query.category,
+      laneCount,
+      visibleRowCount,
+      target: restore,
+    }),
+    tabPositions: restore.tabPositions,
+  };
   const { level } = feed.query;
   if (level === null) {
     return {
@@ -304,15 +366,19 @@ export function getSongSelectRestore(state: SongSelectState, feed: SongFeed): So
     return {
       feed,
       index: 0,
+      topIndex: 0,
       songId: null,
       difficulty: current.difficulty,
+      tabPositions: state.tabPositions,
     };
   }
   return {
     feed,
     index: current.index,
+    topIndex: state.topIndex,
     songId: current.song.id,
     difficulty: current.chart?.difficulty ?? null,
+    tabPositions: state.tabPositions,
   };
 }
 
@@ -426,122 +492,86 @@ export function getSongRowNodeId(
   }
 }
 
-export interface SongPage {
-  readonly startIndex: number;
-  readonly pageNumber: number;
-  readonly loadedPageCount: number;
-  readonly selectedSlot: number | null;
-}
-
-export function getSongPage(state: SongSelectState, rowsPerPage: number): SongPage {
-  const { current } = state;
-  const songIndex = current.kind === 'song' ? current.index : 0;
-  const pageIndex = Math.floor(songIndex / rowsPerPage);
-  const startIndex = pageIndex * rowsPerPage;
-  return {
-    startIndex,
-    pageNumber: pageIndex + 1,
-    loadedPageCount: Math.ceil(state.songs.length / rowsPerPage),
-    selectedSlot: current.kind === 'song' ? songIndex - startIndex : null,
-  };
-}
-
 export interface JacketRange {
   readonly visible: readonly Song[];
   readonly adjacent: readonly Song[];
 }
 
-export function getJacketRange(state: SongSelectState, rowsPerPage: number): JacketRange {
-  const { startIndex } = getSongPage(state, rowsPerPage);
-  const endIndex = startIndex + rowsPerPage;
+export function getJacketRange(state: SongSelectState): JacketRange {
+  const { songs, topIndex, visibleRowCount } = state;
+  const endIndex = topIndex + visibleRowCount;
   return {
-    visible: state.songs.slice(startIndex, endIndex),
+    visible: songs.slice(topIndex, endIndex),
     adjacent: [
-      ...state.songs.slice(Math.max(startIndex - rowsPerPage, 0), startIndex),
-      ...state.songs.slice(endIndex, endIndex + rowsPerPage),
+      ...songs.slice(Math.max(topIndex - visibleRowCount, 0), topIndex),
+      ...songs.slice(endIndex, endIndex + visibleRowCount),
     ],
   };
 }
 
-export function getSongRows(state: SongSelectState, rowsPerPage: number): SongRowView[] {
-  const { startIndex, selectedSlot } = getSongPage(state, rowsPerPage);
-  const difficulty = getSelectedDifficulty(state.current);
-  return Array.from({ length: rowsPerPage }, (_, slot): SongRowView => {
-    const song = state.songs[startIndex + slot];
-    if (song === undefined) {
-      return { kind: 'empty' };
-    }
-    const appearance = getSongRowAppearance(state, slot, selectedSlot);
-    // 레벨 범위 필터가 켜져 있으면 곡 목록 줄에 지금 난이도의 채보 대신, 그 곡을 골랐을 때 실제로 선택될 범위 안 채보(pickChart)를 보인다.
-    // 지금 난이도가 범위 밖인 곡도 줄에 보이는 레벨과 고른 뒤 레벨이 같아야 하기 때문이다.
-    let recordChart: ChartRef | null = null;
-    if (state.levelRange !== null) {
-      recordChart = pickChart(song, state.laneCount, difficulty, state.levelRange);
-    } else if (difficulty !== null) {
-      recordChart = findChart(song, state.laneCount, difficulty) ?? null;
-    }
-    return {
-      kind: 'song',
-      song,
-      appearance,
-      nodeId: getSongRowNodeId(
-        appearance,
-        recordChart === null || state.records.kind !== 'ready'
-          ? null
-          : getChartRecord(
-              state.records.records,
-              song.id,
-              recordChart.laneCount,
-              recordChart.difficulty,
-            ),
-      ),
-      topRank: recordChart === null ? null : (state.topRanks.get(recordChart.chartId) ?? null),
-      level: recordChart?.level ?? null,
-    };
-  });
-}
-
-export function getPageIndicator(
-  state: SongSelectState,
-  rowsPerPage: number,
-  songCount: number,
-): { readonly text: string } | null {
-  const pageCount = Math.ceil(songCount / rowsPerPage);
-  if (pageCount < 2) {
-    return null;
+export function getSongRow(state: SongSelectState, index: number): SongRowView {
+  const song = state.songs[index];
+  if (song === undefined) {
+    return { kind: 'empty' };
   }
-  return { text: `${getSongPage(state, rowsPerPage).pageNumber} / ${pageCount}` };
+  const difficulty = getSelectedDifficulty(state.current);
+  const appearance = getSongRowAppearance(state, index);
+  // 레벨 범위 필터가 켜져 있으면 곡 목록 줄에 지금 난이도의 채보 대신, 그 곡을 골랐을 때 실제로 선택될 범위 안 채보(pickChart)를 보인다.
+  // 지금 난이도가 범위 밖인 곡도 줄에 보이는 레벨과 고른 뒤 레벨이 같아야 하기 때문이다.
+  const exactChart =
+    difficulty === null ? null : (findChart(song, state.laneCount, difficulty) ?? null);
+  const recordChart =
+    state.levelRange === null
+      ? exactChart
+      : pickChart(song, state.laneCount, difficulty, state.levelRange);
+  return {
+    kind: 'song',
+    song,
+    appearance,
+    nodeId: getSongRowNodeId(
+      appearance,
+      recordChart === null || state.records.kind !== 'ready'
+        ? null
+        : getChartRecord(
+            state.records.records,
+            song.id,
+            recordChart.laneCount,
+            recordChart.difficulty,
+          ),
+    ),
+    topRank: recordChart === null ? null : (state.topRanks.get(recordChart.chartId) ?? null),
+    level: recordChart?.level ?? null,
+  };
 }
 
 export type LoadingMoreAnchor =
-  { readonly kind: 'row'; readonly slot: number } | { readonly kind: 'pageEnd' };
+  | { readonly kind: 'row'; readonly slot: number }
+  | { readonly kind: 'listEnd' }
+  | { readonly kind: 'below' };
 
-// 받아 둔 마지막 곡 바로 아래 칸에 붙이고, 그 곡이 이 쪽 마지막 칸이면 쪽 번호 줄 끝에 둔다.
-export function getLoadingMoreAnchor(
-  state: SongSelectState,
-  rowsPerPage: number,
-): LoadingMoreAnchor {
-  const { startIndex } = getSongPage(state, rowsPerPage);
-  const filledCount = clamp(state.songs.length - startIndex, 0, rowsPerPage);
-  return filledCount === rowsPerPage
-    ? { kind: 'pageEnd' }
-    : {
-        kind: 'row',
-        slot: filledCount,
-      };
+export function getLoadingMoreAnchor(state: SongSelectState): LoadingMoreAnchor {
+  const filledCount = state.songs.length - state.topIndex;
+  if (filledCount < state.visibleRowCount) {
+    return {
+      kind: 'row',
+      slot: filledCount,
+    };
+  }
+  return filledCount === state.visibleRowCount ? { kind: 'listEnd' } : { kind: 'below' };
 }
 
-function getSongRowAppearance(
-  state: SongSelectState,
-  slot: number,
-  selectedSlot: number | null,
-): SongRowAppearance {
-  if (slot === selectedSlot) {
+export function isNearLoadedEnd(state: SongSelectState): boolean {
+  const { songs, topIndex, visibleRowCount } = state;
+  return songs.length - (topIndex + visibleRowCount) < visibleRowCount;
+}
+
+function getSongRowAppearance(state: SongSelectState, index: number): SongRowAppearance {
+  if (index === getSelectedIndex(state)) {
     return 'selected';
   }
   return isSameHover(state.hover, {
     kind: 'row',
-    slot,
+    slot: index - state.topIndex,
   })
     ? 'hovered'
     : 'idle';
@@ -584,15 +614,14 @@ export function selectSong(state: SongSelectState, index: number): SongSelectSta
   if (state.songs[index] === undefined || (current.kind === 'song' && index === current.index)) {
     return blurred;
   }
+  const next = selectAt(state.songs, state.laneCount, index, {
+    difficulty: getSelectedDifficulty(current),
+    levelRange: state.levelRange,
+  });
   return {
     ...blurred,
-    current: selectAt(
-      state.songs,
-      state.laneCount,
-      index,
-      getSelectedDifficulty(current),
-      state.levelRange,
-    ),
+    current: next,
+    topIndex: fitTopIndex(next, state.songs.length, state.visibleRowCount, state.topIndex),
   };
 }
 
@@ -661,18 +690,59 @@ export function withFilter(
   songs: readonly Song[],
 ): SongSelectState {
   const levelRange = getSliderLevelRange(state);
-  return {
+  const { current, laneCount, visibleRowCount } = state;
+  const difficulty = getSelectedDifficulty(current);
+  const next = {
     filter,
     levelRange,
     levelSlider: state.levelSlider,
     songs,
-    laneCount: state.laneCount,
-    current: selectAt(songs, state.laneCount, 0, getSelectedDifficulty(state.current), levelRange),
+    laneCount,
     hover: state.hover,
     controls: state.controls,
     topRanks: state.topRanks,
     records: state.records,
     signInFailure: state.signInFailure,
+    visibleRowCount,
+    maintenance: state.maintenance,
+    maintenanceConfirm: state.maintenanceConfirm,
+  };
+  if (!isShallowEqual(levelRange, state.levelRange)) {
+    return {
+      ...next,
+      current: selectAt(songs, laneCount, 0, {
+        difficulty,
+        levelRange,
+      }),
+      tabPositions: NO_TAB_POSITIONS,
+      topIndex: 0,
+    };
+  }
+  const tabPositions = new Map(state.tabPositions);
+  if (current.kind === 'song') {
+    tabPositions.set(state.filter, {
+      index: current.index,
+      topIndex: state.topIndex,
+      songId: current.song.id,
+    });
+  }
+  const position = tabPositions.get(filter);
+  tabPositions.delete(filter);
+  const selected = selectAt(
+    songs,
+    laneCount,
+    position === undefined ? 0 : findPositionIndex(songs, position),
+    {
+      difficulty,
+      levelRange,
+    },
+  );
+  return {
+    ...next,
+    current: selected,
+    tabPositions,
+    topIndex:
+      position === undefined ? 0 : fitKeptRow(selected, songs.length, visibleRowCount, position),
   };
 }
 
@@ -681,16 +751,15 @@ export function withSongs(state: SongSelectState, songs: readonly Song[]): SongS
     return state;
   }
   const { current } = state;
+  const next = selectAt(songs, state.laneCount, current.kind === 'song' ? current.index : 0, {
+    difficulty: getSelectedDifficulty(current),
+    levelRange: state.levelRange,
+  });
   return {
     ...state,
     songs,
-    current: selectAt(
-      songs,
-      state.laneCount,
-      current.kind === 'song' ? current.index : 0,
-      getSelectedDifficulty(current),
-      state.levelRange,
-    ),
+    current: next,
+    topIndex: fitTopIndex(next, songs.length, state.visibleRowCount, state.topIndex),
   };
 }
 
@@ -703,7 +772,12 @@ export function withLevelRange(
     ...state,
     levelRange,
     songs,
-    current: selectAt(songs, state.laneCount, 0, getSelectedDifficulty(state.current), levelRange),
+    current: selectAt(songs, state.laneCount, 0, {
+      difficulty: getSelectedDifficulty(state.current),
+      levelRange,
+    }),
+    tabPositions: NO_TAB_POSITIONS,
+    topIndex: 0,
   };
 }
 
@@ -732,9 +806,7 @@ export function isSameSongQuery(a: SongQuery, b: SongQuery): boolean {
   if (!isShallowEqual(a, b, ['level'])) {
     return false;
   }
-  return a.level === null || b.level === null
-    ? a.level === b.level
-    : isShallowEqual(a.level, b.level);
+  return isShallowEqual(a.level, b.level);
 }
 
 export function getLevelSliderFocus(state: SongSelectState): LevelHandle | null {
@@ -990,7 +1062,7 @@ export function clearHover(state: SongSelectState, target: SongSelectHover): Son
 
 // 빈 줄, 누를 수 없게 된 RANDOM 과 PLAY, 전체 범위로 돌아가 숨은 레벨 초기화는 씬이 입력을 꺼
 // Phaser 가 POINTER_OUT 을 보내지 않으므로 hover 를 여기서 푼다.
-export function releaseHover(state: SongSelectState, rowsPerPage: number): SongSelectState {
+export function releaseHover(state: SongSelectState): SongSelectState {
   const { hover } = state;
   if (hover === null) {
     return state;
@@ -1007,7 +1079,7 @@ export function releaseHover(state: SongSelectState, rowsPerPage: number): SongS
           }
         : state;
     case 'row':
-      return getSongPage(state, rowsPerPage).startIndex + hover.slot >= state.songs.length
+      return state.topIndex + hover.slot >= state.songs.length
         ? {
             ...state,
             hover: null,
@@ -1080,13 +1152,86 @@ function isSongSelectButtonEnabled(state: SongSelectState, button: SongSelectBut
     case 'accountProfile':
     case 'accountSignIn':
     case 'signInFailureClose':
+    case 'maintenanceCancel':
+    case 'maintenancePlay':
       return true;
   }
 }
 
 // 휠은 팝업 배경을 거치지 않으므로 조작 안내나 로그인 실패 팝업이 열린 동안 목록을 움직이지 않는다.
 export function isSongSelectWheelBlocked(state: SongSelectState): boolean {
-  return isControlsPanelOpen(state) || state.signInFailure !== 'none';
+  return (
+    isControlsPanelOpen(state) ||
+    state.signInFailure !== 'none' ||
+    state.maintenanceConfirm === 'open'
+  );
+}
+
+export function isMaintenanceConfirmNeeded(
+  state: SongSelectState,
+  chart: ChartRef,
+  mode: PlayMode,
+  nowMs: number,
+): boolean {
+  const { maintenance } = state;
+  return (
+    mode === 'standard' &&
+    maintenance !== null &&
+    nowMs < maintenance.endsAtMs &&
+    nowMs + getPlayDurationMs(chart.song.gameStartMs, chart.song.gameEndMs) > maintenance.startsAtMs
+  );
+}
+
+export function openMaintenanceConfirm(state: SongSelectState): SongSelectState {
+  if (state.maintenanceConfirm === 'open') {
+    return state;
+  }
+  return {
+    ...state,
+    maintenanceConfirm: 'open',
+  };
+}
+
+export function getMaintenanceConfirmStartMs(state: SongSelectState): number | null {
+  return state.maintenanceConfirm === 'open' && state.maintenance !== null
+    ? state.maintenance.startsAtMs
+    : null;
+}
+
+export function closeMaintenanceConfirm(state: SongSelectState): SongSelectState {
+  const hover = unhoverButton(unhoverButton(state.hover, 'maintenanceCancel'), 'maintenancePlay');
+  if (state.maintenanceConfirm === 'closed' && hover === state.hover) {
+    return state;
+  }
+  return {
+    ...state,
+    maintenanceConfirm: 'closed',
+    hover,
+  };
+}
+
+export function readMaintenanceConfirmKey(
+  state: SongSelectState,
+  event: Pick<KeyboardEvent, 'code' | 'repeat'>,
+): 'play' | 'cancel' | 'block' | 'pass' {
+  if (state.maintenanceConfirm === 'closed') {
+    return 'pass';
+  }
+  switch (readMenuAction(event)) {
+    case 'confirm':
+      return 'play';
+    case 'back':
+      return 'cancel';
+    default:
+      return 'block';
+  }
+}
+
+export function getMaintenanceConfirmButtonView(
+  state: SongSelectState,
+  button: MaintenanceConfirmButton,
+): ButtonView {
+  return getButtonView(state.hover, button, true, button === 'maintenancePlay');
 }
 
 export function releaseSongSelectButton(
@@ -1153,11 +1298,6 @@ export function readSongSelectShortcut(
   }
 }
 
-export function isOnLastLoadedPage(state: SongSelectState, rowsPerPage: number): boolean {
-  const { pageNumber, loadedPageCount } = getSongPage(state, rowsPerPage);
-  return pageNumber >= loadedPageCount;
-}
-
 function withChart(
   state: SongSelectState,
   current: Extract<SongSelection, { kind: 'song' }>,
@@ -1172,25 +1312,66 @@ function withChart(
   };
 }
 
+const SELECTION_EDGE_ROWS = 1;
+
+function fitTopIndex(
+  current: SongSelection,
+  songCount: number,
+  visibleRowCount: number,
+  topIndex: number,
+): number {
+  if (current.kind === 'none') {
+    return 0;
+  }
+  const { index } = current;
+  return clamp(
+    clamp(topIndex, index - visibleRowCount + 1 + SELECTION_EDGE_ROWS, index - SELECTION_EDGE_ROWS),
+    0,
+    Math.max(0, songCount - visibleRowCount),
+  );
+}
+
+function fitKeptRow(
+  current: SongSelection,
+  songCount: number,
+  visibleRowCount: number,
+  position: Pick<SongSelectPosition, 'index' | 'topIndex'>,
+): number {
+  const index = current.kind === 'song' ? current.index : 0;
+  return fitTopIndex(
+    current,
+    songCount,
+    visibleRowCount,
+    index - (position.index - position.topIndex),
+  );
+}
+
+function findPositionIndex(
+  songs: readonly Song[],
+  position: Pick<SongSelectTarget, 'index' | 'songId'>,
+): number {
+  const found = songs.findIndex((song) => song.id === position.songId);
+  return found === -1 ? clamp(position.index, 0, songs.length - 1) : found;
+}
+
 function selectAt(
   songs: readonly Song[],
   laneCount: LaneCount,
   index: number,
-  previous: Difficulty | null,
-  levelRange: ChartLevelRange | null,
+  { difficulty, levelRange }: ChartPreference,
 ): SongSelection {
   const song = songs[index];
   if (song === undefined) {
     return {
       kind: 'none',
-      difficulty: previous,
+      difficulty,
     };
   }
   return {
     kind: 'song',
     index,
     song,
-    chart: pickChart(song, laneCount, previous, levelRange),
+    chart: pickChart(song, laneCount, difficulty, levelRange),
   };
 }
 
@@ -1239,6 +1420,10 @@ function isSameHover(hover: SongSelectHover | null, target: SongSelectHover): bo
   }
 }
 
+function getSelectedIndex(state: SongSelectState): number | null {
+  return state.current.kind === 'song' ? state.current.index : null;
+}
+
 function getSelectedDifficulty(current: SongSelection): Difficulty | null {
   return current.kind === 'song' ? (current.chart?.difficulty ?? null) : current.difficulty;
 }
@@ -1249,7 +1434,6 @@ export type SongSelectRegion =
   | 'rows'
   | 'selectedHalo'
   | 'notice'
-  | 'pageIndicator'
   | 'loadingMore'
   | 'jacket'
   | 'songInfo'
@@ -1270,82 +1454,71 @@ export type SongSelectRegion =
   | 'controlsHelpButton'
   | 'signInFailure'
   | 'signInFailureButtons'
-  | 'jacketGlint'
-  | 'rowShift';
+  | 'maintenanceLine'
+  | 'maintenanceConfirm'
+  | 'maintenanceConfirmButtons'
+  | 'jacketGlint';
 
-// 쪽 칸 수가 인자라 읽기 함수가 view 와 함께 받는다.
-interface RegionInput {
-  readonly view: SongSelectView;
-  readonly rowsPerPage: number;
-}
+type SongSelectReader = (view: SongSelectView) => unknown;
 
-type SongSelectReader = (input: RegionInput) => unknown;
-
-const readFilter: SongSelectReader = ({ view }) => view.state.filter;
-const readHoveredFilter: SongSelectReader = ({ view }) =>
+const readFilter: SongSelectReader = (view) => view.state.filter;
+const readHoveredFilter: SongSelectReader = (view) =>
   view.state.hover?.kind === 'filter' ? view.state.hover.filter : null;
-const readHoveredSlot: SongSelectReader = ({ view }) =>
+const readHoveredSlot: SongSelectReader = (view) =>
   view.state.hover?.kind === 'row' ? view.state.hover.slot : null;
-const readHoveredDifficulty: SongSelectReader = ({ view }) =>
+const readHoveredDifficulty: SongSelectReader = (view) =>
   view.state.hover?.kind === 'difficulty' ? view.state.hover.difficulty : null;
-const readSongs: SongSelectReader = ({ view }) => view.state.songs;
-const readLevelRange: SongSelectReader = ({ view }) => view.state.levelRange;
-const readLaneCount: SongSelectReader = ({ view }) => view.state.laneCount;
-const readCurrent: SongSelectReader = ({ view }) => view.state.current;
-const readCurrentSong: SongSelectReader = ({ view }) =>
+const readSongs: SongSelectReader = (view) => view.state.songs;
+const readLevelRange: SongSelectReader = (view) => view.state.levelRange;
+const readLaneCount: SongSelectReader = (view) => view.state.laneCount;
+const readCurrent: SongSelectReader = (view) => view.state.current;
+const readCurrentSong: SongSelectReader = (view) =>
   view.state.current.kind === 'song' ? view.state.current.song : null;
-const readRecords: SongSelectReader = ({ view }) => view.state.records;
-const readRecordsKind: SongSelectReader = ({ view }) => view.state.records.kind;
-const readSelectedRecord: SongSelectReader = ({ view }) => getSelectedRecord(view.state);
-const readSelectedLevel: SongSelectReader = ({ view }) => getSelectedLevel(view.state);
-const readStartIndex: SongSelectReader = ({ view, rowsPerPage }) =>
-  getSongPage(view.state, rowsPerPage).startIndex;
-const readSelectedSlot: SongSelectReader = ({ view, rowsPerPage }) =>
-  getSongPage(view.state, rowsPerPage).selectedSlot;
-const readNotice: SongSelectReader = ({ view }) => view.notice;
-const readPageText: SongSelectReader = ({ view, rowsPerPage }) =>
-  getPageIndicator(view.state, rowsPerPage, view.songCount)?.text ?? null;
-const readIsLoadingMore: SongSelectReader = ({ view }) => view.isLoadingMore;
-const readLoadingMoreSlot: SongSelectReader = ({ view, rowsPerPage }) => {
-  const anchor = getLoadingMoreAnchor(view.state, rowsPerPage);
+const readRecords: SongSelectReader = (view) => view.state.records;
+const readRecordsKind: SongSelectReader = (view) => view.state.records.kind;
+const readSelectedRecord: SongSelectReader = (view) => getSelectedRecord(view.state);
+const readSelectedLevel: SongSelectReader = (view) => getSelectedLevel(view.state);
+const readTopIndex: SongSelectReader = (view) => view.state.topIndex;
+const readSelectedIndex: SongSelectReader = (view) => getSelectedIndex(view.state);
+const readNotice: SongSelectReader = (view) => view.notice;
+const readIsLoadingMore: SongSelectReader = (view) => view.isLoadingMore;
+const readLoadingMoreKind: SongSelectReader = (view) => getLoadingMoreAnchor(view.state).kind;
+const readLoadingMoreSlot: SongSelectReader = (view) => {
+  const anchor = getLoadingMoreAnchor(view.state);
   return anchor.kind === 'row' ? anchor.slot : null;
 };
-const readRandomAppearance: SongSelectReader = ({ view }) =>
-  getActionAppearance(view.state, 'random');
-const readPlayAppearance: SongSelectReader = ({ view }) => getActionAppearance(view.state, 'play');
-const readControlsOpen: SongSelectReader = ({ view }) => isControlsPanelOpen(view.state);
-const readSettingsHovered: SongSelectReader = ({ view }) =>
+const readRandomAppearance: SongSelectReader = (view) => getActionAppearance(view.state, 'random');
+const readPlayAppearance: SongSelectReader = (view) => getActionAppearance(view.state, 'play');
+const readControlsOpen: SongSelectReader = (view) => isControlsPanelOpen(view.state);
+const readSettingsHovered: SongSelectReader = (view) =>
   isButtonHovered(view.state.hover, 'settings');
-const readSettingsPressed: SongSelectReader = ({ view }) =>
+const readSettingsPressed: SongSelectReader = (view) =>
   isButtonPressed(view.state.hover, 'settings');
-const readTopRanks: SongSelectReader = ({ view }) => view.state.topRanks;
-const readRankingEnabled: SongSelectReader = ({ view }) =>
+const readTopRanks: SongSelectReader = (view) => view.state.topRanks;
+const readRankingEnabled: SongSelectReader = (view) =>
   isSongSelectButtonEnabled(view.state, 'ranking');
-const readRankingHovered: SongSelectReader = ({ view }) =>
-  isButtonHovered(view.state.hover, 'ranking');
-const readRankingPressed: SongSelectReader = ({ view }) =>
-  isButtonPressed(view.state.hover, 'ranking');
-const readEntryHovered: SongSelectReader = ({ view }) =>
+const readRankingHovered: SongSelectReader = (view) => isButtonHovered(view.state.hover, 'ranking');
+const readRankingPressed: SongSelectReader = (view) => isButtonPressed(view.state.hover, 'ranking');
+const readEntryHovered: SongSelectReader = (view) =>
   isButtonHovered(view.state.hover, 'controlsEntry');
-const readCloseHovered: SongSelectReader = ({ view }) =>
+const readCloseHovered: SongSelectReader = (view) =>
   isButtonHovered(view.state.hover, 'controlsClose');
-const readClosePressed: SongSelectReader = ({ view }) =>
+const readClosePressed: SongSelectReader = (view) =>
   isButtonPressed(view.state.hover, 'controlsClose');
 
 const REGION_SOURCES: Readonly<
-  Record<Exclude<SongSelectRegion, 'jacketGlint' | 'rowShift'>, readonly SongSelectReader[]>
+  Record<Exclude<SongSelectRegion, 'jacketGlint'>, readonly SongSelectReader[]>
 > = {
   filterTabs: [readFilter, readHoveredFilter],
   levelSlider: [
-    ({ view }) => view.state.levelSlider.range.min,
-    ({ view }) => view.state.levelSlider.range.max,
-    ({ view }) => getLevelSliderFocus(view.state),
+    (view) => view.state.levelSlider.range.min,
+    (view) => view.state.levelSlider.range.max,
+    (view) => getLevelSliderFocus(view.state),
   ],
-  // 칸마다 곡, 모양(고름, hover), 기록 노드를 읽는다. 어느 칸을 칠할지는 getChangedRowSlots 가 정한다.
   rows: [
     readSongs,
-    readStartIndex,
-    readSelectedSlot,
+    readFilter,
+    readTopIndex,
     readHoveredSlot,
     readCurrent,
     readLaneCount,
@@ -1353,10 +1526,9 @@ const REGION_SOURCES: Readonly<
     readRecords,
     readTopRanks,
   ],
-  selectedHalo: [readSelectedSlot],
+  selectedHalo: [readSelectedIndex],
   notice: [readNotice],
-  pageIndicator: [readPageText],
-  loadingMore: [readIsLoadingMore, readLoadingMoreSlot],
+  loadingMore: [readIsLoadingMore, readLoadingMoreKind, readLoadingMoreSlot],
   jacket: [readCurrentSong],
   // 고른 채보에 기록이 없어도 받는 중, 없음, 실패는 다르게 그리므로 기록 상태 종류도 읽는다.
   songInfo: [
@@ -1368,96 +1540,120 @@ const REGION_SOURCES: Readonly<
   ],
   difficultyTabs: [readCurrent, readLaneCount, readHoveredDifficulty],
   actions: [readRandomAppearance, readPlayAppearance],
-  jacketLoads: [readSongs, readStartIndex],
+  jacketLoads: [readSongs, readTopIndex],
   controls: [readControlsOpen],
   settingsButton: [readSettingsHovered, readSettingsPressed],
   backButton: [
-    ({ view }) => isButtonHovered(view.state.hover, 'back'),
-    ({ view }) => isButtonPressed(view.state.hover, 'back'),
+    (view) => isButtonHovered(view.state.hover, 'back'),
+    (view) => isButtonPressed(view.state.hover, 'back'),
   ],
   rankingButton: [readRankingEnabled, readRankingHovered, readRankingPressed],
   levelResetButton: [
-    ({ view }) => isSongSelectButtonEnabled(view.state, 'levelReset'),
-    ({ view }) => isButtonHovered(view.state.hover, 'levelReset'),
-    ({ view }) => isButtonPressed(view.state.hover, 'levelReset'),
+    (view) => isSongSelectButtonEnabled(view.state, 'levelReset'),
+    (view) => isButtonHovered(view.state.hover, 'levelReset'),
+    (view) => isButtonPressed(view.state.hover, 'levelReset'),
   ],
   retryButton: [
-    ({ view }) => isButtonHovered(view.state.hover, 'retry'),
-    ({ view }) => isButtonPressed(view.state.hover, 'retry'),
+    (view) => isButtonHovered(view.state.hover, 'retry'),
+    (view) => isButtonPressed(view.state.hover, 'retry'),
   ],
   recordsRetryButton: [
-    ({ view }) => isButtonHovered(view.state.hover, 'recordsRetry'),
-    ({ view }) => isButtonPressed(view.state.hover, 'recordsRetry'),
+    (view) => isButtonHovered(view.state.hover, 'recordsRetry'),
+    (view) => isButtonPressed(view.state.hover, 'recordsRetry'),
   ],
   controlsEntry: [readEntryHovered],
-  accountButton: [({ view }) => getAccountPanelPointerKey(view.state.hover)],
+  accountButton: [(view) => getAccountPanelPointerKey(view.state.hover)],
   controlsClose: [readCloseHovered, readClosePressed],
-  controlsHelpCard: [({ view }) => isControlsHelpShown(view.state)],
-  controlsHelpButton: [({ view }) => getControlsHelpButtonView(view.state).appearance],
-  signInFailure: [({ view }) => view.state.signInFailure],
+  controlsHelpCard: [(view) => isControlsHelpShown(view.state)],
+  controlsHelpButton: [(view) => getControlsHelpButtonView(view.state).appearance],
+  signInFailure: [(view) => view.state.signInFailure],
   signInFailureButtons: [
-    ({ view }) => isButtonHovered(view.state.hover, 'signInFailureClose'),
-    ({ view }) => isButtonPressed(view.state.hover, 'signInFailureClose'),
+    (view) => isButtonHovered(view.state.hover, 'signInFailureClose'),
+    (view) => isButtonPressed(view.state.hover, 'signInFailureClose'),
+  ],
+  maintenanceLine: [(view) => view.state.maintenance],
+  maintenanceConfirm: [(view) => view.state.maintenanceConfirm, (view) => view.state.maintenance],
+  maintenanceConfirmButtons: [
+    (view) => isButtonHovered(view.state.hover, 'maintenanceCancel'),
+    (view) => isButtonPressed(view.state.hover, 'maintenanceCancel'),
+    (view) => isButtonHovered(view.state.hover, 'maintenancePlay'),
+    (view) => isButtonPressed(view.state.hover, 'maintenancePlay'),
   ],
 };
 
 export function getChangedRegions(
   previous: SongSelectView | null,
   next: SongSelectView,
-  rowsPerPage: number,
 ): readonly SongSelectRegion[] {
-  const regions: SongSelectRegion[] = [
-    ...filterChangedRegions(
-      REGION_SOURCES,
-      previous === null
-        ? null
-        : {
-            view: previous,
-            rowsPerPage,
-          },
-      {
-        view: next,
-        rowsPerPage,
-      },
-    ),
-  ];
+  const regions: SongSelectRegion[] = [...filterChangedRegions(REGION_SOURCES, previous, next)];
   if (previous !== null && hasNewCurrentSong(previous.state, next.state)) {
     regions.push('jacketGlint');
-  }
-  if (getShiftedRowSlots(previous, next, rowsPerPage).length > 0) {
-    regions.push('rowShift');
   }
   return regions;
 }
 
-export function getChangedRowSlots(
-  previous: SongSelectView | null,
-  next: SongSelectView,
-  rowsPerPage: number,
-): readonly number[] {
-  const after = getSongRows(next.state, rowsPerPage);
-  if (previous === null) {
-    return after.map((_, slot) => slot);
-  }
-  const before = getSongRows(previous.state, rowsPerPage);
-  return after.flatMap((row, slot) => (isSameRow(before[slot], row) ? [] : [slot]));
+export function isListScrolled(previous: SongSelectView | null, next: SongSelectView): boolean {
+  return (
+    previous?.state.topIndex !== next.state.topIndex || !isSameList(previous.state, next.state)
+  );
 }
 
-export function getShiftedRowSlots(
+export type ListMotion = 'slide' | 'jump';
+
+export function getListMotion(previous: SongSelectView | null, next: SongSelectView): ListMotion {
+  if (previous === null || !isSameList(previous.state, next.state)) {
+    return 'jump';
+  }
+  return getDistance(previous.state.topIndex, next.state.topIndex) < next.state.visibleRowCount
+    ? 'slide'
+    : 'jump';
+}
+
+function isSameList(previous: SongSelectState, next: SongSelectState): boolean {
+  if (previous.filter !== next.filter) {
+    return false;
+  }
+  return isShallowEqual(previous.levelRange, next.levelRange);
+}
+
+export function getChangedRowIndices(
   previous: SongSelectView | null,
   next: SongSelectView,
-  rowsPerPage: number,
 ): readonly number[] {
-  const after = getSongPage(next.state, rowsPerPage).selectedSlot;
-  const before = previous === null ? null : getSongPage(previous.state, rowsPerPage).selectedSlot;
+  const { startIndex, endIndex } = getRowRange(next.state);
+  const indices = Array.from({ length: endIndex - startIndex }, (_, step) => startIndex + step);
+  if (previous === null) {
+    return indices;
+  }
+  const before = getRowRange(previous.state);
+  return indices.filter(
+    (index) =>
+      !isInRange(index, before.startIndex, before.endIndex - 1) ||
+      !isShallowEqual(getSongRow(previous.state, index), getSongRow(next.state, index)),
+  );
+}
+
+export function getShiftedRowIndices(
+  previous: SongSelectView | null,
+  next: SongSelectView,
+): readonly number[] {
+  const after = getSelectedIndex(next.state);
+  const before = previous === null ? null : getSelectedIndex(previous.state);
   if (after === before) {
     return [];
   }
-  return [before, after].filter((slot) => slot !== null);
+  return [before, after].filter((index) => index !== null);
 }
 
-function isSameRow(previous: SongRowView | undefined, next: SongRowView): boolean {
-  return previous !== undefined && isShallowEqual(previous, next);
+function getRowRange(state: SongSelectState): {
+  readonly startIndex: number;
+  readonly endIndex: number;
+} {
+  const { songs, topIndex, visibleRowCount } = state;
+  return {
+    startIndex: Math.max(topIndex - visibleRowCount, 0),
+    endIndex: Math.min(topIndex + visibleRowCount * 2, songs.length),
+  };
 }
 
 function hasNewCurrentSong(previous: SongSelectState, next: SongSelectState): boolean {

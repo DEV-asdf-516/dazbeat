@@ -116,8 +116,20 @@ describe('built-in rate limits', () => {
         {
           label: 'POST /api/dazbeat/charts/',
           audience: '',
-          maxRequests: 10,
+          maxRequests: 20,
           duration: 60,
+        },
+        {
+          label: 'POST /api/dazbeat/feedback',
+          audience: '',
+          maxRequests: 5,
+          duration: 600,
+        },
+        {
+          label: '*:file',
+          audience: '',
+          maxRequests: 600,
+          duration: 10,
         },
       ]),
     );
@@ -199,7 +211,6 @@ describe('GET /api/dazbeat/diagnostics/client-ip', () => {
         'X-Forwarded-For': '203.0.113.7',
         'X-Real-IP': '',
         'CF-Connecting-IP': '',
-        'X-PocketHost-Client-IP': '',
       },
     });
   });

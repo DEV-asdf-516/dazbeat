@@ -49,21 +49,19 @@ routerAdd('GET', '/api/dazbeat/songs/search', (e) => {
     throw error;
   }
 
-  const { totalItems, songs, chartsBySong, hasMore } = readSongSearchPage(
+  const { songs, chartsBySong, hasMore } = readSongSearchPage(
     { Record, DynamicModel, arrayOf, dbx: $dbx },
     e.app,
     search,
   );
   if (songs.length === 0) {
-    return e.json(HTTP_STATUS.ok, { items: [], totalItems, next: null });
+    return e.json(HTTP_STATUS.ok, { items: [], next: null });
   }
 
   const items = songs.map((song) => {
     const exported = song.publicExport();
     const item = {};
-    for (const field of SONG_LIST_FIELDS) {
-      item[field] = exported[field];
-    }
+    SONG_LIST_FIELDS.forEach((field) => (item[field] = exported[field]));
     const songCharts = chartsBySong.get(song.id);
     if (songCharts !== undefined) {
       item['expand'] = { charts_via_song: songCharts };
@@ -72,5 +70,5 @@ routerAdd('GET', '/api/dazbeat/songs/search', (e) => {
   });
   const last = items[items.length - 1];
   const next = hasMore ? { releasedOn: last['releasedOn'], recordId: last['id'] } : null;
-  return e.json(HTTP_STATUS.ok, { items, totalItems, next });
+  return e.json(HTTP_STATUS.ok, { items, next });
 });

@@ -374,9 +374,7 @@ describe('GET /api/dazbeat/leaderboards/{chartId}', () => {
       'FIRST_CLEAR',
       null,
     ]);
-    for (const entry of board.top) {
-      expect(Object.keys(entry).sort()).toEqual(TOP_ENTRY_KEYS);
-    }
+    board.top.forEach((entry) => expect(Object.keys(entry).sort()).toEqual(TOP_ENTRY_KEYS));
     const body = JSON.stringify(board);
     for (const player of [featuring, plain]) {
       expect(body).not.toContain(player.id);

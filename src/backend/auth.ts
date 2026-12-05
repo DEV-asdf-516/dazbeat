@@ -8,7 +8,7 @@ import { isNickname } from '../data/nickname.js';
 import { HTTP_STATUS } from '../httpStatus.js';
 import { isBoolean, isString } from '../typeGuards.js';
 import { sendApiRequest } from './apiRequest.js';
-import { readRecordField } from './recordField.js';
+import { InvalidRecordError, readRecordField } from './recordField.js';
 
 // 같은 key 로 취소하고, 새 로그인이 시작되면 SDK 가 이전 로그인을 자동 취소하게 한다.
 const GOOGLE_SIGN_IN_REQUEST_KEY = 'google-sign-in';
@@ -46,6 +46,10 @@ export async function signInWithGoogle(
     });
     return parseAuthUserRecord(record);
   } catch (error) {
+    if (error instanceof InvalidRecordError) {
+      pb.authStore.clear();
+      throw error;
+    }
     if (!(error instanceof ClientResponseError)) {
       throw error;
     }
@@ -97,10 +101,10 @@ export async function refreshCurrentUser(pb: PocketBase): Promise<AuthUser | nul
     });
     return parseAuthUserRecord(record);
   } catch (error) {
-    if (
+    const isRejected =
       error instanceof ClientResponseError &&
-      (error.status === HTTP_STATUS.unauthorized || error.status === HTTP_STATUS.forbidden)
-    ) {
+      (error.status === HTTP_STATUS.unauthorized || error.status === HTTP_STATUS.forbidden);
+    if (isRejected || error instanceof InvalidRecordError) {
       pb.authStore.clear();
       return null;
     }
@@ -152,6 +156,15 @@ export function getCurrentUser(pb: PocketBase): AuthUser | null {
     return null;
   }
   return parseAuthUserRecord(record);
+}
+
+export function restoreSession(pb: PocketBase): void {
+  try {
+    getCurrentUser(pb);
+  } catch (error) {
+    console.warn('Failed to restore signed-in user', error);
+    signOut(pb);
+  }
 }
 
 export function getCurrentUserId(pb: PocketBase): string | null {

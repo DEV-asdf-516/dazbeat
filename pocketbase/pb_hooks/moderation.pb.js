@@ -15,37 +15,35 @@ onRecordUpdateRequest((e) => {
     return new ApiError(status, message, { [field]: new ValidationError(code, message) });
   };
 
+  let update;
   try {
-    const update = parseReviewUpdate(
-      readReviewFields(e.record.original()),
-      readReviewFields(e.record),
-    );
-    if (update === undefined) {
-      e.next();
-      return;
-    }
-    e.record.set('reviewNote', update.note);
-    // 결정과 감사 이력, 점수와 업적 반영, 상태 저장을 한 트랜잭션에 묶는다.
-    let decided;
-    e.app.runInTransaction((txApp) => {
-      decided = decidePlay({ Record, DynamicModel, arrayOf, dbx: $dbx }, txApp, {
-        playId: e.record.id,
-        decision: update.decision,
-        note: update.note,
-        reviewer: { id: e.auth.id, email: e.auth.getString('email') },
-      });
-      if (decided.kind === 'decided') {
-        e.app = txApp;
-        e.next();
-      }
-    });
-    if (decided.kind === 'alreadyReviewed') {
-      throw toApiError('already_reviewed');
-    }
+    update = parseReviewUpdate(readReviewFields(e.record.original()), readReviewFields(e.record));
   } catch (error) {
     if (error instanceof InvalidModerationRequestError) {
       throw toApiError(error.code);
     }
     throw error;
+  }
+  if (update === undefined) {
+    e.next();
+    return;
+  }
+  e.record.set('reviewNote', update.note);
+  // 결정과 감사 이력, 점수와 업적 반영, 상태 저장을 한 트랜잭션에 묶는다.
+  let decided;
+  e.app.runInTransaction((txApp) => {
+    decided = decidePlay({ Record, DynamicModel, arrayOf, dbx: $dbx }, txApp, {
+      playId: e.record.id,
+      decision: update.decision,
+      note: update.note,
+      reviewer: { id: e.auth.id, email: e.auth.getString('email') },
+    });
+    if (decided.kind === 'decided') {
+      e.app = txApp;
+      e.next();
+    }
+  });
+  if (decided.kind === 'alreadyReviewed') {
+    throw toApiError('already_reviewed');
   }
 }, 'play_results');

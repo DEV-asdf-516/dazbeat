@@ -1,6 +1,7 @@
 import { PreviewLoop } from '../../audio/PreviewLoop.js';
 import type { YouTubePlayer, YouTubePlayerHandlers } from '../../audio/YouTubePlayer.js';
 import type { AuthUser } from '../../data/account.js';
+import type { MaintenanceWindow } from '../../maintenance.js';
 import type { ChartTopRank, MyChartRecord } from '../../data/ranking.js';
 import { SONG_FILTERS } from '../../data/songs.js';
 import type { ChartLevel, ChartRef, Song, SongFilter, SongQuery } from '../../data/songs.js';
@@ -11,7 +12,7 @@ import type { Difficulty, LaneCount } from '../../rhythm/types.js';
 import { isShallowEqual } from '../../shallowEqual.js';
 import type { ChartRecords } from '../../storage/chartRecords.js';
 import type { SongFeed, SongFeeds } from '../app/SongFeed.js';
-import type { SongSelectRestore } from '../app/sceneRoutes.js';
+import type { PlayMode, SongSelectRestore } from '../app/sceneRoutes.js';
 import { IDLE_WHEEL } from '../ui/state/wheelRows.js';
 import {
   closeSignInFailure,
@@ -33,15 +34,18 @@ import {
   dragLevelSlider,
   failRecords,
   focusLevelSlider,
+  closeMaintenanceConfirm,
   getPlayableSelection,
+  isMaintenanceConfirmNeeded,
+  openMaintenanceConfirm,
+  readMaintenanceConfirmKey,
   getSliderLevelRange,
-  getSongPage,
   getSongSelectNotice,
   getSongSelectQuery,
   getSongSelectRestore,
   hoverSongSelectButton,
   isLoadingMoreSongs,
-  isOnLastLoadedPage,
+  isNearLoadedEnd,
   isSongSelectWheelBlocked,
   isSameSongQuery,
   moveDifficulty,
@@ -71,6 +75,7 @@ import {
   withMyRecords,
   withSongs,
   withTopRanks,
+  receiveSongSelectMaintenance,
 } from './state/songSelectState.js';
 import type {
   SongSelectButton,
@@ -103,7 +108,10 @@ interface ControllerState {
 // 닫힌 뒤에는 입력과 늦은 결과를 받지 않는다.
 type ControllerOrClosed = ControllerState | { readonly kind: 'closed' };
 
-export type PreviewPlayer = Pick<YouTubePlayer, 'requestPlay' | 'setVolume' | 'destroy'>;
+export type PreviewPlayer = Pick<
+  YouTubePlayer,
+  'load' | 'requestPlay' | 'setVolume' | 'pause' | 'destroy'
+>;
 
 export interface PreviewPlayerFactory {
   loadApi(): Promise<void>;
@@ -126,29 +134,32 @@ export interface SongSelectPorts {
     loadMyRecords(): Promise<readonly MyChartRecord[]>;
   };
   loadLocalRecords(): ChartRecords;
+  loadMaintenanceWindow(): Promise<MaintenanceWindow | null>;
+  clock(): number;
   signIn(): Promise<AuthUser | null>;
 }
+
+type PreviewPlayerState =
+  | { readonly kind: 'none' }
+  | { readonly kind: 'loadingApi' }
+  | { readonly kind: 'created'; readonly player: PreviewPlayer }
+  | { readonly kind: 'ready'; readonly player: PreviewPlayer };
 
 type PreviewState =
   | { readonly kind: 'none' }
   | { readonly kind: 'waiting'; readonly song: Song; readonly focusedAtMs: number }
-  | { readonly kind: 'loadingApi'; readonly song: Song }
-  | { readonly kind: 'loadingPlayer'; readonly song: Song; readonly player: PreviewPlayer }
-  | {
-      readonly kind: 'playing';
-      readonly song: Song;
-      readonly player: PreviewPlayer;
-      readonly loop: PreviewLoop;
-    }
+  | { readonly kind: 'requested'; readonly song: Song }
+  | { readonly kind: 'playing'; readonly song: Song; readonly loop: PreviewLoop }
   | { readonly kind: 'failed'; readonly song: Song };
 
-const PREVIEW_DELAY_MS = 200;
+const PREVIEW_DELAY_MS = 100;
 // 키를 이어 누르는 동안에는 목록을 받지 않고 멈춘 뒤에 한 번 받는다.
 const LEVEL_COMMIT_DELAY_MS = 300;
 
 export class SongSelectController {
   private current: ControllerOrClosed;
   private previewState: PreviewState = { kind: 'none' };
+  private previewPlayerState: PreviewPlayerState = { kind: 'none' };
   private randomRequest: object | null = null;
   private rankingsRequest: object | null = null;
   private recordsRequest: object | null = null;
@@ -163,12 +174,18 @@ export class SongSelectController {
   constructor(
     private readonly ports: SongSelectPorts,
     private readonly screen: SongSelectScreen,
-    private readonly rowsPerPage: number,
+    visibleRowCount: number,
     laneCount: LaneCount,
     restore: SongSelectRestore | undefined,
     private readonly wheelStepPx: number,
+    private readonly mode: PlayMode,
   ) {
-    const { feed, state } = openSongSelect(ports.feeds.catalog, laneCount, restore);
+    const { feed, state } = openSongSelect(
+      ports.feeds.catalog,
+      laneCount,
+      visibleRowCount,
+      restore,
+    );
     this.isRestored = restore !== undefined;
     this.isSignedIn = ports.rankings.isSignedIn();
     this.current = this.attach(
@@ -197,7 +214,7 @@ export class SongSelectController {
       state: first.state,
       notice: first.notice,
       isLoadingMore: first.isLoadingMore,
-      songCount: first.feed.songCount,
+      songCount: first.feed.songs.length,
     };
     this.screen.render(null, view);
     this.shownView = view;
@@ -209,6 +226,13 @@ export class SongSelectController {
       this.requestTopRanks();
       this.requestRecords();
     }
+    void this.ports.loadMaintenanceWindow().then((maintenance) => {
+      const current = this.open;
+      if (current === null) {
+        return;
+      }
+      this.apply(this.withState(current, receiveSongSelectMaintenance(current.state, maintenance)));
+    });
   }
 
   /** 키 이동과 목록 클릭은 같은 곡 포커스 이동이라 곡이 바뀔 때 같은 효과음을 낸다. */
@@ -249,7 +273,7 @@ export class SongSelectController {
       return;
     }
     const { state } = current;
-    const next = selectSong(state, getSongPage(state, this.rowsPerPage).startIndex + slot);
+    const next = selectSong(state, state.topIndex + slot);
     if (this.apply(this.withState(current, next))) {
       this.screen.playSound('menuFocus');
     }
@@ -620,6 +644,16 @@ export class SongSelectController {
         this.apply(this.withState(released, closeSignInFailure(state)));
         this.screen.playSound('close');
         return;
+      case 'maintenancePlay': {
+        const closed = this.withState(released, closeMaintenanceConfirm(state));
+        this.apply(closed);
+        this.startPlay(closed);
+        return;
+      }
+      case 'maintenanceCancel':
+        this.apply(this.withState(released, closeMaintenanceConfirm(state)));
+        this.screen.playSound('close');
+        return;
     }
   }
 
@@ -654,6 +688,22 @@ export class SongSelectController {
     const current = this.open;
     if (current === null) {
       return false;
+    }
+    switch (readMaintenanceConfirmKey(current.state, event)) {
+      case 'play': {
+        const closed = this.withState(current, closeMaintenanceConfirm(current.state));
+        this.apply(closed);
+        this.startPlay(closed);
+        return true;
+      }
+      case 'cancel':
+        this.apply(this.withState(current, closeMaintenanceConfirm(current.state)));
+        this.screen.playSound('close');
+        return true;
+      case 'block':
+        return true;
+      case 'pass':
+        break;
     }
     switch (readSignInFailureKey(current.state.signInFailure, event)) {
       case 'close':
@@ -693,8 +743,12 @@ export class SongSelectController {
     const { feed, state } = current;
     const chart = getPlayableSelection(state);
     if (chart !== null) {
-      this.screen.playSound('click');
-      this.screen.play(chart, getSongSelectRestore(state, feed));
+      if (isMaintenanceConfirmNeeded(state, chart, this.mode, this.ports.clock())) {
+        this.screen.playSound('click');
+        this.apply(this.withState(current, openMaintenanceConfirm(state)));
+        return;
+      }
+      this.startPlay(current);
       return;
     }
     if (isFeedRetryInput(state, feed.status)) {
@@ -753,7 +807,7 @@ export class SongSelectController {
     switch (previewState.kind) {
       case 'waiting':
         if (hasElapsed(previewState.focusedAtMs, this.ports.preview.now(), PREVIEW_DELAY_MS)) {
-          void this.startPreview(previewState.song);
+          this.requestPreview(previewState.song);
         }
         return;
       case 'playing':
@@ -774,12 +828,24 @@ export class SongSelectController {
     this.recordsRequest = null;
     this.levelCommitAtMs = null;
     current.unsubscribe();
-    this.destroyPreviewPlayer();
+    if ('player' in this.previewPlayerState) {
+      this.previewPlayerState.player.destroy();
+    }
+    this.previewPlayerState = { kind: 'none' };
     this.previewState = { kind: 'none' };
     this.current = { kind: 'closed' };
   }
 
   // TOP 표시는 선택 리소스라 실패해도 표시 없이 계속한다.
+  private startPlay({ feed, state }: ControllerState): void {
+    const chart = getPlayableSelection(state);
+    if (chart === null) {
+      return;
+    }
+    this.screen.playSound('click');
+    this.screen.play(chart, getSongSelectRestore(state, feed));
+  }
+
   private requestTopRanks(): void {
     const request = {};
     this.rankingsRequest = request;
@@ -839,10 +905,7 @@ export class SongSelectController {
     const feed = this.ports.feeds.create(query);
     return this.attach(
       feed,
-      releaseRetryHover(
-        releaseHover(transition(current.state, feed.songs), this.rowsPerPage),
-        feed.status,
-      ),
+      releaseRetryHover(releaseHover(transition(current.state, feed.songs)), feed.status),
     );
   }
 
@@ -859,7 +922,7 @@ export class SongSelectController {
   private withState(current: ControllerState, state: SongSelectState): ControllerState {
     return {
       ...current,
-      state: releaseHover(state, this.rowsPerPage),
+      state: releaseHover(state),
     };
   }
 
@@ -874,7 +937,7 @@ export class SongSelectController {
       state: next.state,
       notice: next.notice,
       isLoadingMore: next.isLoadingMore,
-      songCount: next.feed.songCount,
+      songCount: next.feed.songs.length,
     };
     this.screen.render(this.shownView, view);
     this.shownView = view;
@@ -888,17 +951,14 @@ export class SongSelectController {
       return;
     }
     const { feed, state } = current;
-    const next = releaseRetryHover(
-      releaseHover(withSongs(state, feed.songs), this.rowsPerPage),
-      feed.status,
-    );
+    const next = releaseRetryHover(releaseHover(withSongs(state, feed.songs)), feed.status);
     this.apply({
       ...current,
       state: next,
       notice: getSongSelectNotice(next.songs.length, feed.status),
       isLoadingMore: isLoadingMoreSongs(next.songs.length, feed.status),
     });
-    if (isOnLastLoadedPage(next, this.rowsPerPage)) {
+    if (isNearLoadedEnd(next)) {
       void feed.requestMore();
     }
   }
@@ -909,20 +969,22 @@ export class SongSelectController {
 
   private requestMoreFromUser(): void {
     const current = this.open;
-    if (current !== null && isOnLastLoadedPage(current.state, this.rowsPerPage)) {
+    if (current !== null && isNearLoadedEnd(current.state)) {
       void current.feed.requestMoreFromUser();
     }
   }
 
   private focusPreview(state: SongSelectState): void {
-    const { previewState } = this;
+    const { previewState, previewPlayerState } = this;
     const { current } = state;
     const song = current.kind === 'song' ? current.song : null;
     const previewSongId = previewState.kind === 'none' ? null : previewState.song.id;
     if ((song?.id ?? null) === previewSongId) {
       return;
     }
-    this.destroyPreviewPlayer();
+    if (previewPlayerState.kind === 'ready') {
+      previewPlayerState.player.pause();
+    }
     this.previewState =
       song === null
         ? { kind: 'none' }
@@ -933,78 +995,116 @@ export class SongSelectController {
           };
   }
 
-  private async startPreview(song: Song): Promise<void> {
-    const loading: PreviewState = {
-      kind: 'loadingApi',
+  private requestPreview(song: Song): void {
+    this.previewState = {
+      kind: 'requested',
       song,
     };
-    this.previewState = loading;
-    const { players, now, volume } = this.ports.preview;
+    const { previewPlayerState } = this;
+    switch (previewPlayerState.kind) {
+      case 'none':
+        void this.createPreviewPlayer(song);
+        return;
+      case 'ready':
+        this.playPreview(previewPlayerState.player, song);
+        return;
+      default:
+        return;
+    }
+  }
+
+  private playPreview(player: PreviewPlayer, song: Song): void {
+    const { now, volume } = this.ports.preview;
+    this.previewState = {
+      kind: 'playing',
+      song,
+      loop: new PreviewLoop(player, now, {
+        videoId: song.youtubeVideoId,
+        startMs: song.previewStartMs ?? song.gameStartMs,
+        volume,
+      }),
+    };
+  }
+
+  private async createPreviewPlayer(song: Song): Promise<void> {
+    const loading: PreviewPlayerState = { kind: 'loadingApi' };
+    this.previewPlayerState = loading;
+    const { players } = this.ports.preview;
     let player: PreviewPlayer;
-    const getLoop = (): PreviewLoop | null => {
+    const getLoop = (videoId: string | undefined): PreviewLoop | null => {
       const { previewState } = this;
-      return previewState.kind === 'playing' && previewState.player === player
+      return previewState.kind === 'playing' && previewState.song.youtubeVideoId === videoId
         ? previewState.loop
         : null;
     };
     try {
       await players.loadApi();
-      if (this.previewState !== loading) {
+      if (this.previewPlayerState !== loading) {
         return;
       }
       player = players.create(song.youtubeVideoId, {
         onReady: () => {
-          const { previewState } = this;
-          if (previewState.kind !== 'loadingPlayer' || previewState.player !== player) {
+          const { previewPlayerState, previewState } = this;
+          if (previewPlayerState.kind !== 'created' || previewPlayerState.player !== player) {
             return;
           }
-          this.previewState = {
-            kind: 'playing',
-            song,
+          this.previewPlayerState = {
+            kind: 'ready',
             player,
-            loop: new PreviewLoop(player, now, {
-              startMs: song.previewStartMs ?? song.gameStartMs,
-              volume,
-            }),
           };
+          if (previewState.kind === 'requested') {
+            this.playPreview(player, previewState.song);
+          }
         },
-        onStateChange: (state) => getLoop()?.handleStateChange(state),
-        onPositionReport: () => getLoop()?.handlePositionReport(),
-        onError: (kind, code) => {
-          const { previewState } = this;
-          if ('player' in previewState && previewState.player === player) {
-            this.failPreview(song, {
-              kind,
-              code,
-            });
+        onStateChange: (state, videoId) => getLoop(videoId)?.handleStateChange(state),
+        onPositionReport: (_positionSec, videoId) => getLoop(videoId)?.handlePositionReport(),
+        onError: (kind, code, videoId) => {
+          const { previewPlayerState, previewState } = this;
+          if (!('player' in previewPlayerState) || previewPlayerState.player !== player) {
+            return;
+          }
+          const cause = {
+            kind,
+            code,
+          };
+          if (previewPlayerState.kind === 'created') {
+            player.destroy();
+            this.previewPlayerState = { kind: 'none' };
+            if (previewState.kind === 'requested') {
+              this.failPreview(previewState.song, cause);
+            }
+            return;
+          }
+          if (
+            (previewState.kind === 'requested' || previewState.kind === 'playing') &&
+            previewState.song.youtubeVideoId === videoId
+          ) {
+            this.failPreview(previewState.song, cause);
           }
         },
       });
     } catch (error) {
-      if (this.previewState === loading) {
-        this.failPreview(song, error);
+      if (this.previewPlayerState !== loading) {
+        return;
+      }
+      this.previewPlayerState = { kind: 'none' };
+      const { previewState } = this;
+      if (previewState.kind === 'requested') {
+        this.failPreview(previewState.song, error);
       }
       return;
     }
-    this.previewState = {
-      kind: 'loadingPlayer',
-      song,
+    this.previewPlayerState = {
+      kind: 'created',
       player,
     };
   }
 
   private failPreview(song: Song, cause: unknown): void {
     console.warn('Song preview failed', song.id, cause);
-    this.destroyPreviewPlayer();
     this.previewState = {
       kind: 'failed',
       song,
     };
-  }
-
-  private destroyPreviewPlayer(): void {
-    if ('player' in this.previewState) {
-      this.previewState.player.destroy();
-    }
   }
 }

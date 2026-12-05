@@ -4,8 +4,7 @@ import type { AchievementCatalog } from '../../data/achievements.js';
 import { publicAssetUrl } from '../../publicAsset.js';
 import type { LocalSave } from '../../storage/LocalSave.js';
 import type { CelestialCatalog } from '../celestial/state/celestialCatalog.js';
-import { parseLanguage } from '../../i18n/language.js';
-import { requireDefined } from '../../invariant.js';
+import { getLanguage } from '../../i18n/language.js';
 import type { AccountAuth } from '../app/accountState.js';
 import { getSignInFailureButtonView } from '../ui/state/accountIdentity.js';
 import {
@@ -20,11 +19,19 @@ import { SCENE_KEYS, exitScene } from '../app/sceneRoutes.js';
 import type { SceneRequest } from '../app/sceneRoutes.js';
 import { getAccountPanel } from './state/accountPanel.js';
 import { MainController } from './MainController.js';
-import type { AccelerationNoticePorts, MainScreen, NoticePorts } from './MainController.js';
+import type {
+  AccelerationNoticePorts,
+  FeedbackPorts,
+  MainScreen,
+  NoticePorts,
+} from './MainController.js';
 import type { BrowserKind } from './state/accelerationNotice.js';
 import {
   getAccelerationNoticeButtonViews,
   getChangedRegions,
+  getFeedbackKindButton,
+  getFeedbackPanelButtonViews,
+  getFeedbackPanelView,
   getMainButtonView,
   getMainMenuItems,
   getMainSignInFailure,
@@ -34,6 +41,8 @@ import {
 } from './state/mainMenu.js';
 import { getNoticeLinkButton, splitNoticeBody } from './state/noticeBoard.js';
 import { NoticeBoard } from './view/NoticeBoard.js';
+import { FeedbackPanel } from './view/FeedbackPanel.js';
+import { playFeedbackThanks } from './view/feedbackThanks.js';
 import type { MainMenuItem } from './state/mainMenu.js';
 import { STAYING } from '../app/sceneExit.js';
 import type { SceneExit } from '../app/sceneExit.js';
@@ -56,8 +65,11 @@ import { SoundEffects, queueSoundEffects } from '../ui/view/soundEffects.js';
 import { YOUTUBE_HEART_IMAGE, playYoutubeHearts } from './view/youtubeHearts.js';
 import { ListRowMarker, SelectedRowHalo } from '../ui/view/widgets/listRowFocus.js';
 import { MenuSceneChrome, getMenuSceneTextureUses } from '../ui/view/widgets/MenuSceneChrome.js';
+import { MaintenanceLine } from '../ui/view/widgets/MaintenanceLine.js';
+import { formatMaintenanceRange } from '../ui/state/format.js';
 import {
   TITLE_CHARACTER_IMAGE,
+  TITLE_LOGO_Y_PX,
   addTitleBackdrop,
   getTitleBackdropTextureUses,
 } from '../ui/view/widgets/titleBackdrop.js';
@@ -147,6 +159,10 @@ const NOTICE_ICON_IMAGE = {
   url: publicAssetUrl('/assets/ui/main/notice.png'),
 } as const;
 const NOTICE_ICON_SIZE_PX = 48;
+const FEEDBACK_ICON_IMAGE = {
+  key: 'ui:feedback',
+  url: publicAssetUrl('/assets/ui/main/feedback.png'),
+} as const;
 const NOTICE_YOUTUBE_GAP_PX = 4;
 const VERSION_EDGE_PX = 24;
 const VERSION_TYPE = {
@@ -181,11 +197,15 @@ const ACCELERATION_NOTICE_GUIDES = {
   },
 } as const satisfies Record<BrowserKind, { bodyKey: string; settingKey: string | null }>;
 
+const MAINTENANCE_LINE_LOGO_GAP_PX = 2;
+
 interface MainView {
   chrome: MenuSceneChrome;
   accelerationNotice: ConfirmDialog;
   noticeBoard: NoticeBoard;
+  feedbackPanel: FeedbackPanel;
   signInFailure: ConfirmDialog;
+  maintenanceLine: MaintenanceLine;
   account: AccountView;
   menuButtons: Readonly<Record<MainMenuItem, MenuButtonView>>;
 }
@@ -203,6 +223,7 @@ interface AccountView {
   nameplate: AccountNameplate;
   youtubeButton: Button;
   noticeButton: Button;
+  feedbackButton: Button;
   loadingStar: LoadingStar;
 }
 
@@ -217,6 +238,7 @@ export class MainScene extends Phaser.Scene {
     private readonly catalog: AchievementCatalog,
     private readonly accelerationNotice: AccelerationNoticePorts,
     private readonly notices: NoticePorts,
+    private readonly feedback: FeedbackPorts,
     private readonly version: string,
   ) {
     super(SCENE_KEYS.main);
@@ -234,6 +256,7 @@ export class MainScene extends Phaser.Scene {
         YOUTUBE_HEART_IMAGE,
         TITLE_CHARACTER_IMAGE,
         NOTICE_ICON_IMAGE,
+        FEEDBACK_ICON_IMAGE,
       ],
       'main scene image',
     );
@@ -342,6 +365,7 @@ export class MainScene extends Phaser.Scene {
               Object.values(mainView.menuButtons).forEach(({ item, button }) =>
                 button.playFocus(isMainFocused(next, item)),
               );
+              mainView.account.feedbackButton.playFocus(isMainFocused(next, 'feedback'));
               mainView.account.noticeButton.playFocus(isMainFocused(next, 'notice'));
               mainView.account.youtubeButton.playFocus(isMainFocused(next, 'youtube'));
               break;
@@ -363,6 +387,25 @@ export class MainScene extends Phaser.Scene {
             case 'youtubeHearts':
               playYoutubeHearts(this, mainView.account.youtubeButton);
               break;
+            case 'feedbackThanks':
+              playFeedbackThanks(
+                this,
+                mainView.account.feedbackButton,
+                this.celestial.atlasPresentations[MENU_FOCUS_NODE_ID],
+                this.i18n.t('main.feedback.thanks'),
+              );
+              break;
+            case 'feedbackButton':
+              mainView.account.feedbackButton.render(getMainButtonView(next, 'feedback'));
+              break;
+            case 'feedbackPanel':
+              mainView.feedbackPanel.render(getFeedbackPanelView(next));
+              break;
+            case 'feedbackPanelButtons': {
+              const { cancel, send, selectedKind } = getFeedbackPanelButtonViews(next);
+              mainView.feedbackPanel.renderButtons(cancel, send, selectedKind);
+              break;
+            }
             case 'accelerationNotice': {
               const notice = next.accelerationNotice;
               if (notice.kind === 'closed') {
@@ -429,6 +472,13 @@ export class MainScene extends Phaser.Scene {
             case 'noticeBoardLinks':
               mainView.noticeBoard.renderLinks(getNoticeLinkAppearances(next));
               break;
+            case 'maintenanceLine':
+              mainView.maintenanceLine.render(
+                next.maintenance === null
+                  ? null
+                  : formatMaintenanceRange(next.maintenance, getLanguage(this.i18n)),
+              );
+              break;
           }
         }
       },
@@ -453,11 +503,7 @@ export class MainScene extends Phaser.Scene {
       },
       isLeaving: () => this.exit.kind === 'leaving',
       layoutNotices: (items) => {
-        const language = requireDefined(
-          parseLanguage(this.i18n.language),
-          'Unsupported language',
-          this.i18n.language,
-        );
+        const language = getLanguage(this.i18n);
         return mainView.noticeBoard.layout(
           items.map((notice) => {
             const createdDate = new Date(notice.createdAtMs);
@@ -474,7 +520,13 @@ export class MainScene extends Phaser.Scene {
         );
       },
     };
-    const controller = new MainController(this.auth, screen, this.accelerationNotice, this.notices);
+    const controller = new MainController(
+      this.auth,
+      screen,
+      this.accelerationNotice,
+      this.notices,
+      this.feedback,
+    );
     const chrome = new MenuSceneChrome(
       this,
       {
@@ -557,12 +609,27 @@ export class MainScene extends Phaser.Scene {
     noticeButton
       .setY(youtubeButton.y + (youtubeButton.height - noticeButton.height) / 2)
       .alignX(youtubeButton.x - NOTICE_YOUTUBE_GAP_PX, 1);
+    const feedbackButton = new Button(this, 0, 0, {
+      variant: 'quiet',
+      focus: 'slide',
+      label: 'FEEDBACK',
+      pointer: pointButton(controller, 'feedback'),
+    });
+    if (this.textures.exists(FEEDBACK_ICON_IMAGE.key)) {
+      feedbackButton.setContent({
+        kind: 'icon',
+        textureKey: FEEDBACK_ICON_IMAGE.key,
+        sizePx: NOTICE_ICON_SIZE_PX,
+      });
+    }
+    feedbackButton.setY(noticeButton.y).alignX(noticeButton.x - NOTICE_YOUTUBE_GAP_PX, 1);
     const view: AccountView = {
       hasGoogleIcon: this.textures.exists(GOOGLE_ICON_IMAGE.key),
       button: accountButton,
       nameplate: new AccountNameplate(this, this.catalog, pointButton(controller, 'profile')),
       youtubeButton,
       noticeButton,
+      feedbackButton,
       loadingStar: new LoadingStar(this, this.celestial),
     };
     // 메뉴 항목마다 버튼을 한 번만 만들고, 계정에 따라 보일 버튼과 자리는 menu 영역이 정한다.
@@ -606,7 +673,36 @@ export class MainScene extends Phaser.Scene {
         closeIcon: pointButton(controller, 'noticeBoardCloseIcon'),
         link: (index) => pointButton(controller, getNoticeLinkButton(index)),
       }),
+      feedbackPanel: new FeedbackPanel(
+        this,
+        {
+          centerXPx: feedbackButton.x + feedbackButton.width / 2,
+          topYPx: feedbackButton.y + QUIET_PADDING_PX.yPx,
+        },
+        {
+          kinds: {
+            bug: this.i18n.t('main.feedback.kinds.bug'),
+            improvement: this.i18n.t('main.feedback.kinds.improvement'),
+            other: this.i18n.t('main.feedback.kinds.other'),
+          },
+          placeholder: this.i18n.t('main.feedback.placeholder'),
+          cancel: this.i18n.t('main.feedback.cancel'),
+          send: this.i18n.t('main.feedback.send'),
+          failed: this.i18n.t('main.feedback.failed'),
+        },
+        {
+          cancel: pointButton(controller, 'feedbackCancel'),
+          backdrop: pointButton(controller, 'feedbackBackdrop'),
+          send: pointButton(controller, 'feedbackSend'),
+          kind: (kind) => pointButton(controller, getFeedbackKindButton(kind)),
+        },
+      ),
       signInFailure: addSignInFailureDialog(this, pointButton(controller, 'signInFailureClose')),
+      maintenanceLine: new MaintenanceLine(this, {
+        xPx: SCREEN_LAYOUT.leftXPx,
+        yPx: TITLE_LOGO_Y_PX - MAINTENANCE_LINE_LOGO_GAP_PX,
+        anchor: 'middle',
+      }),
       account: view,
       menuButtons: {
         play: createMenuButton('play'),
@@ -624,9 +720,11 @@ export class MainScene extends Phaser.Scene {
       deltaY: number,
     ): void => controller.scrollNoticeBoard(deltaY);
     this.input.on(Phaser.Input.Events.POINTER_WHEEL, scrollNoticeBoard);
+    mainView.feedbackPanel.input.onInput((text) => controller.changeFeedbackBody(text));
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
       this.input.off(Phaser.Input.Events.POINTER_WHEEL, scrollNoticeBoard);
       controller.close();
+      mainView.feedbackPanel.input.destroy();
     });
     controller.start();
   }

@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ALL_SONGS_QUERY } from '../../../src/data/songs.js';
 import type { Song, SongBatch, SongBatchCursor, SongQuery } from '../../../src/data/songs.js';
 import { SharedSongFeeds, SongFeed } from '../../../src/game/app/SongFeed.js';
-import type { SongBatchLoader } from '../../../src/game/app/SongFeed.js';
 
 const PAGE_SIZE = 100;
 
@@ -66,7 +65,6 @@ function createServer(entries: readonly ServerSong[]) {
               recordId: last.recordId,
             }
           : null,
-      totalCount: after === null ? entries.length : null,
     };
     return Promise.resolve(batch);
   };
@@ -95,7 +93,6 @@ async function loadFeedOf(songs: readonly Song[]): Promise<SongFeed> {
     Promise.resolve({
       songs,
       next: null,
-      totalCount: songs.length,
     }),
   );
   await feed.requestMore();
@@ -233,7 +230,6 @@ describe('SongFeed', () => {
     pending.resolve({
       songs: [makeSong('a')],
       next: null,
-      totalCount: 1,
     });
     await Promise.all([firstRequest, secondRequest]);
 
@@ -284,45 +280,6 @@ describe('SongFeed', () => {
     expect(calls).toBe(2);
     expect(feed.status).toBe('failed');
     expect(feed.songs).toHaveLength(PAGE_SIZE);
-  });
-
-  it('counts the songs it has not received yet from the first batch', async () => {
-    const entries = makeServerSongs(250);
-    const feed = new SongFeed(ALL_SONGS_QUERY, createServer(entries).loadBatch);
-
-    expect(feed.songCount).toBe(0);
-
-    await feed.requestMore();
-
-    expect(feed.songs).toHaveLength(PAGE_SIZE);
-    expect(feed.songCount).toBe(250);
-
-    await feed.requestRemaining();
-
-    expect(feed.songCount).toBe(250);
-  });
-
-  it('follows the received songs when the count drifted while loading', async () => {
-    const entries = makeServerSongs(150);
-    const server = createServer(entries);
-    const withFirstTotal =
-      (totalCount: number): SongBatchLoader =>
-      async (query, after) => ({
-        ...(await server.loadBatch(query, after)),
-        ...(after === null ? { totalCount } : {}),
-      });
-    const shrunk = new SongFeed(ALL_SONGS_QUERY, withFirstTotal(160));
-    const grown = new SongFeed(ALL_SONGS_QUERY, withFirstTotal(90));
-
-    await shrunk.requestMore();
-    await grown.requestMore();
-
-    expect(shrunk.songCount).toBe(160);
-    expect(grown.songCount).toBe(PAGE_SIZE);
-
-    await shrunk.requestRemaining();
-
-    expect(shrunk.songCount).toBe(150);
   });
 
   it('applies a saved chart id and level to its lane count and difficulty of a listed song', async () => {
@@ -501,27 +458,50 @@ describe('SharedSongFeeds', () => {
     expect(server.calls).toHaveLength(1);
   });
 
-  it('creates a new feed per level range query but keeps the category feed without one', async () => {
+  it('keeps one feed per category for the last level range and a new one when the range changes', async () => {
     const server = createServer(makeServerSongs(3));
     const feeds = new SharedSongFeeds(server.loadBatch);
     const coverFeed = feeds.create(cover);
     await coverFeed.requestMore();
+    const level = {
+      laneCount: 4,
+      min: 2,
+      max: 3.5,
+    } as const;
     const leveled: SongQuery = {
       ...cover,
-      level: {
-        laneCount: 4,
-        min: 2,
-        max: 3.5,
-      },
+      level,
+    };
+    const leveledAll: SongQuery = {
+      ...ALL_SONGS_QUERY,
+      level,
     };
 
     const first = feeds.create(leveled);
-    const second = feeds.create(leveled);
+    const firstAll = feeds.create(leveledAll);
 
-    expect(first).not.toBe(second);
     expect(first).not.toBe(coverFeed);
     expect(first.query).toBe(leveled);
+    expect(firstAll).not.toBe(feeds.catalog);
+    expect(
+      feeds.create({
+        ...cover,
+        level: { ...level },
+      }),
+    ).toBe(first);
+    expect(feeds.create(leveledAll)).toBe(firstAll);
     expect(feeds.create(cover)).toBe(coverFeed);
+
+    const changed = feeds.create({
+      ...cover,
+      level: {
+        ...level,
+        max: 4,
+      },
+    });
+
+    expect(changed).not.toBe(first);
+    expect(feeds.create(leveled)).not.toBe(first);
     expect(server.calls).toHaveLength(1);
   });
 
@@ -545,18 +525,26 @@ describe('SharedSongFeeds', () => {
     );
   });
 
-  it('applies a saved chart to the catalog and every kept category', async () => {
+  it('applies a saved chart to the catalog, every kept category and the kept level feeds', async () => {
     const song = makeSong('a');
     const loadBatch = (): Promise<SongBatch> =>
       Promise.resolve({
         songs: [song],
         next: null,
-        totalCount: 1,
       });
     const feeds = new SharedSongFeeds(loadBatch);
     await feeds.catalog.requestMore();
     const coverFeed = feeds.create(cover);
     await coverFeed.requestMore();
+    const leveledFeed = feeds.create({
+      ...cover,
+      level: {
+        laneCount: 4,
+        min: 1,
+        max: 5,
+      },
+    });
+    await leveledFeed.requestMore();
 
     feeds.applySavedChart('a', 4, 'easy', {
       id: 'c1',
@@ -572,6 +560,14 @@ describe('SharedSongFeeds', () => {
       },
     });
     expect(coverFeed.songs[0]?.charts).toEqual({
+      4: {
+        easy: {
+          id: 'c1',
+          level: 4,
+        },
+      },
+    });
+    expect(leveledFeed.songs[0]?.charts).toEqual({
       4: {
         easy: {
           id: 'c1',

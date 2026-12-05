@@ -15,19 +15,16 @@ routerAdd(
     const reject = (code) =>
       fail(SESSION_REJECTIONS[code].status, code, SESSION_REJECTIONS[code].message);
 
-    let load;
+    let request;
     try {
-      load = loadSessionChart(
-        { Record, DynamicModel, arrayOf, dbx: $dbx },
-        e.app,
-        parseSessionRequest(e.requestInfo().body),
-      );
+      request = parseSessionRequest(e.requestInfo().body);
     } catch (error) {
       if (error instanceof InvalidSessionRequestError) {
         return reject(error.code);
       }
       throw error;
     }
+    const load = loadSessionChart({ Record, DynamicModel, arrayOf, dbx: $dbx }, e.app, request);
     if (load.kind === 'notFound') {
       return reject('chart_not_found');
     }
@@ -39,7 +36,7 @@ routerAdd(
     const issue = issuePlaySession(
       { Record, DynamicModel, arrayOf, dbx: $dbx },
       e.app,
-      e.auth.id,
+      e.auth,
       chart,
     );
     if (issue.kind === 'limited') {
@@ -51,7 +48,6 @@ routerAdd(
       expiresAt: new Date(issue.expiresAtMs).toISOString(),
     });
   },
-  $apis.requireAuth('users'),
   $apis.bodyLimit(4096),
 );
 
@@ -106,13 +102,15 @@ routerAdd(
       return fail(status, verification.code, message);
     }
 
-    const { result, autoplayCheck } = verification;
+    const { result, autoplayCheck, submission, inputSignals } = verification;
     const recording = recordPlayResult(runtime, e.app, {
       userId,
       sessionId,
       played,
       result,
       autoplayCheck,
+      submission,
+      inputSignals,
       nowMs: Date.now(),
     });
     if (recording.kind === 'chartNotFound') {

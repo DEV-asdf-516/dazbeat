@@ -1,5 +1,7 @@
+import type { MaintenanceWindow } from '../../maintenance.js';
 import {
-  INITIAL_BOOT_ERROR_STATE,
+  createBootErrorState,
+  getBootFailure,
   hoverBootErrorButton,
   pressBootErrorButton,
   releaseBootErrorButton,
@@ -13,21 +15,28 @@ export interface BootErrorScreen {
 
 export interface BootErrorPorts {
   retry(): void;
+  loadMaintenanceWindow(): MaintenanceWindow | null;
+  now(): number;
 }
 
 // 닫힌 뒤에는 입력을 받지 않는다.
 type ControllerState = BootErrorState | { readonly kind: 'closed' };
 
 export class BootErrorController {
-  private state: ControllerState = INITIAL_BOOT_ERROR_STATE;
+  private state: ControllerState;
 
   constructor(
     private readonly ports: BootErrorPorts,
     private readonly screen: BootErrorScreen,
-  ) {}
+  ) {
+    this.state = createBootErrorState(getBootFailure(ports.loadMaintenanceWindow(), ports.now()));
+  }
 
   start(): void {
-    this.screen.render(null, INITIAL_BOOT_ERROR_STATE);
+    if ('kind' in this.state) {
+      return;
+    }
+    this.screen.render(null, this.state);
   }
 
   pointerOver(button: BootErrorButton): void {

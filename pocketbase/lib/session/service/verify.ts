@@ -3,11 +3,13 @@ import {
   InvalidPlaySubmissionError,
   parsePlaySubmission,
 } from '../../../../src/data/playSubmission.js';
+import type { PlaySubmission } from '../../../../src/data/playSubmission.js';
+import { JUDGMENT_WINDOWS } from '../../../../src/rhythm/judgment.js';
 import { getDistance, getProgress } from '../../../../src/range.js';
 import { getPlayDurationMs } from '../../../../src/rhythm/playTiming.js';
 import { hasElapsed } from '../../../../src/time.js';
 import { replayGameplay } from '../../../../src/rhythm/replay.js';
-import type { ReplayHit } from '../../../../src/rhythm/replay.js';
+import type { ReplayedPlay, ReplayHit } from '../../../../src/rhythm/replay.js';
 import type {
   Difficulty,
   FinishedGameplayResult,
@@ -19,7 +21,13 @@ import type { PlayRejectionCode, VerificationSong } from '../dto.js';
 export const MIN_PLAY_ELAPSED_RATIO = 0.9;
 
 export type PlayVerification =
-  | { kind: 'verified'; result: FinishedGameplayResult; autoplayCheck: AutoplayCheck }
+  | {
+      kind: 'verified';
+      result: FinishedGameplayResult;
+      autoplayCheck: AutoplayCheck;
+      submission: PlaySubmission;
+      inputSignals: InputSignals;
+    }
   | { kind: 'rejected'; code: PlayRejectionCode };
 
 export interface PlayVerificationInput {
@@ -64,15 +72,19 @@ export function verifyPlay(input: PlayVerificationInput): PlayVerification {
     if (!hasElapsed(session.issuedAtMs, nowMs, minElapsedMs)) {
       return rejected('too_short');
     }
-    const { events } = parsePlaySubmission(submission, song, parsedChart);
-    const { result, hits } = replayGameplay(parsedChart, events);
+    const parsedSubmission = parsePlaySubmission(submission, song, parsedChart);
+    const replayed = replayGameplay(parsedChart, parsedSubmission.events);
+    const { result } = replayed;
     if (result.outcome === 'failed') {
       return rejected('not_finished');
     }
+    const autoplayCheck = checkAutoplay(replayed.hits);
     return {
       kind: 'verified',
       result,
-      autoplayCheck: checkAutoplay(hits),
+      autoplayCheck,
+      submission: parsedSubmission,
+      inputSignals: getInputSignals(replayed, autoplayCheck.stats),
     };
   } catch (error) {
     if (error instanceof InvalidChartError) {
@@ -96,6 +108,19 @@ export interface InputStats {
   syncedChordRatio: number | null;
 }
 
+export interface InputSignals {
+  pressCount: number;
+  unmatchedPressRatio: number | null;
+  tapHoldCount: number;
+  tapHoldMeanMs: number | null;
+  tapHoldStdDevMs: number | null;
+  holdReleaseCount: number;
+  holdReleaseMeanOffsetMs: number | null;
+  holdReleaseStdDevMs: number | null;
+  nonPerfectRatio: number | null;
+  expectedNonPerfectRatio: number | null;
+}
+
 export type AutoplayCheck =
   | { kind: 'unjudged' | 'clear'; stats: InputStats; reasons: readonly [] }
   | {
@@ -103,6 +128,8 @@ export type AutoplayCheck =
       stats: InputStats;
       reasons: readonly [AutoplayReason, ...AutoplayReason[]];
     };
+
+const CHORD_MIN_NOTE_COUNT = 2;
 
 // 실제 플레이 데이터 없이 정한 보수적인 처음 값이다. 기록된 inputStats 를 보고 다시 정한다.
 const AUTOPLAY_THRESHOLDS = {
@@ -125,10 +152,10 @@ export function checkAutoplay(hits: readonly ReplayHit[]): AutoplayCheck {
     number,
     { minInputTimeMs: number; maxInputTimeMs: number; count: number }
   >();
-  let offsetSumMs = 0;
+  const offsetsMs: number[] = [];
   let nearZeroCount = 0;
   for (const { noteTimeMs, inputTimeMs } of hits) {
-    offsetSumMs += inputTimeMs - noteTimeMs;
+    offsetsMs.push(inputTimeMs - noteTimeMs);
     if (getDistance(inputTimeMs, noteTimeMs) <= AUTOPLAY_THRESHOLDS.nearZeroMs) {
       nearZeroCount++;
     }
@@ -149,7 +176,7 @@ export function checkAutoplay(hits: readonly ReplayHit[]): AutoplayCheck {
   let chordCount = 0;
   let syncedChordCount = 0;
   for (const { minInputTimeMs, maxInputTimeMs, count } of chords.values()) {
-    if (count < 2) {
+    if (count < CHORD_MIN_NOTE_COUNT) {
       continue;
     }
     chordCount++;
@@ -158,15 +185,7 @@ export function checkAutoplay(hits: readonly ReplayHit[]): AutoplayCheck {
     }
   }
 
-  const meanOffsetMs = sampleCount === 0 ? null : offsetSumMs / sampleCount;
-  let squaredDeviationSumMs = 0;
-  let stdDevMs: number | null = null;
-  if (meanOffsetMs !== null) {
-    for (const { noteTimeMs, inputTimeMs } of hits) {
-      squaredDeviationSumMs += (inputTimeMs - noteTimeMs - meanOffsetMs) ** 2;
-    }
-    stdDevMs = Math.sqrt(squaredDeviationSumMs / sampleCount);
-  }
+  const { meanMs: meanOffsetMs, stdDevMs } = summarizeMs(offsetsMs);
   const stats: InputStats = {
     sampleCount,
     chordCount,
@@ -184,7 +203,7 @@ export function checkAutoplay(hits: readonly ReplayHit[]): AutoplayCheck {
     };
   }
   const reasons: AutoplayReason[] = [];
-  if (squaredDeviationSumMs <= sampleCount * AUTOPLAY_THRESHOLDS.maxStdDevMs ** 2) {
+  if (stdDevMs !== null && stdDevMs <= AUTOPLAY_THRESHOLDS.maxStdDevMs) {
     reasons.push('low_std_dev');
   }
   if (nearZeroCount >= sampleCount * AUTOPLAY_THRESHOLDS.minNearZeroRatio) {
@@ -208,4 +227,72 @@ export function checkAutoplay(hits: readonly ReplayHit[]): AutoplayCheck {
         stats,
         reasons: [firstReason, ...otherReasons],
       };
+}
+
+function summarizeMs(valuesMs: readonly number[]): {
+  count: number;
+  meanMs: number | null;
+  stdDevMs: number | null;
+} {
+  const count = valuesMs.length;
+  if (count === 0) {
+    return {
+      count,
+      meanMs: null,
+      stdDevMs: null,
+    };
+  }
+  const meanMs = valuesMs.reduce((sum, valueMs) => sum + valueMs, 0) / count;
+  const varianceMs = valuesMs.reduce((sum, valueMs) => sum + (valueMs - meanMs) ** 2, 0) / count;
+  return {
+    count,
+    meanMs,
+    stdDevMs: Math.sqrt(varianceMs),
+  };
+}
+
+const ERFC_COEFFICIENTS = [
+  -1.26551223, 1.00002368, 0.37409196, 0.09678418, -0.18628806, 0.27886807, -1.13520398, 1.48851587,
+  -0.82215223, 0.17087277,
+];
+
+function erfc(x: number): number {
+  const z = Math.abs(x);
+  const t = 1 / (1 + z / 2);
+  const exponent = ERFC_COEFFICIENTS.reduceRight((sum, coefficient) => coefficient + t * sum, 0);
+  const tail = t * Math.exp(-z * z + exponent);
+  return x >= 0 ? tail : 2 - tail;
+}
+
+function getExpectedNonPerfectRatio(stats: InputStats): number | null {
+  const { meanOffsetMs, stdDevMs } = stats;
+  const { perfectMs } = JUDGMENT_WINDOWS;
+  if (meanOffsetMs === null || stdDevMs === null) {
+    return null;
+  }
+  if (stdDevMs === 0) {
+    return Math.abs(meanOffsetMs) > perfectMs ? 1 : 0;
+  }
+  const scaleMs = stdDevMs * Math.SQRT2;
+  return (
+    (erfc((perfectMs - meanOffsetMs) / scaleMs) + erfc((perfectMs + meanOffsetMs) / scaleMs)) / 2
+  );
+}
+
+function getInputSignals(replayed: ReplayedPlay, stats: InputStats): InputSignals {
+  const { hits, pressCount, nonPerfectHitCount } = replayed;
+  const tapHolds = summarizeMs(replayed.tapHoldsMs);
+  const holdReleases = summarizeMs(replayed.holdReleaseOffsetsMs);
+  return {
+    pressCount,
+    unmatchedPressRatio: getRatio(pressCount - hits.length, pressCount),
+    tapHoldCount: tapHolds.count,
+    tapHoldMeanMs: tapHolds.meanMs,
+    tapHoldStdDevMs: tapHolds.stdDevMs,
+    holdReleaseCount: holdReleases.count,
+    holdReleaseMeanOffsetMs: holdReleases.meanMs,
+    holdReleaseStdDevMs: holdReleases.stdDevMs,
+    nonPerfectRatio: getRatio(nonPerfectHitCount, hits.length),
+    expectedNonPerfectRatio: getExpectedNonPerfectRatio(stats),
+  };
 }

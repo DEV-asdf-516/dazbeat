@@ -61,9 +61,7 @@ export function createSong(
     previewStartMs: song.previewStartMs ?? 0,
     isPublished: song.isPublished ?? true,
   };
-  for (const [name, value] of Object.entries(fields)) {
-    form.append(name, String(value));
-  }
+  Object.entries(fields).forEach(([name, value]) => form.append(name, String(value)));
   form.append('jacket', new Blob([PNG_BYTES], { type: 'image/png' }), `${key}.png`);
   return superuser.collection('songs').create(form);
 }

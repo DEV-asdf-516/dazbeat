@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { GameplaySession } from '../../src/rhythm/GameplaySession.js';
 import { JUDGMENT_WINDOWS } from '../../src/rhythm/judgment.js';
+import { replayGameplay } from '../../src/rhythm/replay.js';
 import type { Chart, LaneCount, Note } from '../../src/rhythm/types.js';
 
 function makeChart(notes: Note[], laneCount: LaneCount = 4): Chart {
@@ -439,6 +440,72 @@ describe('GameplaySession hold notes', () => {
     const session = makeSession([hold]);
 
     expect(session.release(1, 1000)).toEqual([]);
+  });
+
+  it('judges two holds overlapping on different lanes separately and replays to the same result', () => {
+    const chart = makeChart([
+      {
+        type: 'hold',
+        timeMs: 1000,
+        endTimeMs: 2000,
+        lane: 0,
+      },
+      {
+        type: 'hold',
+        timeMs: 1500,
+        endTimeMs: 2500,
+        lane: 3,
+      },
+    ]);
+    const session = new GameplaySession(chart, JUDGMENT_WINDOWS);
+
+    expect(session.press(0, 1000)).toEqual([
+      {
+        noteIndex: 0,
+        lane: 0,
+        kind: 'holdStart',
+        judgment: 'perfect',
+      },
+    ]);
+    expect(session.press(3, 1550)).toEqual([
+      {
+        noteIndex: 1,
+        lane: 3,
+        kind: 'holdStart',
+        judgment: 'great',
+      },
+    ]);
+    expect(session.getNoteStatus(0)).toBe('holding');
+    expect(session.getNoteStatus(1)).toBe('holding');
+    expect(session.release(0, 2000)).toEqual([
+      {
+        noteIndex: 0,
+        lane: 0,
+        kind: 'holdEnd',
+        judgment: 'perfect',
+      },
+    ]);
+    expect(session.getNoteStatus(1)).toBe('holding');
+    expect(session.release(3, 2600)).toEqual([
+      {
+        noteIndex: 1,
+        lane: 3,
+        kind: 'holdEnd',
+        judgment: 'good',
+      },
+    ]);
+    const progress = session.getProgress();
+
+    expect(progress).toMatchObject({
+      outcome: 'finished',
+      counts: {
+        ...emptyCounts,
+        perfect: 2,
+        great: 1,
+        good: 1,
+      },
+    });
+    expect(replayGameplay(chart, session.getInputs()).result).toEqual(progress);
   });
 });
 
@@ -1421,9 +1488,7 @@ describe('GameplaySession deterministic judgment time', () => {
     ]);
     session.press(0, 1000);
 
-    for (const input of session.getInputs()) {
-      input.songTimeMs = 0;
-    }
+    session.getInputs().forEach((input) => (input.songTimeMs = 0));
     expect(session.getInputs()).toEqual([
       {
         lane: 0,

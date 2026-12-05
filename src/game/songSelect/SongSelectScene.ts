@@ -30,7 +30,8 @@ import {
   SONG_SELECT_ACTIONS,
   getActionAppearance,
   getChangedRegions,
-  getChangedRowSlots,
+  getChangedRowIndices,
+  getListMotion,
   getDifficultyAccent,
   getFilterAppearance,
   getJacketRange,
@@ -38,19 +39,20 @@ import {
   getLevelSliderLevel,
   getLoadingMoreAnchor,
   getNoticeKind,
-  getPageIndicator,
   getRecordsRetryButtonView,
   getSelectedLevel,
   getSelectedRecordView,
   getRankingButtonView,
   getLevelResetButtonView,
+  getMaintenanceConfirmButtonView,
+  getMaintenanceConfirmStartMs,
   getRetryButtonView,
   getBackButtonView,
   getSettingsButtonView,
-  getShiftedRowSlots,
+  getShiftedRowIndices,
+  isListScrolled,
   getSongDifficultyAppearance,
-  getSongPage,
-  getSongRows,
+  getSongRow,
   openSongSelect,
   readSongSelectShortcut,
 } from './state/songSelectState.js';
@@ -77,16 +79,13 @@ import {
   LIST_PANEL,
   addGlassPanel,
   PAGE_X_PX,
-  PAGE_Y_PX,
-  ROWS_PER_PAGE,
-  ROW_HEIGHT_PX,
   ROW_WIDTH_PX,
   ROW_X_PX,
-  ROW_Y_PX,
   TITLE_MAX_LINES,
   TITLE_MAX_WIDTH_PX,
   TITLE_Y_PX,
   UNSELECTED_WEIGHT,
+  VISIBLE_ROW_COUNT,
   ZODIAC_AREA_GAP_PX,
   ZODIAC_AREA_LEFT_X_PX,
   ZODIAC_MAX_SPAN_PX,
@@ -105,12 +104,13 @@ import type {
   SongSelectAction,
   SongSelectButton,
   SongSelectNotice,
+  SongSelectView,
 } from './state/songSelectState.js';
 import {
   getAccountPanelButtonView,
   getSignInFailureButtonView,
 } from '../ui/state/accountIdentity.js';
-import type { ConfirmDialog } from '../ui/view/widgets/ConfirmDialog.js';
+import { ConfirmDialog } from '../ui/view/widgets/ConfirmDialog.js';
 import {
   addSignInFailureDialog,
   getSignInFailureDialog,
@@ -126,7 +126,14 @@ import {
   playCelestialOnce,
   queueCelestialTextures,
 } from '../celestial/view/celestialSprites.js';
-import { formatAccuracy, formatScore } from '../ui/state/format.js';
+import {
+  formatAccuracy,
+  formatMaintenanceRange,
+  formatMaintenanceTime,
+  formatScore,
+} from '../ui/state/format.js';
+import { MaintenanceLine } from '../ui/view/widgets/MaintenanceLine.js';
+import { getLanguage } from '../../i18n/language.js';
 import {
   JacketView,
   getLoadedJacketSongIds,
@@ -146,6 +153,7 @@ import { SoundEffects, queueSoundEffects } from '../ui/view/soundEffects.js';
 import { LOADING_STAR_ID } from '../ui/view/widgets/LoadingStar.js';
 import { LoadFailurePanel } from '../ui/view/widgets/LoadFailurePanel.js';
 import { NoticeText } from '../ui/view/widgets/NoticeText.js';
+import type { Notice } from '../ui/view/widgets/NoticeText.js';
 import {
   CATEGORY_COLORS,
   CELESTIAL_COLORS,
@@ -167,6 +175,7 @@ import {
   slideSelectedRowContent,
 } from '../ui/view/widgets/listRowFocus.js';
 import { requireDefined } from '../../invariant.js';
+import { clamp, getDistance, getProgress, isInRange } from '../../range.js';
 
 const FILTER_GAP_PX = 48;
 // 연습 모드는 기록이 남지 않으므로 화면 머리에 계속 보여 일반 플레이와 헷갈리지 않게 한다.
@@ -187,7 +196,12 @@ const ROW_LEVEL_OFFSET_Y_PX = 20;
 const ROW_LEVEL_OFFSET_X_PX = -3;
 const LEVEL_LABEL_GAP_PX = 8;
 const UNSELECTED_THUMBNAIL_ALPHA = 0.5;
-const PAGE_LINE_CENTER_Y_PX = PAGE_Y_PX + TYPE_SCALE.meta.sizePx / 2;
+const SONG_ROW_HEIGHT_PX = 86;
+const LIST_ROWS_HEIGHT_PX = SONG_ROW_HEIGHT_PX * VISIBLE_ROW_COUNT;
+const LIST_ROW_GAP_Y_PX = (LIST_PANEL.heightPx - LIST_ROWS_HEIGHT_PX) / 2;
+const LIST_ROW_TOP_Y_PX = LIST_PANEL.yPx + LIST_ROW_GAP_Y_PX;
+const LIST_END_LINE_CENTER_Y_PX = LIST_ROW_TOP_Y_PX + LIST_ROWS_HEIGHT_PX + LIST_ROW_GAP_Y_PX / 2;
+const ROW_BUNDLE_COUNT = VISIBLE_ROW_COUNT * 2 + 2;
 const CATEGORY_GAP_PX = 8;
 const FILTER_TABS_STYLE: TextTabsStyle = {
   type: {
@@ -313,9 +327,12 @@ const RANKING_ICON_MARGIN_X_PX = 4;
 /** quiet 버튼의 안쪽 가로 여백만큼 당겨 내용을 곡 이름 끝 간격에 맞춘다. */
 const QUIET_BUTTON_PADDING_X_PX = 16;
 
+const MAINTENANCE_LINE_JACKET_GAP_PX = 16;
+
 interface SongRow {
+  bundle: Phaser.GameObjects.Container;
   marker: ListRowMarker;
-  background: Phaser.GameObjects.Rectangle;
+  halo: SelectedRowHalo;
   content: Phaser.GameObjects.Container;
   thumbnail: JacketView;
   // 선택이 바뀔 때 굵기를 다시 굽지 않도록 굵기별 글자를 미리 두고 보이는 쪽만 바꾼다.
@@ -338,16 +355,17 @@ interface ActionButton {
 
 interface SongSelectWidgets {
   chrome: MenuSceneChrome;
+  maintenanceLine: MaintenanceLine;
   tabs: TextTabs<SongFilter>;
   levelSlider: LevelRangeSlider;
+  rowList: Phaser.GameObjects.Container;
   rows: SongRow[];
+  rowHitAreas: Phaser.GameObjects.Rectangle[];
   notice: NoticeText;
   loadFailure: LoadFailurePanel;
   recordsFailure: LoadFailurePanel;
-  pageText: Phaser.GameObjects.Text;
   loadingMore: NoticeText;
   navigationStar: Phaser.GameObjects.Sprite;
-  selectedHalo: SelectedRowHalo;
   orbitArc: Phaser.GameObjects.Sprite;
   jacketGlint: Phaser.GameObjects.Sprite;
   jacket: JacketView;
@@ -371,6 +389,7 @@ interface SongSelectWidgets {
   rankingButton: Button;
   levelResetButton: Button;
   signInFailure: ConfirmDialog;
+  maintenanceConfirm: ConfirmDialog;
 }
 
 type HoverInput = Pick<SongSelectController, 'hover' | 'unhover'>;
@@ -395,6 +414,7 @@ export class SongSelectScene extends Phaser.Scene {
     private readonly celestial: CelestialCatalog,
     private readonly rankings: SongSelectPorts['rankings'],
     private readonly account: AccountSource,
+    private readonly loadMaintenanceWindow: SongSelectPorts['loadMaintenanceWindow'],
   ) {
     super(SCENE_KEYS.songSelect);
   }
@@ -408,8 +428,12 @@ export class SongSelectScene extends Phaser.Scene {
     // 재킷 범위는 곡 목록과 선택 위치로만 정해져 레인 수와 무관하므로 설정을 읽지 않는다.
     this.jackets.preload(
       getJacketRange(
-        openSongSelect(this.feeds.catalog, DEFAULT_SETTINGS.laneMode, this.restore).state,
-        ROWS_PER_PAGE,
+        openSongSelect(
+          this.feeds.catalog,
+          DEFAULT_SETTINGS.laneMode,
+          VISIBLE_ROW_COUNT,
+          this.restore,
+        ).state,
       ),
     );
     queueCelestialTextures(this, this.celestial, [
@@ -436,8 +460,8 @@ export class SongSelectScene extends Phaser.Scene {
     this.mvLayer.dataset.mvHidden = '';
     const screen: SongSelectScreen = {
       render: (previous, next) => {
-        const { state, notice, isLoadingMore, songCount } = next;
-        for (const region of getChangedRegions(previous, next, ROWS_PER_PAGE)) {
+        const { state, notice, isLoadingMore } = next;
+        for (const region of getChangedRegions(previous, next)) {
           switch (region) {
             case 'filterTabs': {
               view.tabs.render((filter) => getFilterAppearance(state, filter), COLORS.textPrimary);
@@ -452,27 +476,45 @@ export class SongSelectScene extends Phaser.Scene {
               });
               break;
             case 'rows': {
-              const rows = getSongRows(state, ROWS_PER_PAGE);
-              for (const slot of getChangedRowSlots(previous, next, ROWS_PER_PAGE)) {
-                const rowView = requireDefined(rows[slot], 'Invalid song row slot', slot);
-                const { marker, background, thumbnail, titles, categories, topRank, level } =
-                  requireDefined(view.rows[slot], 'Invalid song row slot', slot);
-                const hasSong = rowView.kind === 'song';
-                const isSelected = hasSong && rowView.appearance === 'selected';
-                thumbnail.setVisible(hasSong);
-                if (!hasSong) {
-                  titles.selected.setVisible(false);
-                  titles.unselected.setVisible(false);
-                  categories.selected.setVisible(false);
-                  categories.unselected.setVisible(false);
-                  topRank.render(null);
-                  level.setVisible(false);
-                  marker.render(null);
-                  background.disableInteractive(true);
+              const { songs, topIndex } = state;
+              const startTopIndex = getListStartTopIndex(view.rowList, previous, next);
+              const firstIndex = Math.floor(Math.min(startTopIndex, topIndex));
+              const endIndex = Math.min(
+                Math.ceil(Math.max(startTopIndex, topIndex)) + VISIBLE_ROW_COUNT,
+                songs.length,
+              );
+              for (const { bundle } of view.rows) {
+                const index = bundle.y / SONG_ROW_HEIGHT_PX;
+                if (bundle.visible && !isInRange(index, firstIndex, endIndex - 1)) {
+                  bundle.setVisible(false);
+                }
+              }
+              for (const [slot, hitArea] of view.rowHitAreas.entries()) {
+                const hasSong = topIndex + slot < songs.length;
+                if (hasSong === hitArea.input?.enabled) {
+                  continue;
+                }
+                if (hasSong) {
+                  hitArea.setInteractive();
+                } else {
+                  hitArea.disableInteractive(true);
+                }
+              }
+              const changedIndices = getChangedRowIndices(previous, next);
+              const shiftedIndices = getShiftedRowIndices(previous, next);
+              for (let index = firstIndex; index < endIndex; index += 1) {
+                const { bundle, marker, content, thumbnail, titles, categories, topRank, level } =
+                  requireDefined(view.rows[index % ROW_BUNDLE_COUNT], 'Invalid song row', index);
+                const redraw = getRowRedraw(bundle, index, shiftedIndices, changedIndices);
+                if (redraw === null) {
+                  continue;
+                }
+                const rowView = getSongRow(state, index);
+                if (rowView.kind === 'empty') {
                   continue;
                 }
                 const { song } = rowView;
-                background.setInteractive();
+                const isSelected = rowView.appearance === 'selected';
                 thumbnail.setSong(song).setAlpha(isSelected ? 1 : UNSELECTED_THUMBNAIL_ALPHA);
                 // 숨는 쪽 글자는 그리지 않도록 보일 쪽에만 내용을 넣는다.
                 const [title, hiddenTitle] = isSelected
@@ -500,32 +542,48 @@ export class SongSelectScene extends Phaser.Scene {
                   node: this.celestial.atlasPresentations[rowView.nodeId],
                   isSelected,
                 });
+                switch (redraw) {
+                  case 'enter':
+                    this.tweens.killTweensOf(content);
+                    content.setX(isSelected ? LIST_ROW.selectedShiftPx : 0);
+                    bundle.setY(index * SONG_ROW_HEIGHT_PX).setVisible(true);
+                    break;
+                  case 'shift':
+                    slideSelectedRowContent(this, content, 0, isSelected);
+                    break;
+                  case 'update':
+                    break;
+                }
               }
+              if (isListScrolled(previous, next)) {
+                this.tweens.killTweensOf(view.rowList);
+                view.rowList.setY(LIST_ROW_TOP_Y_PX - startTopIndex * SONG_ROW_HEIGHT_PX);
+                if (startTopIndex !== topIndex) {
+                  this.tweens.add({
+                    targets: view.rowList,
+                    y: LIST_ROW_TOP_Y_PX - topIndex * SONG_ROW_HEIGHT_PX,
+                    duration: MOTION.fastMs,
+                    ease: 'Cubic.Out',
+                    onUpdate: () => renderRowAlphas(view.rows, getShownTopIndex(view.rowList)),
+                  });
+                }
+              }
+              renderRowAlphas(view.rows, getShownTopIndex(view.rowList));
               break;
             }
-            case 'rowShift': {
-              const rows = getSongRows(state, ROWS_PER_PAGE);
-              for (const slot of getShiftedRowSlots(previous, next, ROWS_PER_PAGE)) {
-                const rowView = requireDefined(rows[slot], 'Invalid song row slot', slot);
-                slideSelectedRowContent(
-                  this,
-                  requireDefined(view.rows[slot], 'Invalid song row slot', slot).content,
-                  0,
-                  rowView.kind === 'song' && rowView.appearance === 'selected',
+            case 'selectedHalo':
+              for (const index of getShiftedRowIndices(previous, next)) {
+                const { halo, marker } = requireDefined(
+                  view.rows[index % ROW_BUNDLE_COUNT],
+                  'Invalid song row',
+                  index,
+                );
+                const rowView = getSongRow(state, index);
+                halo.render(
+                  rowView.kind === 'song' && rowView.appearance === 'selected' ? marker : null,
                 );
               }
               break;
-            }
-            case 'selectedHalo': {
-              const { selectedSlot } = getSongPage(state, ROWS_PER_PAGE);
-              view.selectedHalo.render(
-                selectedSlot === null
-                  ? null
-                  : requireDefined(view.rows[selectedSlot], 'Invalid song row slot', selectedSlot)
-                      .marker,
-              );
-              break;
-            }
             case 'notice': {
               if (notice === 'loadFailed') {
                 view.loadFailure.render({
@@ -555,21 +613,22 @@ export class SongSelectScene extends Phaser.Scene {
               );
               break;
             }
-            case 'pageIndicator': {
-              const indicator = getPageIndicator(state, ROWS_PER_PAGE, songCount);
-              if (indicator === null) {
-                view.pageText.setVisible(false);
-              } else {
-                view.pageText.setText(indicator.text).setVisible(true);
-              }
-              break;
-            }
             case 'loadingMore': {
-              const anchor = getLoadingMoreAnchor(state, ROWS_PER_PAGE);
-              // eslint-disable-next-line dazbeat/two-way-switch -- 불러오는 중 표시 자리는 늘어난다.
+              const anchor = getLoadingMoreAnchor(state);
+              const loadingMore: Notice = isLoadingMore
+                ? {
+                    kind: 'loading',
+                    text: this.i18n.t('songSelect.loadingMore'),
+                  }
+                : { kind: 'none' };
               switch (anchor.kind) {
-                case 'pageEnd':
-                  view.loadingMore.setPosition(PAGE_X_PX + ROW_WIDTH_PX, PAGE_LINE_CENTER_Y_PX, 1);
+                case 'listEnd':
+                  view.loadingMore.setPosition(
+                    PAGE_X_PX + ROW_WIDTH_PX,
+                    LIST_END_LINE_CENTER_Y_PX,
+                    1,
+                  );
+                  view.loadingMore.show(loadingMore);
                   break;
                 case 'row':
                   view.loadingMore.setPosition(
@@ -577,16 +636,12 @@ export class SongSelectScene extends Phaser.Scene {
                     getRowCenterYPx(anchor.slot),
                     0.5,
                   );
+                  view.loadingMore.show(loadingMore);
+                  break;
+                case 'below':
+                  view.loadingMore.show({ kind: 'none' });
                   break;
               }
-              view.loadingMore.show(
-                isLoadingMore
-                  ? {
-                      kind: 'loading',
-                      text: this.i18n.t('songSelect.loadingMore'),
-                    }
-                  : { kind: 'none' },
-              );
               break;
             }
             case 'jacket':
@@ -742,7 +797,7 @@ export class SongSelectScene extends Phaser.Scene {
               }
               break;
             case 'jacketLoads':
-              this.jackets.show(getJacketRange(state, ROWS_PER_PAGE), getShownSongIds(view));
+              this.jackets.show(getJacketRange(state), getShownSongIds(view));
               break;
             case 'jacketGlint':
               playCelestialOnce(view.jacketGlint);
@@ -810,6 +865,36 @@ export class SongSelectScene extends Phaser.Scene {
               view.signInFailure.renderButtons(buttonView, buttonView);
               break;
             }
+            case 'maintenanceLine':
+              view.maintenanceLine.render(
+                next.state.maintenance === null
+                  ? null
+                  : formatMaintenanceRange(next.state.maintenance, getLanguage(this.i18n)),
+              );
+              break;
+            case 'maintenanceConfirm': {
+              const startsAtMs = getMaintenanceConfirmStartMs(next.state);
+              view.maintenanceConfirm.render(
+                startsAtMs === null
+                  ? null
+                  : {
+                      title: this.i18n.t('songSelect.maintenanceConfirm.title'),
+                      body: this.i18n.t('songSelect.maintenanceConfirm.body', {
+                        time: formatMaintenanceTime(startsAtMs, getLanguage(this.i18n)),
+                      }),
+                      cancelLabel: this.i18n.t('songSelect.maintenanceConfirm.cancel'),
+                      acceptLabel: this.i18n.t('songSelect.maintenanceConfirm.play'),
+                      acceptTone: 'default',
+                    },
+              );
+              break;
+            }
+            case 'maintenanceConfirmButtons':
+              view.maintenanceConfirm.renderButtons(
+                getMaintenanceConfirmButtonView(next.state, 'maintenanceCancel'),
+                getMaintenanceConfirmButtonView(next.state, 'maintenancePlay'),
+              );
+              break;
           }
         }
       },
@@ -894,13 +979,16 @@ export class SongSelectScene extends Phaser.Scene {
         },
         rankings: this.rankings,
         loadLocalRecords: () => this.save.loadRecords(),
+        loadMaintenanceWindow: this.loadMaintenanceWindow,
+        clock: () => Date.now(),
         signIn: () => this.account.signIn(),
       },
       screen,
-      ROWS_PER_PAGE,
+      VISIBLE_ROW_COUNT,
       settings.laneMode,
       this.restore,
       WHEEL_STEP_PX,
+      this.mode,
     );
     const chrome = new MenuSceneChrome(
       this,
@@ -1042,7 +1130,13 @@ export class SongSelectScene extends Phaser.Scene {
     );
     const widgets: Omit<
       SongSelectWidgets,
-      'settingsButton' | 'backButton' | 'rankingButton' | 'levelResetButton' | 'signInFailure'
+      | 'settingsButton'
+      | 'backButton'
+      | 'rankingButton'
+      | 'levelResetButton'
+      | 'maintenanceLine'
+      | 'signInFailure'
+      | 'maintenanceConfirm'
     > = {
       chrome,
       tabs,
@@ -1056,7 +1150,7 @@ export class SongSelectScene extends Phaser.Scene {
         // Lv. 글자는 탭 글자와 한 줄로 읽히게 탭 글자 기준선에 얹는다.
         tabs.getBaselineYPx('all'),
       ),
-      rows: this.createSongRows(controller, controller.selectRow.bind(controller)),
+      ...this.createSongRows(controller, controller.selectRow.bind(controller)),
       notice: new NoticeText(
         this,
         this.celestial,
@@ -1077,12 +1171,6 @@ export class SongSelectScene extends Phaser.Scene {
         },
         pointButton(controller, 'retry'),
       ),
-      pageText: this.add.text(
-        PAGE_X_PX,
-        PAGE_Y_PX,
-        '',
-        textStyle('meta', CELESTIAL_COLORS.textNeutral),
-      ),
       loadingMore: new NoticeText(
         this,
         this.celestial,
@@ -1094,7 +1182,6 @@ export class SongSelectScene extends Phaser.Scene {
         0,
         0,
       ),
-      selectedHalo: new SelectedRowHalo(this, this.celestial.atlasPresentations[SELECTED_HALO_ID]),
       orbitArc: addCelestialSprite(
         this,
         this.celestial.atlasPresentations[ORBIT_ARC_ID],
@@ -1176,19 +1263,27 @@ export class SongSelectScene extends Phaser.Scene {
       backButton: requireDefined(backButton, 'Missing song select header button', 'BACK'),
       rankingButton: this.createRankingButton(controller),
       levelResetButton: this.createLevelResetButton(controller, levelSliderCenterYPx),
+      maintenanceLine: new MaintenanceLine(this, {
+        xPx: DETAIL_X_PX,
+        yPx: JACKET_Y_PX - MAINTENANCE_LINE_JACKET_GAP_PX,
+        anchor: 'bottom',
+      }),
       // 화면 위젯을 모두 만든 뒤 만들어 그 위에 오게 한다.
       signInFailure: addSignInFailureDialog(this, pointButton(controller, 'signInFailureClose')),
+      maintenanceConfirm: new ConfirmDialog(this, {
+        cancel: pointButton(controller, 'maintenanceCancel'),
+        accept: pointButton(controller, 'maintenancePlay'),
+      }),
     };
     keyboard.addCapture('TAB');
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => keyboard.removeCapture('TAB'));
     const renderLoadedJackets = (): void => {
       this.jackets.complete(getShownSongIds(view));
       const { state } = controller.view;
-      for (const [slot, rowView] of getSongRows(state, ROWS_PER_PAGE).entries()) {
-        if (rowView.kind === 'song') {
-          requireDefined(view.rows[slot], 'Invalid song row slot', slot).thumbnail.refreshTexture(
-            rowView.song,
-          );
+      for (const { bundle, thumbnail } of view.rows) {
+        if (bundle.visible) {
+          const index = bundle.y / SONG_ROW_HEIGHT_PX;
+          thumbnail.refreshTexture(requireDefined(state.songs[index], 'Invalid song row', index));
         }
       }
       if (state.current.kind === 'song') {
@@ -1213,9 +1308,9 @@ export class SongSelectScene extends Phaser.Scene {
     // 상세 패널(PLAY 버튼) 위에서 휠이 살짝 움직여 선택 곡이 바뀌지 않도록 목록 위에서만 받는다.
     const listArea = new Phaser.Geom.Rectangle(
       ROW_X_PX,
-      ROW_Y_PX,
+      LIST_ROW_TOP_Y_PX,
       ROW_WIDTH_PX,
-      ROW_HEIGHT_PX * ROWS_PER_PAGE,
+      LIST_ROWS_HEIGHT_PX,
     );
     this.input.on(
       Phaser.Input.Events.POINTER_WHEEL,
@@ -1229,24 +1324,25 @@ export class SongSelectScene extends Phaser.Scene {
     controller.start();
   }
 
-  private createSongRows(hoverInput: HoverInput, onSelect: (slot: number) => void): SongRow[] {
-    return Array.from({ length: ROWS_PER_PAGE }, (_, slot) => {
-      const yPx = ROW_Y_PX + ROW_HEIGHT_PX * slot;
-      const centerYPx = getRowCenterYPx(slot);
+  private createSongRows(
+    hoverInput: HoverInput,
+    onSelect: (slot: number) => void,
+  ): Pick<SongSelectWidgets, 'rowList' | 'rows' | 'rowHitAreas'> {
+    const centerYPx = SONG_ROW_HEIGHT_PX / 2;
+    const rows = Array.from({ length: ROW_BUNDLE_COUNT }, (): SongRow => {
       const marker = new ListRowMarker(
         this,
         {
-          topYPx: yPx,
-          heightPx: ROW_HEIGHT_PX,
+          topYPx: 0,
+          heightPx: SONG_ROW_HEIGHT_PX,
           nodeXPx: ROW_NODE_X_PX,
           fillXPx: SELECTED_ROW_FILL_X_PX,
           fillWidthPx: SELECTED_ROW_FILL_WIDTH_PX,
         },
         this.celestial.atlasPresentations[ROW_NODE_INITIAL_ID],
       );
-      const background = this.add
-        .rectangle(ROW_X_PX, yPx, ROW_WIDTH_PX, ROW_HEIGHT_PX)
-        .setOrigin(0, 0);
+      const halo = new SelectedRowHalo(this, this.celestial.atlasPresentations[SELECTED_HALO_ID]);
+      halo.render(null);
       const thumbnailXPx = ROW_X_PX + THUMBNAIL_INSET_PX;
       const thumbnailYPx = centerYPx - THUMBNAIL_SIZE_PX / 2;
       const thumbnail = new JacketView(this, thumbnailXPx, thumbnailYPx, THUMBNAIL_SIZE_PX);
@@ -1277,7 +1373,59 @@ export class SongSelectScene extends Phaser.Scene {
         selected: addCategory(TYPE_SCALE.meta.weight),
         unselected: addCategory(UNSELECTED_WEIGHT),
       };
-      bindHoverTarget(background, {
+      const level = new LevelConstellation(this)
+        .setPosition(titleXPx + ROW_LEVEL_OFFSET_X_PX, centerYPx + ROW_LEVEL_OFFSET_Y_PX)
+        .setVisible(false);
+      const content = this.add.container(0, 0, [
+        thumbnail,
+        titles.selected,
+        titles.unselected,
+        level,
+      ]);
+      const topRank = new TopRankBadge(this, this.celestial, {
+        xPx: ROW_TOP_RANK_RIGHT_X_PX,
+        yPx: centerYPx,
+        align: 'right',
+        hasWord: true,
+        numberSizePx: ROW_TOP_RANK_NUMBER_SIZE_PX,
+      });
+      const bundle = this.add
+        .container(0, 0, [
+          ...marker.getVisuals(),
+          halo.sprite,
+          content,
+          categories.selected,
+          categories.unselected,
+          ...topRank.objects,
+        ])
+        .setVisible(false);
+      return {
+        bundle,
+        marker,
+        halo,
+        content,
+        thumbnail,
+        titles,
+        categories,
+        level,
+        topRank,
+      };
+    });
+    const rowList = this.add.container(
+      0,
+      LIST_ROW_TOP_Y_PX,
+      rows.map(({ bundle }) => bundle),
+    );
+    const rowHitAreas = Array.from({ length: VISIBLE_ROW_COUNT }, (_, slot) => {
+      const hitArea = this.add
+        .rectangle(
+          ROW_X_PX,
+          LIST_ROW_TOP_Y_PX + SONG_ROW_HEIGHT_PX * slot,
+          ROW_WIDTH_PX,
+          SONG_ROW_HEIGHT_PX,
+        )
+        .setOrigin(0, 0);
+      bindHoverTarget(hitArea, {
         onOver: () =>
           hoverInput.hover({
             kind: 'row',
@@ -1290,32 +1438,13 @@ export class SongSelectScene extends Phaser.Scene {
           }),
         onActivate: () => onSelect(slot),
       });
-      const level = new LevelConstellation(this)
-        .setPosition(titleXPx + ROW_LEVEL_OFFSET_X_PX, centerYPx + ROW_LEVEL_OFFSET_Y_PX)
-        .setVisible(false);
-      const content = this.add.container(0, 0, [
-        thumbnail,
-        titles.selected,
-        titles.unselected,
-        level,
-      ]);
-      return {
-        marker,
-        background,
-        content,
-        thumbnail,
-        titles,
-        categories,
-        level,
-        topRank: new TopRankBadge(this, this.celestial, {
-          xPx: ROW_TOP_RANK_RIGHT_X_PX,
-          yPx: centerYPx,
-          align: 'right',
-          hasWord: true,
-          numberSizePx: ROW_TOP_RANK_NUMBER_SIZE_PX,
-        }),
-      };
+      return hitArea;
     });
+    return {
+      rowList,
+      rows,
+      rowHitAreas,
+    };
   }
 
   private createRankingButton(pointer: ButtonPointer<SongSelectButton>): Button {
@@ -1477,10 +1606,63 @@ export class SongSelectScene extends Phaser.Scene {
   }
 }
 
+type RowRedraw = 'enter' | 'shift' | 'update';
+
+function getRowRedraw(
+  bundle: Phaser.GameObjects.Container,
+  index: number,
+  shiftedIndices: readonly number[],
+  changedIndices: readonly number[],
+): RowRedraw | null {
+  if (!bundle.visible || bundle.y !== index * SONG_ROW_HEIGHT_PX) {
+    return 'enter';
+  }
+  if (shiftedIndices.includes(index)) {
+    return 'shift';
+  }
+  return changedIndices.includes(index) ? 'update' : null;
+}
+
 function getRowCenterYPx(slot: number): number {
-  return ROW_Y_PX + ROW_HEIGHT_PX * slot + ROW_HEIGHT_PX / 2;
+  return LIST_ROW_TOP_Y_PX + SONG_ROW_HEIGHT_PX * slot + SONG_ROW_HEIGHT_PX / 2;
+}
+
+function getShownTopIndex(rowList: Phaser.GameObjects.Container): number {
+  return (LIST_ROW_TOP_Y_PX - rowList.y) / SONG_ROW_HEIGHT_PX;
+}
+
+function getListStartTopIndex(
+  rowList: Phaser.GameObjects.Container,
+  previous: SongSelectView | null,
+  next: SongSelectView,
+): number {
+  const { topIndex } = next.state;
+  const shownTopIndex = getShownTopIndex(rowList);
+  return getListMotion(previous, next) === 'jump' ||
+    getDistance(shownTopIndex, topIndex) >= VISIBLE_ROW_COUNT
+    ? topIndex
+    : clamp(shownTopIndex, topIndex - 1, topIndex + 1);
+}
+
+function renderRowAlphas(rows: readonly SongRow[], shownTopIndex: number): void {
+  for (const { bundle } of rows) {
+    if (bundle.visible) {
+      bundle.setAlpha(getRowAlpha(bundle.y / SONG_ROW_HEIGHT_PX, shownTopIndex));
+    }
+  }
+}
+
+function getRowAlpha(index: number, topIndex: number): number {
+  const rowsFromTop = index - topIndex;
+  const overflowPx =
+    Math.max(0, -rowsFromTop * SONG_ROW_HEIGHT_PX) +
+    Math.max(0, (rowsFromTop + 1 - VISIBLE_ROW_COUNT) * SONG_ROW_HEIGHT_PX);
+  return getProgress(overflowPx, SONG_ROW_HEIGHT_PX / 2, 0);
 }
 
 function getShownSongIds(view: SongSelectWidgets): string[] {
-  return [...view.rows.flatMap((row) => row.thumbnail.shownSongIds), ...view.jacket.shownSongIds];
+  return [
+    ...view.rows.flatMap(({ bundle, thumbnail }) => (bundle.visible ? thumbnail.shownSongIds : [])),
+    ...view.jacket.shownSongIds,
+  ];
 }

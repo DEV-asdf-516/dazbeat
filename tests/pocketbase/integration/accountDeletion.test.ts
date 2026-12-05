@@ -3,7 +3,12 @@ import { join } from 'node:path';
 import type PocketBase from 'pocketbase';
 import type { RecordModel } from 'pocketbase';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { DELETED_ACCOUNT_IDENTITIES } from '../../../src/pbCollections.js';
+import {
+  DELETED_ACCOUNT_IDENTITIES,
+  PLAY_INPUTS,
+  PLAY_RESULTS,
+} from '../../../src/pbCollections.js';
+import { where } from '../../../src/pbQuery.js';
 import {
   OTHER_REJOIN_TEST_KEY,
   REJOIN_TEST_KEY,
@@ -26,6 +31,7 @@ import { createUser, excludeLoopbackFromRateLimits } from './testData.js';
 import type { TestUser } from './testData.js';
 
 const ACCOUNT_PATH = '/api/dazbeat/account';
+const FEEDBACK_PATH = '/api/dazbeat/feedback';
 const USER_OWNED_COLLECTIONS = [
   'play_sessions',
   'scores',
@@ -35,6 +41,7 @@ const USER_OWNED_COLLECTIONS = [
   'earned_song_marks',
   'earned_achievements',
   '_externalAuths',
+  'feedback',
 ];
 
 interface KeyEnv {
@@ -115,6 +122,29 @@ async function userExists(superuser: PocketBase, userId: string): Promise<boolea
   return users.length > 0;
 }
 
+async function readPlayResultIds(superuser: PocketBase, userId: string): Promise<string[]> {
+  const { expression, params } = where(PLAY_RESULTS, [{ user: userId }]);
+  const results = await superuser.collection(PLAY_RESULTS.name).getFullList({
+    filter: superuser.filter(expression, params),
+    fields: 'id',
+  });
+  return results.map(({ id }) => id);
+}
+
+async function countPlayInputs(superuser: PocketBase, playResultIds: readonly string[]) {
+  let count = 0;
+  for (const playResultId of playResultIds) {
+    const { expression, params } = where(PLAY_INPUTS, [{ playResult: playResultId }]);
+    count += (
+      await superuser.collection(PLAY_INPUTS.name).getList(1, 1, {
+        filter: superuser.filter(expression, params),
+        fields: 'id',
+      })
+    ).totalItems;
+  }
+  return count;
+}
+
 function tokenOf(user: TestUser): string {
   return user.client.authStore.token;
 }
@@ -132,6 +162,15 @@ async function createPlayer(
   await linkGoogleIdentity(server.superuser, user.id, providerId);
   await playRanked(server.superuser, user, chart);
   await issuePlaySession(user, chart);
+  await user.client.send(FEEDBACK_PATH, {
+    method: 'POST',
+    body: {
+      kind: 'other',
+      body: 'feedback',
+      appVersion: '0.1.0',
+      renderer: 'webgl',
+    },
+  });
   return {
     user,
     providerId,
@@ -172,10 +211,15 @@ describe('DELETE /api/dazbeat/account', () => {
     const other = await createPlayer(server, chart);
     const blockRowsBefore = await readBlockRows(superuser);
     const before = await readUserOwnedRowCounts(superuser, user.id);
-    for (const collection of USER_OWNED_COLLECTIONS) {
-      expect(before[collection], collection).toBeGreaterThan(0);
-    }
+    USER_OWNED_COLLECTIONS.forEach((collection) =>
+      expect(before[collection], collection).toBeGreaterThan(0),
+    );
     const otherBefore = await readUserOwnedRowCounts(superuser, other.user.id);
+    const playResultIds = await readPlayResultIds(superuser, user.id);
+    const otherPlayResultIds = await readPlayResultIds(superuser, other.user.id);
+    expect(await countPlayInputs(superuser, playResultIds)).toBeGreaterThan(0);
+    const otherPlayInputCount = await countPlayInputs(superuser, otherPlayResultIds);
+    expect(otherPlayInputCount).toBeGreaterThan(0);
 
     const response = await requestDeletion(server, tokenOf(user));
 
@@ -204,6 +248,8 @@ describe('DELETE /api/dazbeat/account', () => {
     ]);
     expect(await userExists(superuser, other.user.id)).toBe(true);
     expect(await readUserOwnedRowCounts(superuser, other.user.id)).toEqual(otherBefore);
+    expect(await countPlayInputs(superuser, playResultIds)).toBe(0);
+    expect(await countPlayInputs(superuser, otherPlayResultIds)).toBe(otherPlayInputCount);
     await expect(superuser.collection('charts').getOne(chart.id)).resolves.toBeDefined();
     await expect(
       superuser.collection('songs').getOne(String(chart['song'])),

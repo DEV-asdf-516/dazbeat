@@ -11,6 +11,7 @@ export type RunMode =
 
 export type RecordUpload =
   | { readonly kind: 'local'; readonly chartRevision: string } // 비로그인 완주: 이 브라우저에만 남는다
+  | { readonly kind: 'guest'; readonly chartRevision: string; readonly sessionId: string }
   | { readonly kind: 'issueFailed'; readonly chartRevision: string } // 세션 발급 실패: 온라인 미등록
   | { readonly kind: 'submit'; readonly sessionId: string };
 
@@ -74,6 +75,12 @@ function getRecordUpload(ranking: RankingSession): RecordUpload {
     case 'issued':
       return {
         kind: 'submit',
+        sessionId: ranking.sessionId,
+      };
+    case 'guest':
+      return {
+        kind: 'guest',
+        chartRevision: ranking.chartRevision,
         sessionId: ranking.sessionId,
       };
   }

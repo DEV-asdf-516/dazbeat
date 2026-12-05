@@ -166,15 +166,16 @@ describe('account lifecycle', () => {
     expect((await requestDeletion(deletingDevice)).status).toBe(204);
 
     const { client } = otherDevice;
-    await expectUnauthorized(
-      client.send('/api/dazbeat/play', {
-        method: 'POST',
-        body: {
-          chartId: chart.id,
-          chartRevision: String(chart['revision']),
-        },
-      }),
-    );
+    const guestSession = await client.send<{ sessionId: string }>('/api/dazbeat/play', {
+      method: 'POST',
+      body: {
+        chartId: chart.id,
+        chartRevision: String(chart['revision']),
+      },
+    });
+    await expect(
+      server.superuser.collection('play_sessions').getOne(guestSession.sessionId),
+    ).resolves.toMatchObject({ user: '' });
     await expectUnauthorized(
       client.send(`/api/dazbeat/play/${sessionId}/result`, {
         method: 'POST',

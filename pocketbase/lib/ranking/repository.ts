@@ -23,7 +23,7 @@ import {
 } from '../../../src/pbSql.js';
 import { LANE_COUNTS } from '../../../src/rhythm/lanes.js';
 import { isShallowEqual } from '../../../src/shallowEqual.js';
-import { parseOneOf, selectRow, selectRows } from '../jsvm.js';
+import { formatDbDate, parseOneOf, saveRecord, selectRow, selectRows } from '../jsvm.js';
 import type { DbApp, JsvmApp, JsvmRecord, JsvmRuntime, RowOf, SelectQuery } from '../jsvm.js';
 
 type QueryRuntime = Pick<JsvmRuntime, 'DynamicModel' | 'arrayOf' | 'dbx'>;
@@ -178,14 +178,17 @@ export function saveGuestPlayerCount(
   target: { readonly partition: ScorePartition; readonly record: JsvmRecord | undefined },
   playerCount: number,
 ): void {
-  let { record } = target;
-  if (record === undefined) {
-    record = new runtime.Record(tx.findCachedCollectionByNameOrId(GUEST_PLAYER_COUNTS.name));
-    record.set('chart', target.partition.chart);
-    record.set('chartRevision', target.partition.chartRevision);
-  }
-  record.set('playerCount', playerCount);
-  tx.save(record);
+  saveRecord(
+    runtime,
+    tx,
+    GUEST_PLAYER_COUNTS.name,
+    {
+      chart: target.partition.chart,
+      chartRevision: target.partition.chartRevision,
+      playerCount,
+    },
+    target.record,
+  );
 }
 
 function wherePartition(runtime: Pick<JsvmRuntime, 'dbx'>, partition: ScorePartition) {
@@ -371,8 +374,7 @@ const RANKED_CHART_SORT_KEYS = {
   },
   achieved: {
     column: aliasColumn(RANKED, SCORES, 'achievedAt'),
-    // PocketBase 는 날짜를 공백으로 가른 UTC 문자열로 저장한다.
-    toBound: (value: number): FilterValue => new Date(value).toISOString().replace('T', ' '),
+    toBound: formatDbDate,
   },
 } as const satisfies Record<RankedChartSort, unknown>;
 

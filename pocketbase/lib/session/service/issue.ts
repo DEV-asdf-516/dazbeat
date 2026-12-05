@@ -1,9 +1,11 @@
 import { getPlayDurationMs } from '../../../../src/rhythm/playTiming.js';
 import { msToSec, secToMs } from '../../../../src/time.js';
 import { requireDefined } from '../../../../src/invariant.js';
-import type { JsvmRuntime, DbApp, TransactionalApp } from '../../jsvm.js';
+import { getAuthUserId } from '../../jsvm.js';
+import type { JsvmAuth, JsvmRuntime, DbApp, TransactionalApp } from '../../jsvm.js';
 import type { SessionQuota, SessionRequest, VerificationSong } from '../dto.js';
 import {
+  deleteExpiredGuestSessions,
   deletePlaySessions,
   findQuotaRecord,
   parseQuotaRecord,
@@ -99,10 +101,34 @@ export type SessionIssue =
 export function issuePlaySession(
   runtime: Pick<JsvmRuntime, 'Record' | 'dbx'>,
   app: TransactionalApp,
-  userId: string,
+  auth: JsvmAuth | null,
   chart: SessionChart,
 ): SessionIssue {
+  const userId = getAuthUserId(auth);
+  const song = {
+    key: chart.songKey,
+    gameStartMs: chart.gameStartMs,
+    gameEndMs: chart.gameEndMs,
+  };
   let issue: SessionIssue | undefined;
+  if (userId === null) {
+    app.runInTransaction((tx) => {
+      const issuedAtMs = Date.now();
+      const expiresAtMs = getSessionExpiresAtMs(song, issuedAtMs);
+      deleteExpiredGuestSessions(runtime, tx, issuedAtMs);
+      issue = {
+        kind: 'issued',
+        sessionId: savePlaySession(runtime, tx, {
+          userId,
+          chart,
+          issuedAtMs,
+          expiresAtMs,
+        }),
+        expiresAtMs,
+      };
+    });
+    return requireDefined(issue, 'Guest session issue transaction did not decide', chart.id);
+  }
   app.runInTransaction((tx) => {
     // quota 읽기, 판단, 쓰기를 한 트랜잭션에서 해야 같은 사용자의 동시 발급이 한도를 넘지 않는다.
     // 같은 이유로 시각은 quota 행을 읽은 뒤에 잰다.
@@ -128,14 +154,7 @@ export function issuePlaySession(
       },
       decision.quota,
     );
-    const expiresAtMs = getSessionExpiresAtMs(
-      {
-        key: chart.songKey,
-        gameStartMs: chart.gameStartMs,
-        gameEndMs: chart.gameEndMs,
-      },
-      issuedAtMs,
-    );
+    const expiresAtMs = getSessionExpiresAtMs(song, issuedAtMs);
     deletePlaySessions(runtime, tx, { user: userId });
     issue = {
       kind: 'issued',

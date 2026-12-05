@@ -45,7 +45,8 @@ import {
 } from './state/creditsState.js';
 import type { CreditsGrid, CreditsLink } from './state/creditsState.js';
 
-const CONTACT_URL = 'https://github.com/DEV-asdf-516/dazbeat/issues';
+const TERMS_URL = '/terms.html';
+const PRIVACY_URL = '/privacy.html';
 const GRID_TOP_Y_PX = 200;
 const GRID: CreditsGrid = {
   columnCount: 2,
@@ -70,8 +71,8 @@ interface CellView {
 interface CreditsView {
   chrome: MenuSceneChrome;
   backButton: Button;
-  contactButton: Button;
-  privacyButton: Button | null;
+  termsButton: Button;
+  privacyButton: Button;
   cells: CellView[];
   scrollBar: ScrollBar;
   signInFailure: ConfirmDialog;
@@ -86,7 +87,6 @@ export class CreditsScene extends Phaser.Scene {
     private readonly i18n: I18n,
     private readonly celestial: CelestialCatalog,
     private readonly account: AccountSource,
-    private readonly privacyPolicyUrl: string | null,
   ) {
     super(SCENE_KEYS.credits);
   }
@@ -138,11 +138,11 @@ export class CreditsScene extends Phaser.Scene {
             case 'backButton':
               view.backButton.render(getCreditsButtonView(next, 'back'));
               break;
-            case 'contactButton':
-              view.contactButton.render(getCreditsButtonView(next, 'contact'));
+            case 'termsButton':
+              view.termsButton.render(getCreditsButtonView(next, 'terms'));
               break;
             case 'privacyButton':
-              view.privacyButton?.render(getCreditsButtonView(next, 'privacy'));
+              view.privacyButton.render(getCreditsButtonView(next, 'privacy'));
               break;
             case 'controlsEntry':
               view.chrome.renderControlsEntry(isControlsEntryHovered(next.hover));
@@ -251,30 +251,25 @@ export class CreditsScene extends Phaser.Scene {
       this.i18n.t('credits.title'),
       textStyle('heading', COLORS.textPrimary),
     );
-    // 처리방침 주소가 없으면 PRIVACY 를 만들지 않는다. 오른쪽부터 BACK, CONTACT, PRIVACY 순으로 붙는다.
-    const [backButton, contactButton, privacyButton] = createFooterAuxiliaryButtons(this, [
-      ...(this.privacyPolicyUrl === null
-        ? []
-        : [
-            {
-              label: 'PRIVACY',
-              pointer: pointButton(controller, 'privacy'),
-            },
-          ]),
+    const [termsButton, privacyButton, backButton] = createFooterAuxiliaryButtons(this, [
       {
-        label: 'CONTACT',
-        pointer: pointButton(controller, 'contact'),
+        label: 'TERMS',
+        pointer: pointButton(controller, 'terms'),
+      },
+      {
+        label: 'PRIVACY',
+        pointer: pointButton(controller, 'privacy'),
       },
       {
         label: 'BACK',
         pointer: pointButton(controller, 'back'),
       },
-    ]).toReversed();
+    ]);
 
     const view: CreditsView = {
       backButton: requireDefined(backButton, 'Missing credits footer button', 'BACK'),
-      contactButton: requireDefined(contactButton, 'Missing credits footer button', 'CONTACT'),
-      privacyButton: privacyButton ?? null,
+      termsButton: requireDefined(termsButton, 'Missing credits footer button', 'TERMS'),
+      privacyButton: requireDefined(privacyButton, 'Missing credits footer button', 'PRIVACY'),
       cells: Array.from({ length: GRID.columnCount * GRID.visibleRowCount }, (_, index) =>
         this.createCell(index),
       ),
@@ -298,17 +293,7 @@ export class CreditsScene extends Phaser.Scene {
   }
 
   private getLinkUrl(link: CreditsLink): string {
-    // eslint-disable-next-line dazbeat/two-way-switch -- CREDITS 링크는 늘어난다.
-    switch (link) {
-      case 'contact':
-        return CONTACT_URL;
-      case 'privacy':
-        // 주소가 없으면 PRIVACY 버튼을 만들지 않으므로 여기 오면 개발 오류다.
-        if (this.privacyPolicyUrl === null) {
-          throw new Error('Privacy link opened without a privacy policy URL');
-        }
-        return this.privacyPolicyUrl;
-    }
+    return link === 'terms' ? TERMS_URL : PRIVACY_URL;
   }
 
   private createCell(index: number): CellView {

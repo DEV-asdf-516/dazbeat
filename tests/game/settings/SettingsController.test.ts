@@ -8,6 +8,7 @@ import type { SettingsRow } from '../../../src/game/settings/state/settingsAdjus
 import {
   getKeyBoxButton,
   getMuteButton,
+  getShownSettings,
   getStepButton,
 } from '../../../src/game/settings/state/settingsEditorState.js';
 import type {
@@ -38,11 +39,16 @@ const ROWS: readonly SettingsRow[] = [
     kind: 'volume',
     field: 'effectVolume',
   },
+  { kind: 'scrollSpeedUnit' },
+  { kind: 'scrollSpeed' },
 ];
 const VOLUME_INDEX = 0;
 const KEY_INDEX = 1;
 const LANGUAGE_INDEX = 3;
 const EFFECT_VOLUME_INDEX = 4;
+const SPEED_UNIT_INDEX = 5;
+const SPEED_INDEX = 6;
+const DEFAULT_SPEED_PROGRESS = 1 / 3;
 
 interface Pending<T> {
   readonly promise: Promise<T>;
@@ -786,5 +792,154 @@ describe('SettingsController sign-in failure', () => {
 
     expect(harness.lastRender().next.signInFailure).toBe('failed');
     consoleError.mockRestore();
+  });
+
+  describe('note speed', () => {
+    function lastSettings(harness: Harness): Settings {
+      return harness.lastRender().next.settings;
+    }
+
+    function shownSpeed(harness: Harness): number {
+      return getShownSettings(harness.lastRender().next).scrollSpeedPxPerSecond;
+    }
+
+    it('switches the speed unit with left and right, saves it and stops at the ends', () => {
+      const harness = createHarness();
+      harness.controller.pointRow(SPEED_UNIT_INDEX);
+      harness.events.length = 0;
+
+      harness.controller.handleMenuKey('left');
+
+      expect(lastSettings(harness).scrollSpeedUnit).toBe('pixel');
+      expect(harness.events).toContainEqual({
+        kind: 'save',
+        settings: lastSettings(harness),
+      });
+      harness.events.length = 0;
+
+      harness.controller.handleMenuKey('left');
+
+      expect(harness.events).toEqual([]);
+
+      harness.controller.handleMenuKey('right');
+
+      expect(lastSettings(harness).scrollSpeedUnit).toBe('multiplier');
+      expect(lastSettings(harness).scrollSpeedPxPerSecond).toBe(
+        DEFAULT_SETTINGS.scrollSpeedPxPerSecond,
+      );
+    });
+
+    it('steps 50px/s per left or right in the multiplier unit', () => {
+      const harness = createHarness();
+      harness.controller.pointRow(SPEED_INDEX);
+
+      harness.controller.handleMenuKey('right');
+
+      expect(lastSettings(harness).scrollSpeedPxPerSecond).toBe(850);
+
+      harness.controller.handleMenuKey('left');
+      harness.controller.handleMenuKey('left');
+
+      expect(lastSettings(harness).scrollSpeedPxPerSecond).toBe(750);
+    });
+
+    it('focuses the row and snaps the slider to 50px/s steps between 200 and 2000', () => {
+      const harness = createHarness();
+
+      harness.controller.pressSpeedSlider(SPEED_INDEX, 0);
+
+      expect(harness.lastRender().next.rowIndex).toBe(SPEED_INDEX);
+      expect(shownSpeed(harness)).toBe(200);
+
+      harness.controller.dragSpeedSlider(1);
+
+      expect(shownSpeed(harness)).toBe(2000);
+
+      harness.controller.dragSpeedSlider(0.51);
+
+      expect(shownSpeed(harness)).toBe(1100);
+    });
+
+    it('saves the speed once on release instead of on every drag step', () => {
+      const harness = createHarness();
+      harness.events.length = 0;
+
+      harness.controller.pressSpeedSlider(SPEED_INDEX, 0);
+      harness.controller.dragSpeedSlider(1);
+      harness.controller.dragSpeedSlider(0.51);
+
+      expect(harness.events.filter((event) => event.kind === 'save')).toEqual([]);
+      expect(lastSettings(harness).scrollSpeedPxPerSecond).toBe(
+        DEFAULT_SETTINGS.scrollSpeedPxPerSecond,
+      );
+
+      harness.controller.releaseSpeedSlider();
+
+      expect(lastSettings(harness).scrollSpeedPxPerSecond).toBe(1100);
+      expect(harness.events.filter((event) => event.kind === 'save')).toEqual([
+        {
+          kind: 'save',
+          settings: lastSettings(harness),
+        },
+      ]);
+    });
+
+    it('ends the drag and saves the speed on release even after a key prompt opened mid-drag', () => {
+      const harness = createHarness();
+      harness.controller.pressSpeedSlider(SPEED_INDEX, 0);
+      harness.controller.pointRow(KEY_INDEX);
+      harness.controller.handleMenuKey('confirm');
+
+      expect(harness.lastRender().next.mode.kind).toBe('waitingKey');
+
+      harness.controller.releaseSpeedSlider();
+
+      const { next } = harness.lastRender();
+      expect(next.speedSlider.kind).toBe('idle');
+      expect(next.settings.scrollSpeedPxPerSecond).toBe(200);
+      expect(getShownSettings(next)).toBe(next.settings);
+    });
+
+    it('plays no sound while dragging and one click on release when the speed changed', () => {
+      const harness = createHarness();
+      harness.controller.pointRow(SPEED_INDEX);
+      harness.events.length = 0;
+
+      harness.controller.pressSpeedSlider(SPEED_INDEX, 0);
+      harness.controller.dragSpeedSlider(1);
+
+      expect(countSounds(harness.events, 'click')).toBe(0);
+
+      harness.controller.releaseSpeedSlider();
+
+      expect(harness.clickSoundCount()).toBe(1);
+      expect(lastSettings(harness).scrollSpeedPxPerSecond).toBe(2000);
+    });
+
+    it('plays no click on release when the drag ends at the starting speed', () => {
+      const harness = createHarness();
+      harness.controller.pointRow(SPEED_INDEX);
+      harness.events.length = 0;
+
+      harness.controller.pressSpeedSlider(SPEED_INDEX, 1);
+      harness.controller.dragSpeedSlider(DEFAULT_SPEED_PROGRESS);
+      harness.controller.releaseSpeedSlider();
+
+      expect(harness.clickSoundCount()).toBe(0);
+      expect(lastSettings(harness).scrollSpeedPxPerSecond).toBe(
+        DEFAULT_SETTINGS.scrollSpeedPxPerSecond,
+      );
+    });
+
+    it('returns to the multiplier unit on reset', () => {
+      const harness = createHarness();
+      harness.controller.pointRow(SPEED_UNIT_INDEX);
+      harness.controller.handleMenuKey('left');
+      click(harness, 'resetEntry');
+
+      click(harness, 'resetAccept');
+
+      expect(lastSettings(harness).scrollSpeedUnit).toBe('multiplier');
+    });
   });
 });

@@ -30,13 +30,11 @@ function makeSongRecord(id: string, overrides: Record<string, unknown> = {}) {
 
 function searchResponse(
   items: readonly unknown[],
-  totalItems: number | null = items.length,
   next: { releasedOn: string; recordId: string } | null = null,
 ): Response {
   return new Response(
     JSON.stringify({
       items,
-      totalItems,
       next,
     }),
   );
@@ -98,11 +96,10 @@ afterEach(() => {
 
 describe('loadSongBatch', () => {
   it('requests the first batch of published songs in one request without parameters', async () => {
-    const fetchMock = stubFetch(searchResponse([makeSongRecord('s1')], 235));
+    const fetchMock = stubFetch(searchResponse([makeSongRecord('s1')]));
 
-    const batch = await loadSongBatch(pb(), 'published', ALL_SONGS_QUERY, null);
+    await loadSongBatch(pb(), 'published', ALL_SONGS_QUERY, null);
 
-    expect(batch.totalCount).toBe(235);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(requestParams(fetchMock)).toEqual({});
   });
@@ -189,7 +186,6 @@ describe('loadSongBatch', () => {
     await expect(loadSongBatch(pb(), 'published', ALL_SONGS_QUERY, null)).resolves.toEqual({
       songs: [],
       next: null,
-      totalCount: 0,
     });
   });
 
@@ -524,7 +520,7 @@ describe('loadSongBatch', () => {
   });
 
   it('marks a batch whose response next is null as the last one', async () => {
-    stubFetch(searchResponse(makeSongRecords(100), 100, null));
+    stubFetch(searchResponse(makeSongRecords(100), null));
 
     const batch = await loadSongBatch(
       pb(),
@@ -545,7 +541,7 @@ describe('loadSongBatch', () => {
       releasedOn: '2026-01-03',
       recordId: 'r7',
     };
-    stubFetch(searchResponse(makeSongRecords(3), 250, next));
+    stubFetch(searchResponse(makeSongRecords(3), next));
     const query = {
       ...ALL_SONGS_QUERY,
       title: 'Title',
@@ -554,12 +550,10 @@ describe('loadSongBatch', () => {
     const batch = await loadSongBatch(pb(), 'published', query, null);
 
     expect(batch.songs).toHaveLength(3);
-    expect(batch.totalCount).toBe(250);
     expect(batch.next).toEqual(next);
 
-    const fetchMock = stubFetch(searchResponse([], null));
-    const nextBatch = await loadSongBatch(pb(), 'published', query, batch.next);
-    expect(nextBatch.totalCount).toBeNull();
+    const fetchMock = stubFetch(searchResponse([]));
+    await loadSongBatch(pb(), 'published', query, batch.next);
     expect(requestParams(fetchMock)).toMatchObject({
       afterReleasedOn: '2026-01-03',
       afterId: 'r7',
@@ -572,24 +566,14 @@ describe('loadSongBatch', () => {
       'items is not an array',
       {
         items: 'songs',
-        totalItems: 0,
         next: null,
       },
       'Invalid songs search response: response.items',
     ],
     [
-      'totalItems is missing',
-      {
-        items: [],
-        next: null,
-      },
-      'Invalid songs search response: response.totalItems',
-    ],
-    [
       'next is missing',
       {
         items: [],
-        totalItems: 0,
       },
       'Invalid songs search response: response.next',
     ],
@@ -597,7 +581,6 @@ describe('loadSongBatch', () => {
       'next has no recordId',
       {
         items: [],
-        totalItems: 0,
         next: { releasedOn: '2026-01-01' },
       },
       'Invalid songs search response: response.next.recordId',
@@ -611,7 +594,6 @@ describe('loadSongBatch', () => {
             collectionId: undefined,
           },
         ],
-        totalItems: 1,
         next: null,
       },
       'Invalid songs search response: response.items[0].collectionId',

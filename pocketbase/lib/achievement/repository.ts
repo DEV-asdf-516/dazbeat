@@ -22,8 +22,8 @@ import {
 } from '../../../src/pbCollections.js';
 import { column, columns, joinOn } from '../../../src/pbSql.js';
 import type { Difficulty } from '../../../src/rhythm/types.js';
-import { parseOneOf, selectRow, selectRows } from '../jsvm.js';
-import type { DbApp, JsvmApp, JsvmRecord, JsvmRuntime } from '../jsvm.js';
+import { parseOneOf, saveRecord, selectRow, selectRows } from '../jsvm.js';
+import type { DbApp, JsvmApp, JsvmRuntime } from '../jsvm.js';
 import type { PublishedSong, StoredAchievement, StoredMark, UserAchievements } from './dto.js';
 
 const ACHIEVEMENT_COLUMNS = [
@@ -274,19 +274,32 @@ export function readAlbums(
   );
 }
 
+export function savePlayChartMark(
+  runtime: Pick<JsvmRuntime, 'Record'>,
+  tx: JsvmApp,
+  userId: string,
+  mark: Omit<StoredMark, 'isCurrent'>,
+): void {
+  saveRecord(runtime, tx, EARNED_CHART_MARKS.name, {
+    ...mark,
+    user: userId,
+    source: 'play',
+  });
+}
+
 export function saveUserAchievements(
   runtime: JsvmRuntime,
   tx: JsvmApp,
   userId: string,
   achievements: UserAchievements,
 ): UserAchievements {
-  for (const songMark of achievements.newSongMarks) {
+  achievements.newSongMarks.forEach((songMark) =>
     saveRecord(runtime, tx, EARNED_SONG_MARKS.name, {
       user: userId,
       song: songMark.song,
       kind: songMark.kind,
-    });
-  }
+    }),
+  );
   const earnedAtMsById = new Map(achievements.earnedAtMsById);
   for (const id of achievements.newAchievements) {
     const record = saveRecord(runtime, tx, EARNED_ACHIEVEMENTS.name, {
@@ -299,18 +312,4 @@ export function saveUserAchievements(
     ...achievements,
     earnedAtMsById,
   };
-}
-
-export function saveRecord(
-  runtime: JsvmRuntime,
-  tx: JsvmApp,
-  collection: string,
-  fields: Readonly<Record<string, unknown>>,
-): JsvmRecord {
-  const record = new runtime.Record(tx.findCachedCollectionByNameOrId(collection));
-  for (const [field, value] of Object.entries(fields)) {
-    record.set(field, value);
-  }
-  tx.save(record);
-  return record;
 }

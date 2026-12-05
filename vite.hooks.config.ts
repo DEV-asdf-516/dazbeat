@@ -29,6 +29,8 @@ export default defineConfig({
         'song/service': 'pocketbase/lib/song/service.ts',
         'account/dto': 'pocketbase/lib/account/dto.ts',
         'account/service': 'pocketbase/lib/account/service.ts',
+        'feedback/dto': 'pocketbase/lib/feedback/dto.ts',
+        'feedback/service': 'pocketbase/lib/feedback/service.ts',
       },
       formats: ['cjs'],
       fileName: (_format, entryName) => `${entryName}.cjs`,

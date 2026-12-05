@@ -6,6 +6,8 @@ export const en: Messages = {
     loadFailed: 'Failed to load game data.',
     checkConnection: 'Check your connection and try again.',
     mobileUnsupported: 'Oops, mobile support is on the way! Sorry!',
+    maintenance: 'The server is under maintenance.',
+    maintenanceEnds: 'Scheduled to end at {{time}}.',
   },
   main: {
     accelerationNotice: {
@@ -29,6 +31,18 @@ export const en: Messages = {
       },
       dismiss: "Don't show again",
       accept: 'OK',
+    },
+    feedback: {
+      kinds: {
+        bug: 'Bug',
+        improvement: 'Improvement',
+        other: 'Other',
+      },
+      placeholder: 'e.g. Long notes look broken on HARD',
+      cancel: 'Cancel',
+      send: 'Send',
+      failed: 'Failed to send. Please try again in a moment.',
+      thanks: 'Thanks for your feedback',
     },
   },
   account: {
@@ -71,6 +85,12 @@ export const en: Messages = {
     loadFailed: "Couldn't load songs.",
     noRecord: 'NO RECORD',
     recordsFailed: "Couldn't load your records.",
+    maintenanceConfirm: {
+      title: 'Server maintenance starts soon',
+      body: "Server maintenance starts at {{time}}.\nPlays during maintenance won't count toward rankings or achievements.",
+      cancel: 'Cancel',
+      play: 'Play',
+    },
   },
   settings: {
     title: 'SETTINGS',
@@ -90,9 +110,14 @@ export const en: Messages = {
       inputOffset: 'Input Offset',
       laneMode: 'Lane Mode',
       laneKey: 'Lane {{lane}} Key',
+      speedUnit: 'Speed Unit',
       noteSpeed: 'Note Speed',
       mvMode: 'MV Mode',
       language: 'Language',
+    },
+    speedUnits: {
+      pixel: 'Pixels',
+      multiplier: 'Multiplier',
     },
     rowHelp: {
       inputOffset: {
@@ -242,7 +267,7 @@ export const en: Messages = {
   localRecord: {
     signInPrompt: {
       title: "Guest records don't count toward the rankings",
-      body: 'Sign in to have your next play count toward the rankings.',
+      body: 'Sign in now to add this play to the rankings.',
       later: 'Later',
       signIn: 'Sign in with Google',
     },

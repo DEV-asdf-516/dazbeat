@@ -453,13 +453,54 @@ describe('POST /api/dazbeat/play', () => {
     }
   });
 
-  it('requires a signed-in user', async () => {
+  it('issues a guest session without a user to a signed-out client and another collection', async () => {
+    const record = recordOf(tapChart);
+    for (const client of [createClient(server.url), server.superuser]) {
+      const beforeMs = Date.now();
+      const response = await issueSession(client, sessionBodyOf(record));
+
+      expect(Object.keys(response).sort()).toEqual(['expiresAt', 'sessionId']);
+      const session = await server.superuser.collection('play_sessions').getOne(response.sessionId);
+      expect(session).toMatchObject({
+        user: '',
+        chart: record.id,
+        chartRevision: revisionOf(record),
+      });
+      const validForMs = getPlayDurationMs(0, GAME_END_MS) + SESSION_GRACE_MS;
+      const expiresAtMs = Date.parse(response.expiresAt);
+      expect(expiresAtMs).toBeGreaterThanOrEqual(beforeMs + validForMs);
+      expect(expiresAtMs).toBeLessThanOrEqual(Date.now() + validForMs);
+    }
+  });
+
+  it('keeps several guest sessions of the same client', async () => {
+    const guest = createClient(server.url);
+    const first = await issueSession(guest, sessionBodyOf(recordOf(tapChart)));
+    const second = await issueSession(guest, sessionBodyOf(recordOf(holdChart)));
+
+    expect(await sessionExists(first.sessionId)).toBe(true);
+    expect(await sessionExists(second.sessionId)).toBe(true);
+  });
+
+  it('deletes only expired guest sessions when it issues a guest session', async () => {
+    const guest = createClient(server.url);
     const body = sessionBodyOf(recordOf(tapChart));
-    await expect(issueSession(createClient(server.url), body)).rejects.toMatchObject({
-      status: 401,
-    });
-    // requireAuth('users') answers 403 to an auth record of another collection.
-    await expect(issueSession(server.superuser, body)).rejects.toMatchObject({ status: 403 });
+    const expiredGuest = await issueSession(guest, body);
+    const activeGuest = await issueSession(guest, body);
+    const player = await newPlayer();
+    const expiredUser = await issueSession(player.client, body);
+    const expiredAt = new Date(Date.now() - 1_000).toISOString();
+    for (const { sessionId } of [expiredGuest, expiredUser]) {
+      await server.superuser
+        .collection('play_sessions')
+        .update(sessionId, { expiresAt: expiredAt });
+    }
+
+    await issueSession(guest, body);
+
+    expect(await sessionExists(expiredGuest.sessionId)).toBe(false);
+    expect(await sessionExists(activeGuest.sessionId)).toBe(true);
+    expect(await sessionExists(expiredUser.sessionId)).toBe(true);
   });
 });
 
@@ -795,6 +836,43 @@ describe('POST /api/dazbeat/play/{sessionId}/result', () => {
     await submitResult(owner.client, sessionId, body);
     expect(await findScores(intruder.id, tapChart)).toEqual([]);
     expect(await findScores(owner.id, tapChart)).toHaveLength(1);
+  });
+
+  it('records a guest session for the signed-in user who submits it once', async () => {
+    const player = await newPlayer();
+    const { sessionId } = await issueSession(
+      createClient(server.url),
+      sessionBodyOf(recordOf(tapChart)),
+    );
+    await backdateSession(sessionId);
+    const body = {
+      inputOffsetMs: 0,
+      events: tapPerfectInputs,
+    };
+
+    await submitResult(player.client, sessionId, body);
+
+    expect(await sessionExists(sessionId)).toBe(false);
+    expect(await findScores(player.id, tapChart)).toHaveLength(1);
+    await expectRejection(submitResult(player.client, sessionId, body), 404, 'session_not_found');
+  });
+
+  it('rejects a guest session submitted right after it was issued', async () => {
+    const player = await newPlayer();
+    const { sessionId } = await issueSession(
+      createClient(server.url),
+      sessionBodyOf(recordOf(tapChart)),
+    );
+
+    await expectRejection(
+      submitResult(player.client, sessionId, {
+        inputOffsetMs: 0,
+        events: tapPerfectInputs,
+      }),
+      422,
+      'too_short',
+    );
+    expect(await findScores(player.id, tapChart)).toEqual([]);
   });
 
   it('verifies a play on the issued chart after the chart changed and records it on the issued revision', async () => {

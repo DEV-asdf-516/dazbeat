@@ -41,6 +41,10 @@ const GROUP_TITLE_TYPE = {
   sizePx: 14,
   weight: 600,
 } as const;
+export const PANEL_TITLE_TEXT_STYLE: Phaser.Types.GameObjects.Text.TextStyle = {
+  ...typeStyle(TITLE_TYPE, CELESTIAL_COLORS.textPrimary),
+  letterSpacing: TITLE_LETTER_SPACING_PX,
+};
 const ROW_LABEL_TYPE = {
   sizePx: 16,
   weight: 500,
@@ -92,10 +96,7 @@ export class ControlsOverlay {
   constructor(scene: Phaser.Scene, pointer: ButtonPointer<ControlsButton>) {
     this.scene = scene;
     this.frame = new ModalFrame(scene, pointButton(pointer, 'controlsBackdrop'));
-    this.title = scene.add.text(PADDING_PX, PADDING_PX, 'CONTROLS', {
-      ...typeStyle(TITLE_TYPE, CELESTIAL_COLORS.textPrimary),
-      letterSpacing: TITLE_LETTER_SPACING_PX,
-    });
+    this.title = scene.add.text(PADDING_PX, PADDING_PX, 'CONTROLS', PANEL_TITLE_TEXT_STYLE);
     this.closeButton = createCloseIconButton(
       scene,
       this.title.y + this.title.height / 2,

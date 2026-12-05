@@ -1,7 +1,7 @@
 import { DELETED_ACCOUNT_IDENTITIES, EXTERNAL_AUTHS, USERS } from '../../../src/pbCollections.js';
 import { where } from '../../../src/pbQuery.js';
 import { column } from '../../../src/pbSql.js';
-import { selectRow, selectRows } from '../jsvm.js';
+import { saveRecord, selectRow, selectRows } from '../jsvm.js';
 import type { DbApp, JsvmApp, JsvmRecord, JsvmRuntime } from '../jsvm.js';
 
 type QueryRuntime = Pick<JsvmRuntime, 'DynamicModel' | 'arrayOf' | 'dbx'>;
@@ -87,13 +87,7 @@ export function saveDeletedIdentity(
   app: JsvmApp,
   identity: { readonly provider: string; readonly identityDigest: string; readonly keyId: string },
 ): void {
-  const record = new runtime.Record(
-    app.findCachedCollectionByNameOrId(DELETED_ACCOUNT_IDENTITIES.name),
-  );
-  record.set('provider', identity.provider);
-  record.set('identityDigest', identity.identityDigest);
-  record.set('keyId', identity.keyId);
-  app.save(record);
+  saveRecord(runtime, app, DELETED_ACCOUNT_IDENTITIES.name, identity);
 }
 
 export function deleteUser(app: JsvmApp, user: JsvmRecord): void {

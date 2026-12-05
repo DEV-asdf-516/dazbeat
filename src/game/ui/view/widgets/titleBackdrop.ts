@@ -8,7 +8,7 @@ import { bakeTexture } from '../textures/bakedTexture.js';
 import { COLORS, SCREEN_LAYOUT, textStyle } from '../theme.js';
 import { addConstellationFigure } from './constellationFigure.js';
 
-const TITLE_LOGO_Y_PX = 300;
+export const TITLE_LOGO_Y_PX = 300;
 const TITLE_THREAD_ID = 'R26';
 const TITLE_THREAD_POSITION_PX = {
   x: 540,

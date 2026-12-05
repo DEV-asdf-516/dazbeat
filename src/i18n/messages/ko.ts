@@ -4,6 +4,8 @@ export const ko = {
     loadFailed: '게임 데이터를 불러오지 못했습니다.',
     checkConnection: '연결 상태를 확인한 후 다시 시도해 주세요.',
     mobileUnsupported: '앗, 모바일은 지원 예정이에요! 미안!',
+    maintenance: '서버 점검 중입니다.',
+    maintenanceEnds: '{{time}}에 끝날 예정입니다.',
   },
   main: {
     accelerationNotice: {
@@ -31,6 +33,18 @@ export const ko = {
       },
       dismiss: '다시 보지 않기',
       accept: '확인',
+    },
+    feedback: {
+      kinds: {
+        bug: '버그',
+        improvement: '개선점',
+        other: '기타',
+      },
+      placeholder: '예) HARD 난이도에서 롱노트가 끊겨 보입니다',
+      cancel: '취소',
+      send: '보내기',
+      failed: '전송에 실패했습니다. 잠시 후 다시 시도해주세요.',
+      thanks: '소중한 의견 감사합니다',
     },
   },
   account: {
@@ -73,6 +87,12 @@ export const ko = {
     loadFailed: '곡 목록을 불러오지 못했습니다.',
     noRecord: 'NO RECORD',
     recordsFailed: '기록을 불러오지 못했습니다.',
+    maintenanceConfirm: {
+      title: '곧 서버 점검이 시작됩니다',
+      body: '{{time}}부터 서버 점검이 시작됩니다.\n서버 점검 시점의 플레이는 랭킹과 업적에 반영되지 않습니다.',
+      cancel: '취소',
+      play: '플레이',
+    },
   },
   settings: {
     title: 'SETTINGS',
@@ -92,9 +112,14 @@ export const ko = {
       inputOffset: '입력 오프셋',
       laneMode: '레인 모드',
       laneKey: '레인 {{lane}} 키',
+      speedUnit: '속도 단위',
       noteSpeed: '노트 속도',
       mvMode: 'MV 모드',
       language: '언어',
+    },
+    speedUnits: {
+      pixel: '픽셀',
+      multiplier: '배속',
     },
     rowHelp: {
       inputOffset: {
@@ -243,7 +268,7 @@ export const ko = {
   localRecord: {
     signInPrompt: {
       title: '게스트 기록은 랭킹에 반영되지 않습니다',
-      body: '로그인하면 다음 플레이부터 랭킹에 반영됩니다.',
+      body: '지금 로그인하면 이번 기록부터 랭킹에 반영됩니다.',
       later: '나중에',
       signIn: 'Google로 로그인',
     },

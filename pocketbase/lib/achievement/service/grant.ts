@@ -1,7 +1,6 @@
 import type { AchievementId } from '../../../../src/data/achievements.js';
 import type { Zodiac } from '../../../../src/data/songs.js';
 import { requireDefined } from '../../../../src/invariant.js';
-import { EARNED_CHART_MARKS } from '../../../../src/pbCollections.js';
 import type { Difficulty, FinishedGameplayResult } from '../../../../src/rhythm/types.js';
 import type { JsvmApp, JsvmRuntime, TransactionalApp } from '../../jsvm.js';
 import type { ProfileAchievements, StoredMark, UserAchievements } from '../dto.js';
@@ -11,7 +10,7 @@ import {
   readAlbums,
   readPublishedSongs,
   readMarks,
-  saveRecord,
+  savePlayChartMark,
   saveUserAchievements,
 } from '../repository.js';
 import { evaluateAchievements, getPlayMarks } from './evaluate.js';
@@ -59,11 +58,7 @@ export function recordApprovedPlay(
         chartRevision,
         constellation: song.constellation,
       };
-      saveRecord(runtime, tx, EARNED_CHART_MARKS.name, {
-        ...stored,
-        user: userId,
-        source: 'play',
-      });
+      savePlayChartMark(runtime, tx, userId, stored);
       return {
         ...stored,
         isCurrent:

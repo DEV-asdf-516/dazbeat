@@ -1,7 +1,8 @@
 import { DIFFICULTIES, ZODIACS } from '../../../src/data/songs.js';
 import type { Zodiac } from '../../../src/data/songs.js';
+import type { PlaySubmission } from '../../../src/data/playSubmission.js';
 import { parseJson } from '../../../src/json.js';
-import { PLAY_RESULTS, PLAY_REVIEWS } from '../../../src/pbCollections.js';
+import { PLAY_INPUTS, PLAY_RESULTS, PLAY_REVIEWS } from '../../../src/pbCollections.js';
 import { where } from '../../../src/pbQuery.js';
 import { LANE_COUNTS } from '../../../src/rhythm/lanes.js';
 import type {
@@ -11,10 +12,14 @@ import type {
   LaneCount,
 } from '../../../src/rhythm/types.js';
 import { isFiniteNumber, isRecord } from '../../../src/typeGuards.js';
-import { saveRecord } from '../achievement/repository.js';
-import { parseOneOf } from '../jsvm.js';
+import { parseOneOf, saveRecord } from '../jsvm.js';
 import type { JsvmApp, JsvmRecord, JsvmRuntime } from '../jsvm.js';
-import type { AutoplayCheck, AutoplayReason, InputStats } from '../session/service/verify.js';
+import type {
+  AutoplayCheck,
+  AutoplayReason,
+  InputSignals,
+  InputStats,
+} from '../session/service/verify.js';
 import type { ReviewDecision, ReviewStatus } from './dto.js';
 
 export interface PlayResultFields {
@@ -33,6 +38,7 @@ export interface PlayResultFields {
   readonly autoplayCheck: AutoplayCheck['kind'];
   readonly autoplayReasons: readonly AutoplayReason[];
   readonly inputStats: InputStats;
+  readonly inputSignals: InputSignals;
   readonly reviewStatus: ReviewStatus;
   readonly achievedAtMs: number;
 }
@@ -47,6 +53,20 @@ export function savePlayResult(
     ...stored,
     achievedAt: new Date(achievedAtMs).toISOString(),
   }).id;
+}
+
+export function savePlayInput(
+  runtime: JsvmRuntime,
+  tx: JsvmApp,
+  input: {
+    readonly playResult: string;
+    readonly submission: PlaySubmission;
+    readonly songKey: string;
+    readonly gameStartMs: number;
+    readonly gameEndMs: number;
+  },
+): void {
+  saveRecord(runtime, tx, PLAY_INPUTS.name, input);
 }
 
 function readStoredNumber(stored: Record<string, unknown>, field: string): number {
