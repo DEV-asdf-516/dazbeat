@@ -207,10 +207,12 @@ const EARNED_MARKS_RENAME_MIGRATION = '1793757600_rename_earned_marks.js';
 const AUTOPLAY_CHECK_FIELDS = ['autoplayCheck', 'autoplayReasons', 'inputStats'];
 const GUEST_PLAY_SESSIONS_MIGRATION = '1795140400_allow_guest_play_sessions.js';
 const RENAME_SONG_KEYS_MIGRATION = '1795140600_rename_legacy_song_keys.js';
+const GUEST_EXPIRES_INDEX =
+  "CREATE INDEX idx_play_sessions_guest_expires ON play_sessions (expiresAt) WHERE user = ''";
 const GUEST_PLAY_SESSION_INDEXES = [
   "CREATE UNIQUE INDEX idx_play_sessions_user ON play_sessions (user) WHERE user != ''",
   'CREATE INDEX `idx_play_sessions_chart` ON `play_sessions` (chart)',
-  "CREATE INDEX idx_play_sessions_guest_expires ON play_sessions (expiresAt) WHERE user = ''",
+  GUEST_EXPIRES_INDEX,
 ];
 const SESSION_SNAPSHOT_MIGRATION = '1793930400_add_play_sessions_verification_snapshot.js';
 const SESSION_SNAPSHOT_FIELDS = [
@@ -309,6 +311,16 @@ const COVERING_INDEXES = {
 };
 const CHARTS_LEVEL_FILTER_INDEX =
   'CREATE INDEX idx_charts_song_lane_count_level ON charts (song, laneCount, level)';
+const LOOKUP_INDEXES_MIGRATION = '1795140900_replace_lookup_indexes.js';
+const LOOKUP_INDEXES = {
+  feedback: 'CREATE INDEX idx_feedback_user ON feedback (user)',
+  playSessions: 'CREATE INDEX idx_play_sessions_user_expires ON play_sessions (user, expiresAt)',
+  users: 'CREATE INDEX idx_users_email ON users (email)',
+};
+const LOOKUP_PLAY_SESSION_INDEXES = [
+  ...GUEST_PLAY_SESSION_INDEXES.filter((index) => index !== GUEST_EXPIRES_INDEX),
+  LOOKUP_INDEXES.playSessions,
+];
 const REVIEW_PAGE_INDEXES = {
   oldPlayResults:
     'CREATE INDEX `idx_play_results_review_status_created` ON `play_results` (reviewStatus, created)',
@@ -486,7 +498,7 @@ describe('migrations', () => {
       createRule: null,
       updateRule: null,
       deleteRule: null,
-      indexes: GUEST_PLAY_SESSION_INDEXES,
+      indexes: LOOKUP_PLAY_SESSION_INDEXES,
     });
 
     const scores = await collections.getOne('scores');
@@ -654,7 +666,7 @@ describe('migrations', () => {
       createRule: null,
       updateRule: null,
       deleteRule: null,
-      indexes: ['CREATE INDEX idx_feedback_created ON feedback (created)'],
+      indexes: ['CREATE INDEX idx_feedback_created ON feedback (created)', LOOKUP_INDEXES.feedback],
     });
     const albums = await collections.getOne('albums');
     expect(fieldSummary(albums)).toEqual([
@@ -2768,7 +2780,7 @@ describe('migrations', () => {
           : field,
       ),
     );
-    expect(upgradedSessions.indexes).toEqual(GUEST_PLAY_SESSION_INDEXES);
+    expect(upgradedSessions.indexes).toEqual(LOOKUP_PLAY_SESSION_INDEXES);
     const song = await createSong(upgraded.superuser, 'guest');
     const chartData = fakeChartData('guest', 'easy');
     const chart = await upgraded.superuser.collection('charts').create({
@@ -2869,5 +2881,51 @@ describe('migrations', () => {
     expect((await rolledBack.superuser.collection('charts').getOne(lucyChart.id))['data']).toEqual(
       fakeChartData('lucy', 'easy'),
     );
+  });
+
+  it('replace the lookup indexes and restore them on rollback', async () => {
+    const dataDir = await tempDir('migrations-lookup-indexes');
+    const oldMigrationsDir = await tempDir('migrations-before-lookup-indexes');
+    const emptyHooksDir = await tempDir('hooks-empty');
+    const repoMigrations = await readdir(REPO_MIGRATIONS_DIR);
+    await Promise.all(
+      repoMigrations
+        .filter((file) => file !== LOOKUP_INDEXES_MIGRATION)
+        .map((file) => copyFile(join(REPO_MIGRATIONS_DIR, file), join(oldMigrationsDir, file))),
+    );
+    const hasIndex = async (superuser: PocketBase, collection: string, index: string) =>
+      (await superuser.collections.getOne(collection)).indexes.includes(index);
+    const readLookupIndexes = async (superuser: PocketBase) => ({
+      feedback: await hasIndex(superuser, 'feedback', LOOKUP_INDEXES.feedback),
+      playSessions: await hasIndex(superuser, 'play_sessions', LOOKUP_INDEXES.playSessions),
+      guestExpires: await hasIndex(superuser, 'play_sessions', GUEST_EXPIRES_INDEX),
+      users: await hasIndex(superuser, 'users', LOOKUP_INDEXES.users),
+    });
+
+    const upgraded = await start({
+      dataDir,
+      hooksDir: emptyHooksDir,
+    });
+    expect(await readLookupIndexes(upgraded.superuser)).toEqual({
+      feedback: true,
+      playSessions: true,
+      guestExpires: false,
+      users: true,
+    });
+    await upgraded.stop();
+
+    const laterMigrations = repoMigrations.filter((file) => file > LOOKUP_INDEXES_MIGRATION);
+    await migrateDown(dataDir, laterMigrations.length + 1);
+    const rolledBack = await start({
+      dataDir,
+      migrationsDir: oldMigrationsDir,
+      hooksDir: emptyHooksDir,
+    });
+    expect(await readLookupIndexes(rolledBack.superuser)).toEqual({
+      feedback: false,
+      playSessions: false,
+      guestExpires: true,
+      users: false,
+    });
   });
 });

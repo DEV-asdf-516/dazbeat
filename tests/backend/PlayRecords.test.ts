@@ -35,7 +35,12 @@ const RECORD = {
   accuracy: 100,
   maxCombo: 1,
 };
+const TOP_RANK = {
+  chartId: 'chart-1',
+  rank: 3,
+};
 const RECORDS_PATH = '/api/dazbeat/me/records';
+const TOP_RANKS_PATH = '/api/dazbeat/me/top-ranks';
 
 function jsonResponse(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), { status });
@@ -49,14 +54,17 @@ function stubServer() {
     if (pathname === RECORDS_PATH) {
       return Promise.resolve(jsonResponse(200, { items: [RECORD] }));
     }
+    if (pathname === TOP_RANKS_PATH) {
+      return Promise.resolve(jsonResponse(200, { items: [TOP_RANK] }));
+    }
     return new Promise((resolve) => {
       submissions.set(pathname, resolve);
     });
   });
   vi.stubGlobal('fetch', fetchMock);
   return {
-    hasRecordsRequest: () =>
-      fetchMock.mock.calls.some(([input]) => new URL(input).pathname === RECORDS_PATH),
+    hasRequest: (path: string) =>
+      fetchMock.mock.calls.some(([input]) => new URL(input).pathname === path),
     answerSubmission: (sessionId: string, response: Response) =>
       requireDefined(
         submissions.get(`/api/dazbeat/play/${sessionId}/result`),
@@ -96,11 +104,25 @@ describe('PlayRecords', () => {
 
     const mine = records.loadMine();
     await settlePromises();
-    expect(server.hasRecordsRequest()).toBe(false);
+    expect(server.hasRequest(RECORDS_PATH)).toBe(false);
 
     server.answerSubmission('session1', jsonResponse(200, VERIFIED_PLAY));
     await submission;
     expect(await mine).toEqual([RECORD]);
+  });
+
+  it('asks for my top ranks only after the submission is answered', async () => {
+    const server = stubServer();
+    const records = new PlayRecords(client(), CATALOG);
+    const submission = records.submit('session1', SUBMISSION);
+
+    const topRanks = records.loadMyTopRanks();
+    await settlePromises();
+    expect(server.hasRequest(TOP_RANKS_PATH)).toBe(false);
+
+    server.answerSubmission('session1', jsonResponse(200, VERIFIED_PLAY));
+    await submission;
+    expect(await topRanks).toEqual([TOP_RANK]);
   });
 
   it.each([
@@ -129,7 +151,7 @@ describe('PlayRecords', () => {
     server.answerSubmission('session2', jsonResponse(200, VERIFIED_PLAY));
     await second;
     await settlePromises();
-    expect(server.hasRecordsRequest()).toBe(false);
+    expect(server.hasRequest(RECORDS_PATH)).toBe(false);
 
     server.answerSubmission('session1', jsonResponse(200, VERIFIED_PLAY));
     await first;
