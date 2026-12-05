@@ -13,8 +13,9 @@ routerUse(
       if (decision.kind === 'allowed') {
         return e.next();
       }
+      const fail = (status, code, message) => e.json(status, { status, code, message });
       const { status, message } = ORIGIN_REJECTIONS[decision.code];
-      return e.json(status, { status, code: decision.code, message });
+      return fail(status, decision.code, message);
     },
     -1100,
     'dazbeatOrigins',

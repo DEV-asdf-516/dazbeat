@@ -1,10 +1,9 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import type { AuthUser } from '../../../src/data/account.js';
 import { parseNickname } from '../../../src/data/nickname.js';
 import type { Nickname } from '../../../src/data/nickname.js';
 import {
   cancelSignIn,
-  canCurrentUserOpenChartEditor,
   canOpenChartEditor,
   completeSignIn,
   createAccountState,
@@ -137,35 +136,5 @@ describe('canOpenChartEditor', () => {
         isEditor: true,
       }),
     ).toBe(true);
-  });
-});
-
-describe('canCurrentUserOpenChartEditor', () => {
-  it('follows the signed-in user permission', () => {
-    expect(canCurrentUserOpenChartEditor({ getCurrentUser: () => null })).toBe(false);
-    expect(canCurrentUserOpenChartEditor({ getCurrentUser: () => USER })).toBe(false);
-    expect(
-      canCurrentUserOpenChartEditor({
-        getCurrentUser: () => ({
-          ...USER,
-          isEditor: true,
-        }),
-      }),
-    ).toBe(true);
-  });
-
-  it('denies when the user cannot be read', () => {
-    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    try {
-      expect(
-        canCurrentUserOpenChartEditor({
-          getCurrentUser: () => {
-            throw new Error('broken session');
-          },
-        }),
-      ).toBe(false);
-    } finally {
-      consoleError.mockRestore();
-    }
   });
 });

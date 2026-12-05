@@ -2,7 +2,7 @@ import { LANGUAGES } from '../../../i18n/language.js';
 import type { Language } from '../../../i18n/language.js';
 import { LANE_COUNTS } from '../../../rhythm/lanes.js';
 import type { Lane } from '../../../rhythm/types.js';
-import { MV_MODES, SETTINGS_LIMITS } from '../../../storage/settings.js';
+import { MV_MODES, SCROLL_SPEED_UNITS, SETTINGS_LIMITS } from '../../../storage/settings.js';
 import type { Settings, VolumeField } from '../../../storage/settings.js';
 import { clamp, DIRECTION_STEPS, stepItem } from '../../../range.js';
 import type { ListDirection } from '../../../range.js';
@@ -13,6 +13,7 @@ export type SettingsRow =
   | { kind: 'volume'; field: VolumeField }
   | { kind: 'inputOffset' }
   | { kind: 'laneMode' }
+  | { kind: 'scrollSpeedUnit' }
   | { kind: 'scrollSpeed' }
   | { kind: 'mvMode' }
   | { kind: 'language' }
@@ -75,6 +76,10 @@ export function adjustSetting(
           SETTINGS_LIMITS.scrollSpeedPxPerSecond,
           direction,
         ),
+      });
+    case 'scrollSpeedUnit':
+      return withChange(settings, {
+        scrollSpeedUnit: stepItem(SCROLL_SPEED_UNITS, settings.scrollSpeedUnit, direction),
       });
     case 'laneMode':
       return withChange(settings, {

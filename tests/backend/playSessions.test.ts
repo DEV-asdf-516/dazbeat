@@ -561,7 +561,7 @@ describe('preparePlay', () => {
     });
   });
 
-  it('requests only the chart and resolves a signed-out ranking when signed out', async () => {
+  it('issues a guest session when signed out', async () => {
     const fetchMock = stubRoutes({
       [chartPath]: [
         json(200, {
@@ -570,6 +570,37 @@ describe('preparePlay', () => {
           level: 1,
         }),
       ],
+      [sessionsPath]: [json(200, { sessionId: 'guest1' })],
+    });
+    const { pb, charts } = setUp(new PocketBase('http://pb.test'));
+
+    await expect(preparePlay(pb, charts, normalChart)).resolves.toEqual({
+      chart: chartData(1000),
+      ranking: {
+        kind: 'guest',
+        sessionId: 'guest1',
+        chartRevision: REVISION,
+      },
+    });
+    expect(requests(fetchMock).map((request) => request.path)).toEqual([chartPath, sessionsPath]);
+    const request = getRequest(fetchMock, 1);
+    expect(request.method).toBe('POST');
+    expect(request.body).toEqual({
+      chartId: 'chart_normal',
+      chartRevision: REVISION,
+    });
+  });
+
+  it('resolves a signed-out ranking when the guest session issue fails', async () => {
+    stubRoutes({
+      [chartPath]: [
+        json(200, {
+          data: chartData(1000),
+          revision: REVISION,
+          level: 1,
+        }),
+      ],
+      [sessionsPath]: [json(200, { sessionId: 1 })],
     });
     const { pb, charts } = setUp(new PocketBase('http://pb.test'));
 
@@ -580,7 +611,6 @@ describe('preparePlay', () => {
         chartRevision: REVISION,
       },
     });
-    expect(requests(fetchMock).map((request) => request.path)).toEqual([chartPath]);
   });
 
   it('reloads the chart once and reissues with the new revision after chart_changed', async () => {

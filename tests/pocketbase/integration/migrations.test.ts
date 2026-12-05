@@ -4,6 +4,7 @@ import type PocketBase from 'pocketbase';
 import type { CollectionModel, RecordModel } from 'pocketbase';
 import { afterEach, describe, expect, it } from 'vitest';
 import { requireDefined } from '../../../src/invariant.js';
+import { isRecord } from '../../../src/typeGuards.js';
 import {
   REPO_MIGRATIONS_DIR,
   createClient,
@@ -204,6 +205,13 @@ const PROFILE_UPDATE_MIGRATION = '1793152800_allow_users_profile_updates.js';
 const AUTOPLAY_CHECK_MIGRATION = '1793239200_add_play_results_autoplay_check.js';
 const EARNED_MARKS_RENAME_MIGRATION = '1793757600_rename_earned_marks.js';
 const AUTOPLAY_CHECK_FIELDS = ['autoplayCheck', 'autoplayReasons', 'inputStats'];
+const GUEST_PLAY_SESSIONS_MIGRATION = '1795140400_allow_guest_play_sessions.js';
+const RENAME_SONG_KEYS_MIGRATION = '1795140600_rename_legacy_song_keys.js';
+const GUEST_PLAY_SESSION_INDEXES = [
+  "CREATE UNIQUE INDEX idx_play_sessions_user ON play_sessions (user) WHERE user != ''",
+  'CREATE INDEX `idx_play_sessions_chart` ON `play_sessions` (chart)',
+  "CREATE INDEX idx_play_sessions_guest_expires ON play_sessions (expiresAt) WHERE user = ''",
+];
 const SESSION_SNAPSHOT_MIGRATION = '1793930400_add_play_sessions_verification_snapshot.js';
 const SESSION_SNAPSHOT_FIELDS = [
   {
@@ -259,6 +267,8 @@ const CLOSE_SONG_LISTS_MIGRATION = '1794621600_close_song_list_apis.js';
 const CHARTS_LEVEL_MIGRATION = '1794708000_add_charts_level.js';
 const CHARTS_LEVEL_FILTER_INDEX_MIGRATION = '1794794400_add_charts_level_filter_index.js';
 const REMOVE_CLEARED_MIGRATION = '1794880800_remove_cleared.js';
+const SHARED_IP_RATE_LIMITS_MIGRATION = '1795140200_raise_shared_ip_rate_limits.js';
+const PLAY_INPUTS_MIGRATION = '1795140300_add_play_inputs.js';
 // 순위·검토 페이지 인덱스와 검토 사유 칸은 검토 마이그레이션이 더한 열과 컬렉션에 얹고, 곡 목록 닫기는 공개 규칙을 바꾼다.
 // cleared 제거는 커버링 인덱스를 바꾸고, 앞선 마이그레이션들이 읽는 cleared 를 지운다.
 const REVIEW_DEPENDENT_MIGRATIONS = [
@@ -270,6 +280,7 @@ const REVIEW_DEPENDENT_MIGRATIONS = [
   COVERING_INDEXES_MIGRATION,
   CLOSE_SONG_LISTS_MIGRATION,
   REMOVE_CLEARED_MIGRATION,
+  PLAY_INPUTS_MIGRATION,
 ];
 const RANKING_INDEXES = {
   scores:
@@ -437,7 +448,7 @@ describe('migrations', () => {
       {
         name: 'user',
         type: 'relation',
-        required: true,
+        required: false,
       },
       {
         name: 'chart',
@@ -475,10 +486,7 @@ describe('migrations', () => {
       createRule: null,
       updateRule: null,
       deleteRule: null,
-      indexes: [
-        'CREATE UNIQUE INDEX idx_play_sessions_user ON play_sessions (user)',
-        'CREATE INDEX `idx_play_sessions_chart` ON `play_sessions` (chart)',
-      ],
+      indexes: GUEST_PLAY_SESSION_INDEXES,
     });
 
     const scores = await collections.getOne('scores');
@@ -609,6 +617,44 @@ describe('migrations', () => {
       indexes: [
         'CREATE UNIQUE INDEX idx_guest_player_counts_chart_revision ON guest_player_counts (chart, chartRevision)',
       ],
+    });
+    const feedback = await collections.getOne('feedback');
+    expect(fieldSummary(feedback)).toEqual(
+      [
+        ['kind', 'select', true],
+        ['body', 'text', true],
+        ['appVersion', 'text', true],
+        ['userAgent', 'text', false],
+        ['renderer', 'select', true],
+        ['user', 'relation', false],
+        ['created', 'autodate', false],
+      ].map(([name, type, required]) => ({
+        name,
+        type,
+        required,
+      })),
+    );
+    expect(
+      feedback.fields
+        .filter((field) => field.type === 'text' && !field.system)
+        .map((field) => [field.name, field['max'] as unknown]),
+    ).toEqual([
+      ['body', 1000],
+      ['appVersion', 40],
+      ['userAgent', 512],
+    ]);
+    expect(feedback.fields.find((field) => field.name === 'user')).toMatchObject({
+      collectionId: (await collections.getOne('users')).id,
+      maxSelect: 1,
+      cascadeDelete: true,
+    });
+    expect(feedback).toMatchObject({
+      listRule: null,
+      viewRule: null,
+      createRule: null,
+      updateRule: null,
+      deleteRule: null,
+      indexes: ['CREATE INDEX idx_feedback_created ON feedback (created)'],
     });
     const albums = await collections.getOne('albums');
     expect(fieldSummary(albums)).toEqual([
@@ -1130,9 +1176,7 @@ describe('migrations', () => {
         String((await upgraded.superuser.collection('users').getOne(id))['nickname']),
       ),
     );
-    for (const nickname of nicknames) {
-      expect(nickname).toMatch(DEFAULT_NICKNAME);
-    }
+    nicknames.forEach((nickname) => expect(nickname).toMatch(DEFAULT_NICKNAME));
     expect(new Set(nicknames).size).toBe(nicknames.length);
     const upgradedUsers = await upgraded.superuser.collections.getOne('users');
     expect(fieldSummary(upgradedUsers)).toEqual(
@@ -1451,9 +1495,7 @@ describe('migrations', () => {
       user: user.id,
       ...playedFields,
     });
-    for (const field of AUTOPLAY_CHECK_FIELDS) {
-      expect(stored).not.toHaveProperty(field);
-    }
+    AUTOPLAY_CHECK_FIELDS.forEach((field) => expect(stored).not.toHaveProperty(field));
   });
 
   it('expire existing play sessions, add the snapshot fields and remove only them on rollback', async () => {
@@ -1501,7 +1543,8 @@ describe('migrations', () => {
       issuedAt: new Date(nowMs).toISOString(),
       expiresAt: new Date(nowMs + 60_000).toISOString(),
     });
-    expect(snapshotFields(await old.superuser.collections.getOne('play_sessions'))).toEqual([]);
+    const oldSessions = await old.superuser.collections.getOne('play_sessions');
+    expect(snapshotFields(oldSessions)).toEqual([]);
     await old.stop();
 
     const upgraded = await start({
@@ -1511,9 +1554,6 @@ describe('migrations', () => {
     expect(await upgraded.superuser.collection('play_sessions').getFullList()).toEqual([]);
     const upgradedSessions = await upgraded.superuser.collections.getOne('play_sessions');
     expect(snapshotFields(upgradedSessions)).toEqual(SESSION_SNAPSHOT_FIELDS);
-    const otherFields = fieldSummary(upgradedSessions).filter(
-      ({ name }) => !snapshotFieldNames.includes(name),
-    );
     await upgraded.stop();
 
     const laterMigrations = repoMigrations.filter((file) => file > SESSION_SNAPSHOT_MIGRATION);
@@ -1524,7 +1564,7 @@ describe('migrations', () => {
       hooksDir: emptyHooksDir,
     });
     expect(fieldSummary(await rolledBack.superuser.collections.getOne('play_sessions'))).toEqual(
-      otherFields,
+      fieldSummary(oldSessions),
     );
   });
 
@@ -1726,6 +1766,11 @@ describe('migrations', () => {
       {
         name: 'reviewNote',
         type: 'text',
+        required: false,
+      },
+      {
+        name: 'inputSignals',
+        type: 'json',
         required: false,
       },
     ]);
@@ -2017,17 +2062,19 @@ describe('migrations', () => {
         'Missing play',
         id,
       );
-    for (const [play, reviewStatus] of [
-      [clearPlay, 'approved'],
-      [suspiciousPlay, 'pending'],
-      [lowerPlay, 'approved'],
-      [earlierPlay, 'approved'],
-    ] as const) {
+    (
+      [
+        [clearPlay, 'approved'],
+        [suspiciousPlay, 'pending'],
+        [lowerPlay, 'approved'],
+        [earlierPlay, 'approved'],
+      ] as const
+    ).forEach(([play, reviewStatus]) =>
       expect(playOf(play.id)).toMatchObject({
         reviewStatus,
         achievedAt: play['created'] as unknown,
-      });
-    }
+      }),
+    );
     expect(await listScores(superuser)).toEqual(
       expect.arrayContaining([
         {
@@ -2496,5 +2543,331 @@ describe('migrations', () => {
       hooksDir: emptyHooksDir,
     });
     expect(await readCleared(rolledBack.superuser)).toEqual(withCleared);
+  });
+
+  it('raise the shared IP rate limits and restore them on rollback', async () => {
+    const dataDir = await tempDir('migrations-shared-ip-rate-limits');
+    const oldMigrationsDir = await tempDir('migrations-before-shared-ip-rate-limits');
+    const emptyHooksDir = await tempDir('hooks-empty');
+    const repoMigrations = await readdir(REPO_MIGRATIONS_DIR);
+    await Promise.all(
+      repoMigrations
+        .filter((file) => file < SHARED_IP_RATE_LIMITS_MIGRATION)
+        .map((file) => copyFile(join(REPO_MIGRATIONS_DIR, file), join(oldMigrationsDir, file))),
+    );
+    const fileLabel = '*:file';
+    const guestPlayersLabel = 'POST /api/dazbeat/charts/';
+    const feedbackLabel = 'POST /api/dazbeat/feedback';
+    const readRateLimitRules = async (superuser: PocketBase) => {
+      const settings: unknown = await superuser.settings.getAll();
+      const rules =
+        isRecord(settings) && isRecord(settings['rateLimits'])
+          ? settings['rateLimits']['rules']
+          : undefined;
+      if (!Array.isArray(rules)) {
+        throw new Error('Settings have no rate limit rules');
+      }
+      return rules.filter(isRecord);
+    };
+    const guestPlayersRule = (maxRequests: number) => ({
+      label: guestPlayersLabel,
+      audience: '',
+      maxRequests,
+      duration: 60,
+    });
+
+    const old = await start({
+      dataDir,
+      migrationsDir: oldMigrationsDir,
+      hooksDir: emptyHooksDir,
+    });
+    const oldRules = await readRateLimitRules(old.superuser);
+    expect(oldRules.some(({ label }) => label === fileLabel)).toBe(false);
+    expect(oldRules.find(({ label }) => label === guestPlayersLabel)).toEqual(guestPlayersRule(10));
+    await old.stop();
+
+    const upgraded = await start({
+      dataDir,
+      hooksDir: emptyHooksDir,
+    });
+    const upgradedRules = await readRateLimitRules(upgraded.superuser);
+    expect(upgradedRules.find(({ label }) => label === fileLabel)).toEqual({
+      label: fileLabel,
+      audience: '',
+      maxRequests: 600,
+      duration: 10,
+    });
+    expect(upgradedRules.find(({ label }) => label === guestPlayersLabel)).toEqual(
+      guestPlayersRule(20),
+    );
+    expect(
+      upgradedRules.filter(
+        ({ label }) =>
+          label !== fileLabel && label !== guestPlayersLabel && label !== feedbackLabel,
+      ),
+    ).toEqual(oldRules.filter(({ label }) => label !== guestPlayersLabel));
+    await upgraded.stop();
+
+    const laterMigrations = repoMigrations.filter((file) => file > SHARED_IP_RATE_LIMITS_MIGRATION);
+    await migrateDown(dataDir, laterMigrations.length + 1);
+    const rolledBack = await start({
+      dataDir,
+      migrationsDir: oldMigrationsDir,
+      hooksDir: emptyHooksDir,
+    });
+    expect(await readRateLimitRules(rolledBack.superuser)).toEqual(oldRules);
+  });
+
+  it('add the play inputs and chart snapshots and the input signals and remove only them on rollback', async () => {
+    const dataDir = await tempDir('migrations-play-inputs');
+    const oldMigrationsDir = await tempDir('migrations-before-play-inputs');
+    const emptyHooksDir = await tempDir('hooks-empty');
+    const repoMigrations = await readdir(REPO_MIGRATIONS_DIR);
+    await Promise.all(
+      repoMigrations
+        .filter((file) => file < PLAY_INPUTS_MIGRATION)
+        .map((file) => copyFile(join(REPO_MIGRATIONS_DIR, file), join(oldMigrationsDir, file))),
+    );
+    const serverOnlyRules = {
+      listRule: null,
+      viewRule: null,
+      createRule: null,
+      updateRule: null,
+      deleteRule: null,
+    };
+
+    const old = await start({
+      dataDir,
+      migrationsDir: oldMigrationsDir,
+      hooksDir: emptyHooksDir,
+    });
+    const oldPlayResultFields = fieldSummary(
+      await old.superuser.collections.getOne('play_results'),
+    );
+    expect(await hasCollection(old.superuser, 'play_inputs')).toBe(false);
+    expect(await hasCollection(old.superuser, 'chart_snapshots')).toBe(false);
+    await old.stop();
+
+    const upgraded = await start({
+      dataDir,
+      hooksDir: emptyHooksDir,
+    });
+    const { collections } = upgraded.superuser;
+    const playResults = await collections.getOne('play_results');
+    const playInputs = await collections.getOne('play_inputs');
+    const chartSnapshots = await collections.getOne('chart_snapshots');
+    expect(fieldSummary(playResults)).toEqual([
+      ...oldPlayResultFields,
+      {
+        name: 'inputSignals',
+        type: 'json',
+        required: false,
+      },
+    ]);
+    expect(playInputs).toMatchObject(serverOnlyRules);
+    expect(fieldSummary(playInputs)).toEqual([
+      {
+        name: 'playResult',
+        type: 'relation',
+        required: true,
+      },
+      {
+        name: 'submission',
+        type: 'json',
+        required: true,
+      },
+      {
+        name: 'songKey',
+        type: 'text',
+        required: true,
+      },
+      {
+        name: 'gameStartMs',
+        type: 'number',
+        required: false,
+      },
+      {
+        name: 'gameEndMs',
+        type: 'number',
+        required: false,
+      },
+    ]);
+    expect(playInputs.fields.find(({ name }) => name === 'playResult')).toMatchObject({
+      collectionId: playResults.id,
+      maxSelect: 1,
+      cascadeDelete: true,
+    });
+    expect(playInputs.fields.find(({ name }) => name === 'submission')).toMatchObject({
+      maxSize: 2097152,
+    });
+    expect(playInputs.indexes).toEqual([
+      'CREATE UNIQUE INDEX idx_play_inputs_play_result ON play_inputs (playResult)',
+    ]);
+    expect(chartSnapshots).toMatchObject(serverOnlyRules);
+    expect(fieldSummary(chartSnapshots)).toEqual([
+      {
+        name: 'revision',
+        type: 'text',
+        required: true,
+      },
+      {
+        name: 'data',
+        type: 'json',
+        required: true,
+      },
+    ]);
+    expect(chartSnapshots.indexes).toEqual([
+      'CREATE UNIQUE INDEX idx_chart_snapshots_revision ON chart_snapshots (revision)',
+    ]);
+    await upgraded.stop();
+
+    const laterMigrations = repoMigrations.filter((file) => file > PLAY_INPUTS_MIGRATION);
+    await migrateDown(dataDir, laterMigrations.length + 1);
+    const rolledBack = await start({
+      dataDir,
+      migrationsDir: oldMigrationsDir,
+      hooksDir: emptyHooksDir,
+    });
+    expect(fieldSummary(await rolledBack.superuser.collections.getOne('play_results'))).toEqual(
+      oldPlayResultFields,
+    );
+    expect(await hasCollection(rolledBack.superuser, 'play_inputs')).toBe(false);
+    expect(await hasCollection(rolledBack.superuser, 'chart_snapshots')).toBe(false);
+  });
+  it('allow guest play sessions and restore the required user on rollback', async () => {
+    const dataDir = await tempDir('migrations-guest-play-sessions');
+    const oldMigrationsDir = await tempDir('migrations-before-guest-play-sessions');
+    const emptyHooksDir = await tempDir('hooks-empty');
+    const repoMigrations = await readdir(REPO_MIGRATIONS_DIR);
+    await Promise.all(
+      repoMigrations
+        .filter((file) => file < GUEST_PLAY_SESSIONS_MIGRATION)
+        .map((file) => copyFile(join(REPO_MIGRATIONS_DIR, file), join(oldMigrationsDir, file))),
+    );
+
+    const old = await start({
+      dataDir,
+      migrationsDir: oldMigrationsDir,
+      hooksDir: emptyHooksDir,
+    });
+    const oldSessions = await old.superuser.collections.getOne('play_sessions');
+    await old.stop();
+
+    const upgraded = await start({
+      dataDir,
+      hooksDir: emptyHooksDir,
+    });
+    const upgradedSessions = await upgraded.superuser.collections.getOne('play_sessions');
+    expect(fieldSummary(upgradedSessions)).toEqual(
+      fieldSummary(oldSessions).map((field) =>
+        field.name === 'user'
+          ? {
+              ...field,
+              required: false,
+            }
+          : field,
+      ),
+    );
+    expect(upgradedSessions.indexes).toEqual(GUEST_PLAY_SESSION_INDEXES);
+    const song = await createSong(upgraded.superuser, 'guest');
+    const chartData = fakeChartData('guest', 'easy');
+    const chart = await upgraded.superuser.collection('charts').create({
+      song: song.id,
+      difficulty: 'easy',
+      laneCount: 4,
+      level: 1,
+      data: chartData,
+      revision: 'rev-1',
+    });
+    const nowMs = Date.now();
+    await upgraded.superuser.collection('play_sessions').create({
+      chart: chart.id,
+      chartRevision: 'rev-1',
+      chartData,
+      issuedAt: new Date(nowMs).toISOString(),
+      expiresAt: new Date(nowMs + 60_000).toISOString(),
+      songKey: 'guest',
+      gameStartMs: 0,
+      gameEndMs: 30_000,
+      difficulty: 'easy',
+      laneCount: 4,
+    });
+    await upgraded.stop();
+
+    const laterMigrations = repoMigrations.filter((file) => file > GUEST_PLAY_SESSIONS_MIGRATION);
+    await migrateDown(dataDir, laterMigrations.length + 1);
+    const rolledBack = await start({
+      dataDir,
+      migrationsDir: oldMigrationsDir,
+      hooksDir: emptyHooksDir,
+    });
+    const rolledBackSessions = await rolledBack.superuser.collections.getOne('play_sessions');
+    expect(fieldSummary(rolledBackSessions)).toEqual(fieldSummary(oldSessions));
+    expect(rolledBackSessions.indexes).toEqual(oldSessions.indexes);
+    expect(await rolledBack.superuser.collection('play_sessions').getFullList()).toEqual([]);
+  });
+
+  it('rename the legacy song keys and their chart song ids and restore them on rollback', async () => {
+    const dataDir = await tempDir('migrations-rename-song-keys');
+    const oldMigrationsDir = await tempDir('migrations-before-rename-song-keys');
+    const emptyHooksDir = await tempDir('hooks-empty');
+    const repoMigrations = await readdir(REPO_MIGRATIONS_DIR);
+    await Promise.all(
+      repoMigrations
+        .filter((file) => file < RENAME_SONG_KEYS_MIGRATION)
+        .map((file) => copyFile(join(REPO_MIGRATIONS_DIR, file), join(oldMigrationsDir, file))),
+    );
+
+    const old = await start({
+      dataDir,
+      migrationsDir: oldMigrationsDir,
+      hooksDir: emptyHooksDir,
+    });
+    await excludeLoopbackFromRateLimits(old.superuser);
+    const lucy = await createSong(old.superuser, 'lucy');
+    const unknown = await createSong(old.superuser, 'unknown');
+    const createChartOf = (song: RecordModel, key: string) =>
+      old.superuser.collection('charts').create({
+        song: song.id,
+        difficulty: 'easy',
+        laneCount: 4,
+        level: 1,
+        data: fakeChartData(key, 'easy'),
+        revision: 'rev-1',
+      });
+    const lucyChart = await createChartOf(lucy, 'lucy');
+    const unknownChart = await createChartOf(unknown, 'unknown');
+    await old.stop();
+
+    const upgraded = await start({
+      dataDir,
+      hooksDir: emptyHooksDir,
+    });
+    expect((await upgraded.superuser.collection('songs').getOne(lucy.id))['key']).toBe(
+      'yt-kxi2-AJx5QM',
+    );
+    const renamedChart = await upgraded.superuser.collection('charts').getOne(lucyChart.id);
+    expect(renamedChart['data']).toEqual(fakeChartData('yt-kxi2-AJx5QM', 'easy'));
+    expect(renamedChart['revision']).toMatch(/^[0-9a-f]{64}$/);
+    expect((await upgraded.superuser.collection('songs').getOne(unknown.id))['key']).toBe(
+      'unknown',
+    );
+    expect(await upgraded.superuser.collection('charts').getOne(unknownChart.id)).toMatchObject({
+      data: fakeChartData('unknown', 'easy'),
+      revision: 'rev-1',
+    });
+    await upgraded.stop();
+
+    const laterMigrations = repoMigrations.filter((file) => file > RENAME_SONG_KEYS_MIGRATION);
+    await migrateDown(dataDir, laterMigrations.length + 1);
+    const rolledBack = await start({
+      dataDir,
+      migrationsDir: oldMigrationsDir,
+      hooksDir: emptyHooksDir,
+    });
+    expect((await rolledBack.superuser.collection('songs').getOne(lucy.id))['key']).toBe('lucy');
+    expect((await rolledBack.superuser.collection('charts').getOne(lucyChart.id))['data']).toEqual(
+      fakeChartData('lucy', 'easy'),
+    );
   });
 });

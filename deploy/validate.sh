@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 require_site_address() {
   local address="$1"
 

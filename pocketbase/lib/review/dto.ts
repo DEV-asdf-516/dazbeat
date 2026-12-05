@@ -1,3 +1,4 @@
+import { countUnicodeCodePoints } from '../../../src/codePoints.js';
 import { HTTP_STATUS } from '../../../src/httpStatus.js';
 import { isShallowEqual } from '../../../src/shallowEqual.js';
 import { isOneOf } from '../../../src/typeGuards.js';
@@ -60,7 +61,10 @@ export function parseReviewUpdate(
     throw new InvalidModerationRequestError('invalid_review_status');
   }
   const note = reviewNote.trim();
-  if (note.length > REVIEW_NOTE_MAX_LENGTH || (reviewStatus === 'rejected' && note === '')) {
+  if (
+    countUnicodeCodePoints(note) > REVIEW_NOTE_MAX_LENGTH ||
+    (reviewStatus === 'rejected' && note === '')
+  ) {
     throw new InvalidModerationRequestError('invalid_review_note');
   }
   return {

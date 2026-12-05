@@ -67,7 +67,6 @@ function createServer(songs: readonly Song[]) {
               recordId: recordIdOf(last),
             }
           : null,
-      totalCount: after === null ? inQuery.length : null,
     };
     return new Promise<SongBatch>((resolve, reject) => {
       calls.push({

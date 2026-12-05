@@ -361,14 +361,14 @@ function paintSymbol(
         traceDiamond(context, 50, 45, 15, 15);
         context.stroke();
       });
-      for (const [x, y] of [
-        [50, 30],
-        [65, 45],
-        [50, 60],
-        [35, 45],
-      ] as const) {
-        fillDot(context, x, y, 3);
-      }
+      (
+        [
+          [50, 30],
+          [65, 45],
+          [50, 60],
+          [35, 45],
+        ] as const
+      ).forEach(([x, y]) => fillDot(context, x, y, 3));
       if (rule.mark !== 'clear') {
         paintMark(context, rule.mark, 50, 45, rule.mark === 'fc' ? 4 : 5);
       }

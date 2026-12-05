@@ -13,6 +13,7 @@ if [ ! -x "$eslint" ]; then
 fi
 
 targets=()
+comment_targets=()
 if [ -n "${FAST_CHECK_CHANGED_FILES:-}" ]; then
   if [ ! -r "$FAST_CHECK_CHANGED_FILES" ]; then
     echo "convention-check: cannot read FAST_CHECK_CHANGED_FILES=$FAST_CHECK_CHANGED_FILES" >&2
@@ -22,13 +23,45 @@ if [ -n "${FAST_CHECK_CHANGED_FILES:-}" ]; then
     case "$path" in
       *.ts) [ ! -f "$path" ] || targets+=("$path") ;;
     esac
+    comment_targets+=("$path")
   done < "$FAST_CHECK_CHANGED_FILES"
-  if [ "${#targets[@]}" -eq 0 ]; then
-    echo "convention-check: no changed TypeScript files"
-    exit 0
-  fi
 else
   targets=(.)
 fi
 
-"$eslint" --config eslint.fast-check.config.mjs --no-inline-config --no-warn-ignored --max-warnings 0 -- "${targets[@]}"
+status=0
+node scripts/new-comment-check.mjs "${comment_targets[@]+"${comment_targets[@]}"}"
+comment_status=$?
+[ "$comment_status" -le 1 ] || exit "$comment_status"
+[ "$comment_status" -eq 0 ] || status=1
+
+if [ "${#targets[@]}" -gt 0 ]; then
+  "$eslint" --config eslint.fast-check.config.mjs --no-inline-config --no-warn-ignored --max-warnings 0 -- "${targets[@]}"
+  eslint_status=$?
+  [ "$eslint_status" -le 1 ] || exit "$eslint_status"
+  [ "$eslint_status" -eq 0 ] || status=1
+fi
+
+UNIT_CHECK_ROOT="$root" UNIT_CHECK_CHANGED_FILES="${FAST_CHECK_CHANGED_FILES:-}" scripts/unit-check.sh
+unit_status=$?
+[ "$unit_status" -le 1 ] || exit "$unit_status"
+[ "$unit_status" -eq 0 ] || status=1
+
+# tsc 는 타입 오류를 2, 설정 오류를 1 로 낸다.
+node_modules/.bin/tsc --noEmit -p .
+tsc_status=$?
+case "$tsc_status" in
+  0) ;;
+  2) status=1 ;;
+  *) exit 2 ;;
+esac
+
+for mode in "" --controller-shape; do
+  node scripts/call-depth.mjs $mode
+  depth_status=$?
+  [ "$depth_status" -le 1 ] || exit "$depth_status"
+  [ "$depth_status" -eq 0 ] || status=1
+done
+
+node scripts/smell-check.mjs "${comment_targets[@]+"${comment_targets[@]}"}" || exit 2
+exit "$status"

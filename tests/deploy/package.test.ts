@@ -36,7 +36,6 @@ describe('release packaging', () => {
           env: {
             PATH: `${binDir}:${dirname(process.execPath)}:/usr/bin:/bin`,
             VITE_POCKETBASE_URL: siteOrigin,
-            VITE_PRIVACY_POLICY_URL: 'https://privacy.dazbeat.dev',
             GITHUB_SHA: COMMIT,
             GITHUB_REF: ref,
             GITHUB_RUN_ID: '12345',
@@ -111,6 +110,20 @@ fi
 
     expect(result.code).toBe(1);
     expect(await readFile(npmLog, 'utf8')).toBe('');
+  });
+
+  it('rejects a test package from a tag before building', async () => {
+    const result = await runPackage('test', 'https://test.dazbeat.dev', 'refs/tags/v0.1.0');
+
+    expect(result.code).toBe(1);
+    expect(await readFile(npmLog, 'utf8')).toBe('');
+  });
+
+  it('builds a production package from a version tag', async () => {
+    const result = await runPackage('production', 'https://play.dazbeat.com', 'refs/tags/v0.1.0');
+
+    expect(result.code).toBe(0);
+    expect(await readFile(npmLog, 'utf8')).toBe('run build:hooks\nrun build\n');
   });
 
   it('builds hooks before the site and creates the complete release layout', async () => {

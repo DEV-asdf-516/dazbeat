@@ -41,7 +41,13 @@ function signedIn(user: AuthUser): AccountState {
 
 const CLOSED_NOTICE: AccelerationNotice = { kind: 'closed' };
 
-const FOCUS_REGIONS = ['menuButtons', 'profileButton', 'youtubeButton', 'noticeButton'] as const;
+const FOCUS_REGIONS = [
+  'menuButtons',
+  'profileButton',
+  'youtubeButton',
+  'noticeButton',
+  'feedbackButton',
+] as const;
 
 describe('getChangedRegions', () => {
   it('draws every region and the focus motion first without hearts', () => {
@@ -66,6 +72,10 @@ describe('getChangedRegions', () => {
       'noticeBoardScroll',
       'noticeBoardButtons',
       'noticeBoardLinks',
+      'feedbackButton',
+      'feedbackPanel',
+      'feedbackPanelButtons',
+      'maintenanceLine',
       'menuFocusMotion',
     ]);
   });
@@ -110,9 +120,13 @@ describe('getChangedRegions', () => {
 
   it('redraws the focus too when an account change moves the focus back', () => {
     const profile = moveMainFocus(
-      moveMainFocus(createMainState(signedIn(USER), CLOSED_NOTICE), 'previous'),
+      moveMainFocus(
+        moveMainFocus(createMainState(signedIn(USER), CLOSED_NOTICE), 'previous'),
+        'previous',
+      ),
       'previous',
     );
+    expect(profile.focus).toBe('profile');
 
     expect(getChangedRegions(profile, withAccount(profile, GUEST))).toEqual([
       'account',

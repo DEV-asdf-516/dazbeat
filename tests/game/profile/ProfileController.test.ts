@@ -1437,9 +1437,9 @@ describe('ProfileController account deletion', () => {
   it('takes the profile keys while open and none after closing', async () => {
     const harness = await confirmingHarness();
 
-    for (const action of ['up', 'down', 'nextTab', 'previousTab', null] as const) {
-      expect(harness.controller.captureDeletionKey(action)).toBe(true);
-    }
+    (['up', 'down', 'nextTab', 'previousTab', null] as const).forEach((action) =>
+      expect(harness.controller.captureDeletionKey(action)).toBe(true),
+    );
     expect(harness.loaded().summaryFocus).toBe('nickname');
     expect(harness.loaded().summaryTab).toBe('stats');
 

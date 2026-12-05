@@ -1,8 +1,10 @@
 import type Phaser from 'phaser';
+import { truncateUnicodeCodePoints } from '../../../../codePoints.js';
 import { CELESTIAL_COLORS, FONT_FAMILY, RADIUS, cssColor } from '../theme.js';
 import { MOTION } from '../../state/motion.js';
 
 const PADDING_X_PX = 16;
+const UTF16_UNITS_PER_CODE_POINT_MAX = 2;
 
 export interface TextInputOptions {
   readonly label: string;
@@ -12,11 +14,12 @@ export interface TextInputOptions {
   /** 테두리와 바탕을 씬이 캔버스에 그려, 입력 전후로 같은 칸을 보여 줄 때 쓴다. */
   readonly isBare?: boolean;
   readonly align?: 'left' | 'center';
+  readonly isMultiline?: boolean;
 }
 
 /** IME 조합·캐럿·선택을 캔버스로 다시 만들 수 없으므로 실제 HTML input 을 캔버스 위에 띄운다. */
 export class TextInput {
-  private readonly input: HTMLInputElement;
+  private readonly input: HTMLInputElement | HTMLTextAreaElement;
   private readonly element: Phaser.GameObjects.DOMElement;
 
   constructor(
@@ -24,8 +27,10 @@ export class TextInput {
     frame: { leftPx: number; topYPx: number; widthPx: number; heightPx: number },
     options: TextInputOptions,
   ) {
-    const input = document.createElement('input');
-    input.type = 'text';
+    const isMultiline = options.isMultiline === true;
+    const input = isMultiline
+      ? document.createElement('textarea')
+      : document.createElement('input');
     input.maxLength = options.maxLength;
     input.placeholder = options.label;
     input.setAttribute('aria-label', options.label);
@@ -55,12 +60,26 @@ export class TextInput {
       '--text-input-selection': cssColor(CELESTIAL_COLORS.surfaceHover),
     };
     Object.entries(properties).forEach(([name, value]) => input.style.setProperty(name, value));
+    if (isMultiline) {
+      input.maxLength = options.maxLength * UTF16_UNITS_PER_CODE_POINT_MAX;
+      input.classList.add('text-input--multiline');
+      input.addEventListener('input', () => {
+        const truncated = truncateUnicodeCodePoints(input.value, options.maxLength);
+        if (truncated !== input.value) {
+          input.value = truncated;
+        }
+      });
+    }
     this.element = scene.add.dom(frame.leftPx, frame.topYPx, input).setOrigin(0, 0);
     this.input = input;
   }
 
   get isFocused(): boolean {
     return document.activeElement === this.input;
+  }
+
+  get isVisible(): boolean {
+    return this.element.visible;
   }
 
   get text(): string {

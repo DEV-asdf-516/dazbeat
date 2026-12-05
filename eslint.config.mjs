@@ -399,6 +399,135 @@ const LITERAL_FLAGS =
   ts.TypeFlags.StringLiteral | ts.TypeFlags.NumberLiteral | ts.TypeFlags.BooleanLiteral;
 
 // 닫혔는지는 타입으로 알 수 없어, 늘어날 union 은 eslint-disable 에 이유를 적어 switch 로 둔다.
+export const nestedTry = {
+  meta: {
+    type: 'suggestion',
+    schema: [],
+    messages: {
+      nested:
+        'Do not nest try statements in one function; let the outer catch handle it or split the step into its own function.',
+    },
+  },
+  create(context) {
+    const isFunction = (node) =>
+      node.type === 'FunctionDeclaration' ||
+      node.type === 'FunctionExpression' ||
+      node.type === 'ArrowFunctionExpression';
+    return {
+      TryStatement(node) {
+        for (
+          let parent = node.parent;
+          parent !== null && !isFunction(parent);
+          parent = parent.parent
+        ) {
+          if (parent.type === 'TryStatement') {
+            context.report({ node, messageId: 'nested' });
+            return;
+          }
+        }
+      },
+    };
+  },
+};
+
+export const siblingTry = {
+  meta: {
+    type: 'suggestion',
+    schema: [],
+    messages: {
+      sibling:
+        'Do not split one flow into consecutive try statements; keep one try and branch on the error type in its catch (conventions.md 5.5).',
+    },
+  },
+  create(context) {
+    const reportLaterTries = (statements) => {
+      const tries = statements.filter((statement) => statement.type === 'TryStatement');
+      for (const node of tries.slice(1)) {
+        context.report({ node, messageId: 'sibling' });
+      }
+    };
+    return {
+      BlockStatement: (node) => reportLaterTries(node.body),
+      Program: (node) => reportLaterTries(node.body),
+      SwitchCase: (node) => reportLaterTries(node.consequent),
+    };
+  },
+};
+
+const BOUND_OF_OPERATOR = {
+  '>=': { left: 'lowerInclusive', right: 'upperInclusive' },
+  '>': { left: 'lowerExclusive', right: 'upperExclusive' },
+  '<=': { left: 'upperInclusive', right: 'lowerInclusive' },
+  '<': { left: 'upperExclusive', right: 'lowerExclusive' },
+};
+
+export const manualRange = {
+  meta: {
+    type: 'suggestion',
+    schema: [],
+    messages: {
+      manual:
+        'Use isInRange from src/range.ts for {{name}} (conventions.md 2.1: 범위 포함 계산을 직접 쓰지 않는다).',
+    },
+  },
+  create(context) {
+    const collect = (node, operator) =>
+      node.type === 'LogicalExpression' && node.operator === operator
+        ? [...collect(node.left, operator), ...collect(node.right, operator)]
+        : [node];
+    const readBounds = (node) => {
+      if (node.type !== 'BinaryExpression') {
+        return [];
+      }
+      const text = (side) => {
+        if (side.type === 'MemberExpression' && !side.computed && side.property.name === 'length') {
+          return context.sourceCode.getText(side.object);
+        }
+        if (
+          side.type === 'CallExpression' &&
+          side.callee.name === 'countUnicodeCodePoints' &&
+          side.arguments.length === 1
+        ) {
+          return context.sourceCode.getText(side.arguments[0]);
+        }
+        return context.sourceCode.getText(side);
+      };
+      if (node.operator === '===' && node.right.type === 'Literal' && node.right.value === 0) {
+        return [{ name: text(node.left), bound: 'zero' }];
+      }
+      const bounds = BOUND_OF_OPERATOR[node.operator];
+      return bounds === undefined
+        ? []
+        : [
+            { name: text(node.left), bound: bounds.left },
+            { name: text(node.right), bound: bounds.right },
+          ];
+    };
+    const hasPair = (bounds, name, first, second) =>
+      [first, second].every((bound) =>
+        bounds.some((entry) => entry.name === name && entry.bound === bound),
+      );
+    return {
+      LogicalExpression(node) {
+        if (node.parent.type === 'LogicalExpression' && node.parent.operator === node.operator) {
+          return;
+        }
+        const bounds = collect(node, node.operator).flatMap(readBounds);
+        const names = new Set(bounds.map(({ name }) => name));
+        const manualName = [...names].find((name) =>
+          node.operator === '&&'
+            ? hasPair(bounds, name, 'lowerInclusive', 'upperInclusive')
+            : hasPair(bounds, name, 'upperExclusive', 'lowerExclusive') ||
+              hasPair(bounds, name, 'zero', 'lowerExclusive'),
+        );
+        if (manualName !== undefined) {
+          context.report({ node, messageId: 'manual', data: { name: manualName } });
+        }
+      },
+    };
+  },
+};
+
 export const twoWaySwitch = {
   meta: {
     type: 'suggestion',
@@ -477,6 +606,48 @@ const FOR_EACH_BLOCK_RULE = {
   message: 'Use for...of when the forEach callback needs a block body.',
 };
 
+const FOR_OF_SINGLE_EXPRESSION_RULE = {
+  selector: [
+    'ForOfStatement[await=false] > BlockStatement.body[body.length=1] > ExpressionStatement:not(:has(AwaitExpression, YieldExpression))',
+    'ForOfStatement[await=false] > ExpressionStatement.body:not(:has(AwaitExpression, YieldExpression))',
+  ].join(', '),
+  message: 'Use forEach when the for...of body is a single expression.',
+};
+
+const AWAIT_LOG_ONLY_CATCH_RULE = {
+  selector:
+    "TryStatement:has(AwaitExpression)[block.body.length=1] > CatchClause > BlockStatement[body.length=1] > ExpressionStatement > CallExpression[callee.object.name='console']",
+  message:
+    'Use .catch((error: unknown) => ...) on the promise when one awaited step is only logged; keep try-catch for several steps or a catch that changes flow.',
+};
+
+const MIGRATION_IMPORT_RULE = {
+  selector: "ImportDeclaration, CallExpression[callee.name='require']",
+  message: 'Migrations are snapshots and keep their helpers inside the file.',
+};
+
+const MIGRATIONS_BEFORE_FOR_EACH_RULE = [
+  'pocketbase/pb_migrations/1791436800_add_songs_constellation.js',
+  'pocketbase/pb_migrations/1791532200_add_charts_revision.js',
+  'pocketbase/pb_migrations/1792122000_add_play_sessions_chart_data.js',
+  'pocketbase/pb_migrations/1792554600_add_songs_released_on.js',
+  'pocketbase/pb_migrations/1792554700_add_query_indexes.js',
+  'pocketbase/pb_migrations/1792728000_normalize_song_titles.js',
+  'pocketbase/pb_migrations/1792900800_create_achievement_records.js',
+  'pocketbase/pb_migrations/1792900900_backfill_achievement_marks.js',
+  'pocketbase/pb_migrations/1792901000_add_users_profile_fields.js',
+  'pocketbase/pb_migrations/1793239200_add_songs_is_published.js',
+  'pocketbase/pb_migrations/1793412000_add_songs_album.js',
+  'pocketbase/pb_migrations/1793498400_create_achievements.js',
+  'pocketbase/pb_migrations/1793844000_rename_masteries_rule_kind.js',
+  'pocketbase/pb_migrations/1793930400_add_play_sessions_verification_snapshot.js',
+  'pocketbase/pb_migrations/1794016800_add_play_reviews.js',
+  'pocketbase/pb_migrations/1794016900_review_existing_plays.js',
+  'pocketbase/pb_migrations/1794448800_denormalize_score_chart_fields.js',
+  'pocketbase/pb_migrations/1794535200_add_covering_indexes.js',
+  'pocketbase/pb_migrations/1794621600_close_song_list_apis.js',
+];
+
 const SYNTAX_RULES = [
   {
     selector: 'ExportDefaultDeclaration',
@@ -529,6 +700,12 @@ const SYNTAX_RULES = [
   },
   {
     selector:
+      "NewExpression[callee.property.name='Record']:not(CallExpression[callee.property.name='arrayOf'] > NewExpression)",
+    message: 'Use saveRecord from jsvm.ts to create or update a record.',
+    exempt: ['pocketbase/lib/jsvm.ts'],
+  },
+  {
+    selector:
       "NewExpression[callee.name=/Error$/] > Literal[value=/[가-힣]/], NewExpression[callee.name=/Error$/] > TemplateLiteral > TemplateElement[value.raw=/[가-힣]/], CallExpression[callee.object.name='console'] > Literal[value=/[가-힣]/]",
     message: 'Write throw and log messages in English.',
   },
@@ -548,6 +725,8 @@ const SYNTAX_RULES = [
       'Combine conditions with dbx.and, dbx.or, dbx.in or dbx.between; keep dbx.exp for one condition the builder cannot express.',
   },
   FOR_EACH_BLOCK_RULE,
+  FOR_OF_SINGLE_EXPRESSION_RULE,
+  AWAIT_LOG_ONLY_CATCH_RULE,
 ];
 
 const NO_VI_MOCK = {
@@ -733,6 +912,9 @@ export default tseslint.config(
           'bare-unit-name': bareUnitName,
           'required-test-call': requiredTestCall,
           'two-way-switch': twoWaySwitch,
+          'nested-try': nestedTry,
+          'sibling-try': siblingTry,
+          'manual-range': manualRange,
         },
       },
     },
@@ -755,6 +937,9 @@ export default tseslint.config(
       'dazbeat/boolean-name': 'error',
       'dazbeat/bare-unit-name': 'error',
       'dazbeat/two-way-switch': 'error',
+      'dazbeat/nested-try': 'error',
+      'dazbeat/sibling-try': 'error',
+      'dazbeat/manual-range': 'error',
       '@typescript-eslint/naming-convention': ['error', NO_ROLE_SUFFIX_NAMES, ...VARIABLE_NAMES],
       '@typescript-eslint/use-unknown-in-catch-callback-variable': 'error',
     },
@@ -781,10 +966,33 @@ export default tseslint.config(
   ),
   libVerbBlock(['pocketbase/lib/*/repository.ts'], LIB_FUNCTION_VERBS.repository),
   {
+    files: ['pocketbase/lib/*/service.ts', 'pocketbase/lib/*/service/*.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['**/jsvm.js'],
+              importNames: ['saveRecord'],
+              message: 'Write records through a repository save function.',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
     files: ['tests/**/*.ts'],
     rules: {
       'no-restricted-properties': ['error', NO_VI_MOCK, NO_FAKE_TIMERS, ...NO_SKIPPED_TESTS],
       'dazbeat/required-test-call': 'error',
+    },
+  },
+  {
+    files: ['src/range.ts'],
+    rules: {
+      'dazbeat/manual-range': 'off',
     },
   },
   {
@@ -804,14 +1012,21 @@ export default tseslint.config(
   },
   {
     files: ['pocketbase/pb_migrations/**/*.js'],
+    ignores: MIGRATIONS_BEFORE_FOR_EACH_RULE,
     rules: {
       'no-restricted-syntax': [
         'error',
-        {
-          selector: "ImportDeclaration, CallExpression[callee.name='require']",
-          message: 'Migrations are snapshots and keep their helpers inside the file.',
-        },
+        MIGRATION_IMPORT_RULE,
+        FOR_EACH_BLOCK_RULE,
+        FOR_OF_SINGLE_EXPRESSION_RULE,
+        AWAIT_LOG_ONLY_CATCH_RULE,
       ],
+    },
+  },
+  {
+    files: MIGRATIONS_BEFORE_FOR_EACH_RULE,
+    rules: {
+      'no-restricted-syntax': ['error', MIGRATION_IMPORT_RULE],
     },
   },
   {
@@ -830,8 +1045,31 @@ export default tseslint.config(
           ].join(', '),
           message: 'Add custom routes under /api/dazbeat/.',
         },
+        {
+          selector:
+            "CallExpression[callee.property.name='json']:not(VariableDeclarator[id.name='fail'] *) > ObjectExpression > Property[key.name='code']",
+          message:
+            "Build rejection bodies with the handler's fail(status, code, message) = e.json(status, { status, code, message }).",
+        },
         FOR_EACH_BLOCK_RULE,
+        FOR_OF_SINGLE_EXPRESSION_RULE,
+        AWAIT_LOG_ONLY_CATCH_RULE,
       ],
+    },
+  },
+  {
+    files: ['pocketbase/pb_hooks/**/*.js', 'pocketbase/pb_migrations/**/*.js'],
+    plugins: {
+      dazbeat: {
+        rules: {
+          'nested-try': nestedTry,
+          'sibling-try': siblingTry,
+        },
+      },
+    },
+    rules: {
+      'dazbeat/nested-try': 'error',
+      'dazbeat/sibling-try': 'error',
     },
   },
   prettier,

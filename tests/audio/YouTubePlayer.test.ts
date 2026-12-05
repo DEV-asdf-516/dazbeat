@@ -9,6 +9,9 @@ interface Harness {
   readonly options: PlayerOptions;
   readonly player: YouTubePlayer;
   readonly iframeWindow: object;
+  readonly video: { reportedId: string };
+  readonly loadVideoById: ReturnType<typeof vi.fn>;
+  readonly getVideoData: ReturnType<typeof vi.fn>;
   dispatchMessage(source: unknown, data: unknown): void;
 }
 
@@ -16,12 +19,17 @@ function createPlayer(handlers: YouTubePlayerHandlers): Harness {
   const captured: PlayerOptions[] = [];
   const listeners = new Set<(event: { source: unknown; data: unknown }) => void>();
   const iframeWindow = {};
+  const video = { reportedId: 'aaaaaaaaaaa' };
+  const loadVideoById = vi.fn();
+  const getVideoData = vi.fn(() => ({ video_id: video.reportedId }));
   vi.stubGlobal('window', {
     YT: {
       Player: function (_element: unknown, options: PlayerOptions) {
         captured.push(options);
         return {
           getIframe: () => ({ contentWindow: iframeWindow }),
+          loadVideoById,
+          getVideoData,
           destroy: vi.fn(),
         };
       },
@@ -58,13 +66,16 @@ function createPlayer(handlers: YouTubePlayerHandlers): Harness {
     options,
     player,
     iframeWindow,
+    video,
+    loadVideoById,
+    getVideoData,
     dispatchMessage: (source, data) => {
-      for (const listener of listeners) {
+      listeners.forEach((listener) =>
         listener({
           source,
           data,
-        });
-      }
+        }),
+      );
     },
   };
 }
@@ -138,7 +149,7 @@ describe('YouTubePlayer', () => {
 
     options.events.onError({ data: code });
 
-    expect(onError).toHaveBeenCalledWith(kind, code);
+    expect(onError).toHaveBeenCalledWith(kind, code, 'aaaaaaaaaaa');
   });
 
   it('reports the position from its own iframe infoDelivery messages, even before ready', () => {
@@ -154,7 +165,62 @@ describe('YouTubePlayer', () => {
       }),
     );
 
-    expect(onPositionReport.mock.calls).toEqual([[0.27], [0]]);
+    expect(onPositionReport.mock.calls).toEqual([
+      [0.27, 'aaaaaaaaaaa'],
+      [0, 'aaaaaaaaaaa'],
+    ]);
+    expect(harness.getVideoData).not.toHaveBeenCalled();
+  });
+
+  it('reports the created video id with errors before ready without asking the player', () => {
+    const onError = vi.fn();
+    const harness = createPlayer({
+      onReady: vi.fn(),
+      onStateChange: vi.fn(),
+      onError,
+    });
+
+    harness.options.events.onError({ data: 100 });
+
+    expect(onError).toHaveBeenCalledWith('videoNotFound', 100, 'aaaaaaaaaaa');
+    expect(harness.getVideoData).not.toHaveBeenCalled();
+  });
+
+  it('loads another video from the start position into the same player', () => {
+    const harness = createPlayer(createHandlers(vi.fn()));
+
+    harness.player.load('bbbbbbbbbbb', 12.5);
+
+    expect(harness.loadVideoById).toHaveBeenCalledWith({
+      videoId: 'bbbbbbbbbbb',
+      startSeconds: 12.5,
+    });
+  });
+
+  it('reports the video id the player has at each event after ready', () => {
+    const onStateChange = vi.fn();
+    const onError = vi.fn();
+    const onPositionReport = vi.fn();
+    const harness = createPlayer({
+      onReady: vi.fn(),
+      onStateChange,
+      onError,
+      onPositionReport,
+    });
+    harness.options.events.onReady();
+
+    harness.options.events.onStateChange({ data: 1 });
+    harness.video.reportedId = 'bbbbbbbbbbb';
+    harness.options.events.onStateChange({ data: 3 });
+    harness.options.events.onError({ data: 150 });
+    harness.dispatchMessage(harness.iframeWindow, infoDelivery({ currentTime: 2 }));
+
+    expect(onStateChange.mock.calls).toEqual([
+      ['playing', 'aaaaaaaaaaa'],
+      ['buffering', 'bbbbbbbbbbb'],
+    ]);
+    expect(onError).toHaveBeenCalledWith('embeddingNotAllowed', 150, 'bbbbbbbbbbb');
+    expect(onPositionReport).toHaveBeenCalledWith(2, 'bbbbbbbbbbb');
   });
 
   it.each([

@@ -89,57 +89,54 @@ export async function preparePlay(
   charts: ChartCache,
   ref: ChartRef,
 ): Promise<PreparedChart> {
-  const issue = async ({ chart, revision }: LoadedChart): Promise<PreparedChart> => {
-    if (getCurrentUser(pb) === null) {
+  const issue = async (
+    { chart, revision }: LoadedChart,
+    canReload: boolean,
+  ): Promise<PreparedChart> => {
+    const isSignedIn = getCurrentUser(pb) !== null;
+    try {
+      const issued = await sendApiRequest(
+        pb,
+        PLAY_SESSIONS_PATH,
+        {
+          method: 'POST',
+          body: {
+            chartId: ref.chartId,
+            chartRevision: revision,
+          },
+        },
+        issuedSession,
+        toPlaySessionError,
+      );
+      return {
+        chart,
+        ranking: isSignedIn
+          ? {
+              kind: 'issued',
+              sessionId: issued.sessionId,
+            }
+          : {
+              kind: 'guest',
+              sessionId: issued.sessionId,
+              chartRevision: revision,
+            },
+      };
+    } catch (error) {
+      if (canReload && error instanceof PlaySessionError && error.code === 'chart_changed') {
+        return issue(await charts.reload(ref), false);
+      }
+      console.warn('Failed to start ranked play session', error);
       return {
         chart,
         ranking: {
-          kind: 'signedOut',
+          kind: isSignedIn ? 'issueFailed' : 'signedOut',
           chartRevision: revision,
         },
       };
     }
-    const issued = await sendApiRequest(
-      pb,
-      PLAY_SESSIONS_PATH,
-      {
-        method: 'POST',
-        body: {
-          chartId: ref.chartId,
-          chartRevision: revision,
-        },
-      },
-      issuedSession,
-      toPlaySessionError,
-    );
-    return {
-      chart,
-      ranking: {
-        kind: 'issued',
-        sessionId: issued.sessionId,
-      },
-    };
   };
 
-  const withoutSession = ({ chart, revision }: LoadedChart, error: unknown): PreparedChart => {
-    console.warn('Failed to start ranked play session', error);
-    return {
-      chart,
-      ranking: {
-        kind: 'issueFailed',
-        chartRevision: revision,
-      },
-    };
-  };
-
-  const loaded = await charts.load(ref);
-  return issue(loaded).catch(async (error: unknown) => {
-    if (!(error instanceof PlaySessionError && error.code === 'chart_changed')) {
-      return withoutSession(loaded, error);
-    }
-    const reloaded = await charts.reload(ref);
-    return issue(reloaded).catch((retryError: unknown) => withoutSession(reloaded, retryError));
-  });
+  return issue(await charts.load(ref), true);
 }
 
 export async function submitPlay(

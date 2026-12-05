@@ -53,6 +53,9 @@ export type SettingsButton =
   | `step:${number}:${ListDirection}`
   | `mute:${number}`;
 
+export type SpeedSliderDrag =
+  { readonly kind: 'idle' } | { readonly kind: 'dragging'; readonly pxPerSecond: number };
+
 export type SettingsHover =
   { readonly kind: 'row'; readonly index: number } | ButtonHover<SettingsButton>;
 
@@ -65,9 +68,11 @@ export interface SettingsEditorState {
   readonly displayedLanguage: Language;
   readonly controls: ControlsPanel;
   readonly signInFailure: SignInFailure | 'none';
+  readonly speedSlider: SpeedSliderDrag;
 }
 
 const BROWSING: SettingsMode = { kind: 'browsing' };
+const SPEED_SLIDER_IDLE: SpeedSliderDrag = { kind: 'idle' };
 const STEP_DIRECTIONS: readonly ListDirection[] = ['previous', 'next'];
 
 type RowButton =
@@ -101,11 +106,16 @@ export function createSettingsEditorState(
     displayedLanguage,
     controls: 'closed',
     signInFailure: 'none',
+    speedSlider: SPEED_SLIDER_IDLE,
   };
 }
 
 export function isRowShown(row: SettingsRow, settings: Settings): boolean {
   return row.kind !== 'key' || row.lane < settings.laneMode;
+}
+
+export function isSpeedSliderShown(settings: Settings): boolean {
+  return settings.scrollSpeedUnit === 'multiplier';
 }
 
 export type SettingsRowAppearance = 'selected' | 'emphasized' | 'normal';
@@ -224,6 +234,65 @@ export function adjustRow(
     rowIndex: index,
     settings,
   });
+}
+
+export function pressSpeedSlider(
+  state: SettingsEditorState,
+  index: number,
+  progress: number,
+): SettingsEditorState {
+  getShownRow(state, index);
+  return {
+    ...state,
+    rowIndex: index,
+    speedSlider: {
+      kind: 'dragging',
+      pxPerSecond: getSliderPxPerSecond(progress),
+    },
+  };
+}
+
+export function dragSpeedSlider(state: SettingsEditorState, progress: number): SettingsEditorState {
+  if (state.speedSlider.kind !== 'dragging') {
+    return state;
+  }
+  const pxPerSecond = getSliderPxPerSecond(progress);
+  return pxPerSecond === state.speedSlider.pxPerSecond
+    ? state
+    : {
+        ...state,
+        speedSlider: {
+          kind: 'dragging',
+          pxPerSecond,
+        },
+      };
+}
+
+export function releaseSpeedSlider(state: SettingsEditorState): SettingsEditorState {
+  if (state.speedSlider.kind !== 'dragging') {
+    return state;
+  }
+  return settleHover({
+    ...state,
+    speedSlider: SPEED_SLIDER_IDLE,
+    settings: getShownSettings(state),
+  });
+}
+
+function getSliderPxPerSecond(progress: number): number {
+  const { min, max, step } = SETTINGS_LIMITS.scrollSpeedPxPerSecond;
+  return min + Math.round((progress * (max - min)) / step) * step;
+}
+
+export function getShownSettings(state: SettingsEditorState): Settings {
+  const { speedSlider, settings } = state;
+  return speedSlider.kind === 'dragging' &&
+    speedSlider.pxPerSecond !== settings.scrollSpeedPxPerSecond
+    ? {
+        ...settings,
+        scrollSpeedPxPerSecond: speedSlider.pxPerSecond,
+      }
+    : settings;
 }
 
 export function confirmRow(state: SettingsEditorState, index: number): SettingsEditorState {
@@ -470,7 +539,7 @@ export function isRowShownAt(state: SettingsEditorState, index: number): boolean
 export function getRowValue(state: SettingsEditorState, index: number): string {
   return formatRowValue(
     getRow(state, index),
-    state.settings,
+    getShownSettings(state),
     state.displayedLanguage,
     getWaitingLane(state),
   );
@@ -594,6 +663,7 @@ const readEntryHovered: SettingsReader = (state) => isButtonHovered(state.hover,
 const readCloseHovered: SettingsReader = (state) => isButtonHovered(state.hover, 'controlsClose');
 const readClosePressed: SettingsReader = (state) => isButtonPressed(state.hover, 'controlsClose');
 const readMode: SettingsReader = (state) => state.mode;
+const readSpeedSlider: SettingsReader = (state) => state.speedSlider;
 const readDisplayedLanguage: SettingsReader = (state) => state.displayedLanguage;
 const readControlsOpen: SettingsReader = (state) => isControlsPanelOpen(state);
 const readIsConfirmingReset: SettingsReader = (state) => state.mode.kind === 'confirmingReset';
@@ -602,7 +672,7 @@ const REGION_SOURCES: Readonly<Record<SettingsRegion, readonly SettingsReader[]>
   title: [readDisplayedLanguage],
   groups: [readDisplayedLanguage],
   rowLabels: [readSettings, readRowIndex, readHoveredRowIndex, readDisplayedLanguage],
-  rowControls: [readSettings, readDisplayedLanguage, readMode],
+  rowControls: [readSettings, readDisplayedLanguage, readMode, readSpeedSlider],
   selectedHalo: [readRowIndex],
   waitingText: [readMode, readDisplayedLanguage],
   controlsEntry: [readMode, readEntryHovered],
@@ -658,12 +728,11 @@ function settleHover(state: SettingsEditorState): SettingsEditorState {
   if (rowButton.kind !== 'step') {
     return state;
   }
-  const canStep = canAdjust(
-    state.settings,
-    getRow(state, rowButton.index),
-    rowButton.direction,
-    state.displayedLanguage,
-  );
+  const row = getRow(state, rowButton.index);
+  if (row.kind === 'scrollSpeed' && isSpeedSliderShown(state.settings)) {
+    return withHover(state, null);
+  }
+  const canStep = canAdjust(state.settings, row, rowButton.direction, state.displayedLanguage);
   return canStep ? state : withHover(state, releaseButton(hover, hover.button));
 }
 

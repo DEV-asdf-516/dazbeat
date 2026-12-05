@@ -77,9 +77,7 @@ export class HelpTip {
     bindPointer(this.button, pointer);
     this.panel = new ModalPanel(scene);
     // ModalPanel 은 모달 안에서 막으로 클릭이 새지 않게 판이 입력을 받는다. 도움말 판은 막이 없어 뒤쪽 줄과 버튼이 입력을 받아야 한다.
-    for (const object of this.panel.objects) {
-      object.disableInteractive();
-    }
+    this.panel.objects.forEach((object) => object.disableInteractive());
     this.title = scene.add.text(
       PADDING_PX,
       PADDING_PX,
@@ -135,9 +133,7 @@ export class HelpTip {
       row,
       texts: requireDefined(this.rowTexts[index], 'Missing help tip row texts', index),
     }));
-    for (const { row, texts } of shownRows) {
-      texts.label.setText(row.label);
-    }
+    shownRows.forEach(({ row, texts }) => texts.label.setText(row.label));
     const valueXPx =
       PADDING_PX +
       Math.max(0, ...shownRows.map(({ texts }) => texts.label.width)) +

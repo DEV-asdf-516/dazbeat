@@ -40,7 +40,7 @@ export interface CreditCell {
   readonly lines: readonly string[];
 }
 
-export type CreditsLink = 'contact' | 'privacy';
+export type CreditsLink = 'terms' | 'privacy';
 
 export type CreditsButton =
   'back' | CreditsLink | ControlsButton | AccountPanelButton | SignInFailureButton;
@@ -167,7 +167,7 @@ export type CreditsRegion =
   | 'scrollBar'
   | 'controls'
   | 'backButton'
-  | 'contactButton'
+  | 'termsButton'
   | 'privacyButton'
   | 'controlsEntry'
   | 'controlsClose'
@@ -193,7 +193,7 @@ const REGION_SOURCES: Readonly<Record<CreditsRegion, readonly CreditsReader[]>> 
   scrollBar: [readEntries, readTopRow],
   controls: [readControlsOpen],
   backButton: [readBackHovered, readBackPressed],
-  contactButton: [(state) => getCreditsButtonView(state, 'contact').appearance],
+  termsButton: [(state) => getCreditsButtonView(state, 'terms').appearance],
   privacyButton: [(state) => getCreditsButtonView(state, 'privacy').appearance],
   controlsEntry: [readEntryHovered],
   accountButton: [(state) => getAccountPanelPointerKey(state.hover)],

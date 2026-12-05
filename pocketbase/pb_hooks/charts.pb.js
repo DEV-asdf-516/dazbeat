@@ -44,12 +44,11 @@ onRecordUpdateRequest((e) => {
     });
   };
   const runtime = { DynamicModel, arrayOf, dbx: $dbx };
+  // superuser 수정은 운영 작업이라 기준 revision 없이 저장한다.
+  const isSuperuser = e.hasSuperuserAuth();
+  let baseRevision;
   try {
-    // superuser 수정은 운영 작업이라 기준 revision 없이 저장한다.
-    const isSuperuser = e.hasSuperuserAuth();
-    const baseRevision = isSuperuser
-      ? undefined
-      : parseBaseRevision(e.requestInfo().body.baseRevision);
+    baseRevision = isSuperuser ? undefined : parseBaseRevision(e.requestInfo().body.baseRevision);
     checkChartRecord(
       runtime,
       e.app,
@@ -61,25 +60,25 @@ onRecordUpdateRequest((e) => {
         level: e.record.getFloat('level'),
       }),
     );
-    if (isSuperuser) {
-      e.next();
-      return;
-    }
-    // 비교와 저장을 한 트랜잭션에 묶어, 같은 기준으로 동시에 저장하면 하나만 통과한다.
-    e.app.runInTransaction((txApp) => {
-      const decision = decideChartRevision(runtime, txApp, e.record.id, baseRevision);
-      if (decision.kind === 'conflict') {
-        throw reject('chart_revision_conflict', decision.message);
-      }
-      e.app = txApp;
-      e.next();
-    });
   } catch (error) {
     if (error instanceof InvalidChartSaveError) {
       throw reject(error.code, error.message);
     }
     throw error;
   }
+  if (isSuperuser) {
+    e.next();
+    return;
+  }
+  // 비교와 저장을 한 트랜잭션에 묶어, 같은 기준으로 동시에 저장하면 하나만 통과한다.
+  e.app.runInTransaction((txApp) => {
+    const decision = decideChartRevision(runtime, txApp, e.record.id, baseRevision);
+    if (decision.kind === 'conflict') {
+      throw reject('chart_revision_conflict', decision.message);
+    }
+    e.app = txApp;
+    e.next();
+  });
 }, 'charts');
 
 // revision 은 저장된 채보 data 의 해시다. 요청 본문으로 위조할 수 없도록 저장할 때마다 다시 계산한다.

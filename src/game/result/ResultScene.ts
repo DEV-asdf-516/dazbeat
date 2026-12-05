@@ -30,13 +30,14 @@ import { getAchievementName } from '../ui/state/achievementName.js';
 import { AchievementToasts, PENDING_MOTE_ID, TOAST_RANK_BADGE } from './view/AchievementToasts.js';
 import type { ToastPresentation } from './view/AchievementToasts.js';
 import { ResultController } from './ResultController.js';
-import type { ResultScreen } from './ResultController.js';
+import type { GuestPorts, ResultScreen } from './ResultController.js';
 import { RESULT_NODE_ID, planResultFinish } from './state/resultFinish.js';
 import type { FinishAnchor, FinishCue } from './state/resultFinish.js';
 import { STAYING } from '../app/sceneExit.js';
 import type { SceneExit } from '../app/sceneExit.js';
 import {
   getChangedRegions,
+  getHeldToastId,
   getHoveredToastId,
   getMenuButtonView,
   getGuestNoticeButtonView,
@@ -212,6 +213,7 @@ export class ResultScene extends Phaser.Scene {
     private readonly catalog: AchievementCatalog,
     private readonly account: AccountSource,
     private readonly auth: AccountAuth,
+    private readonly records: Pick<GuestPorts, 'submit'>,
   ) {
     super(SCENE_KEYS.result);
   }
@@ -292,6 +294,7 @@ export class ResultScene extends Phaser.Scene {
             }
             case 'toastClose':
               view.toasts.renderCloseHover(getHoveredToastId(next));
+              view.toasts.renderHold(getHeldToastId(next));
               break;
             case 'rankingNotice':
               view.rankingNotice.render(
@@ -410,6 +413,7 @@ export class ResultScene extends Phaser.Scene {
         isShown: () => this.save.isGuestNoticeShown(),
         markShown: () => this.save.markGuestNoticeShown(),
         signIn: () => this.auth.signIn(),
+        submit: (sessionId, submission) => this.records.submit(sessionId, submission),
       },
     );
     const chrome = new MenuSceneChrome(
@@ -561,6 +565,8 @@ export class ResultScene extends Phaser.Scene {
         onClose: controller.closeToast.bind(controller),
         onHover: controller.hoverToastClose.bind(controller),
         onUnhover: controller.unhoverToastClose.bind(controller),
+        onCardHover: controller.hoverToast.bind(controller),
+        onCardUnhover: controller.unhoverToast.bind(controller),
         onExpire: controller.dismissToast.bind(controller),
         onRemoved: controller.removeToast.bind(controller),
       }),

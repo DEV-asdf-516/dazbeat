@@ -12,3 +12,4 @@ design/
 # 에이전트 지시용 한 줄 파일은 원본 내용 그대로 두고 포맷 검사에서 뺀다(사용자 결정, feature 016).
 AGENTS.md
 CLAUDE.md
+qa-dogfood-*/

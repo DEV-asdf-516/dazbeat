@@ -16,11 +16,12 @@
 여러 폴더가 쓰는 의존성 없는 순수 모듈. 어디서든 import할 수 있고, 서로 외에는 아무것도 import하지 않는다. 콜론 뒤는 직접 쓰지 않고 그 모듈로 대신하는 것.
 
 - `invariant.ts` `requireDefined`(없으면 개발 오류인 조회): `=== undefined` 검사·throw. 고정 message와 바뀌는 subject를 나눠 넘기고 message에 템플릿 문자열을 넣지 않는다(성공 경로에서도 만들어진다).
-- `range.ts` `clamp`·`getDistance`·`getFraction`·`getProgress`(0~1)·`isInRange`(양 끝 포함)·`lerp`·목록 순환·이동(`ListDirection` 방향, 여러 칸은 `cycleItemBy`): 비율·보간·두 값의 거리·범위 포함 계산, 목록 한 칸 이동의 `-1`·`1`.
+- `range.ts` `clamp`·`getDistance`·`getFraction`·`getProgress`(0~1)·`isInRange`(양 끝 포함)·`lerp`·목록 순환·이동(`ListDirection` 방향, 여러 칸은 `cycleItemBy`): 비율·보간·두 값의 거리·범위 포함 계산(범위 포함은 lint), 목록 한 칸 이동의 `-1`·`1`.
 - `typeGuards.ts` `isRecord`·`isString`·`isBoolean`·`isFiniteNumber`·`isOneOf`: 외부 입력 파싱의 `typeof`.
+- `codePoints.ts` `countUnicodeCodePoints`·`truncateUnicodeCodePoints`: 글자 수 제한의 `Array.from(text)`(보조 평면 문자도 한 글자).
 - `json.ts` `parseJson`(실패 시 `undefined`): `JSON.parse`를 감싼 try-catch.
 - `httpStatus.ts` `HTTP_STATUS`: 상태 코드 숫자(테스트 기대값은 외부 계약이라 숫자).
-- `shallowEqual.ts` `isShallowEqual`(뺄 필드 지정): 필드를 `===`·`&&`로 나열한 비교.
+- `shallowEqual.ts` `isShallowEqual`(뺄 필드 지정, `null` 허용): 필드를 `===`·`&&`로 나열한 비교, 한쪽이 `null`인지 먼저 가르는 분기.
 - `changedRegions.ts` `filterChangedRegions`: 부분 갱신용 필드 비교 불리언 플래그.
   - 영역 표와 고르기 함수는 상태 모듈에 둔다. 영역 간 그리는 순서에 기대지 않는다.
   - 영역은 상태 필드가 아니라 위젯 기준. 위젯 하나의 남는 모양은 한 영역에서만 칠하고 그 위젯이 읽는 값을 모두 적는다.
@@ -31,6 +32,7 @@
 - `pbSql.ts` `column`·`columns`·`columnAs`·`orderTerms`·`joinOn`: 조인한 dbx 쿼리의 열·ON·조건·정렬 이름.
 - `pbCollections.ts`: 컬렉션 spec(이름 + 조회에 쓰는 필드). 새 필드로 조회하면 여기에 추가한다.
 - `publicAsset.ts` `publicAssetUrl`(빌드 때 정한 내용 해시를 `?v=` 로 붙임): `public/assets` 의 `/assets/…` 문자열 직접 사용.
+- `maintenance.ts` `MaintenanceWindow`: 서버 응답(`backend/`)과 로컬 저장(`storage/`)이 함께 쓰는 점검 구간 타입. 폴더마다 같은 모양을 따로 선언하지 않는다.
 
 ### 2.2 순수·I/O 폴더
 
@@ -60,7 +62,7 @@ Phaser 씬과 UI. `backend/`·`createI18n.ts`를 import하지 않고 `src/main.t
 서버 코드. 클라이언트 번들에 들어가지 않는다.
 
 - `pb_migrations/`: 적용 시점 스냅샷이라 다른 파일을 import하지 않고 헬퍼·상수를 파일 안에 둔다.
-- `pb_hooks/`: JSVM 핸들러는 바깥 스코프를 보지 못하므로 헬퍼·`require`를 핸들러 안에서 한다. 훅은 요청·이벤트 레코드를 `lib/`에 넘기고 응답만 만든다. 트랜잭션은 그 일을 맡은 쪽이 열고, `e.next()`를 함께 묶을 때만 훅이 연다.
+- `pb_hooks/`: JSVM 핸들러는 바깥 스코프를 보지 못하므로 헬퍼·`require`를 핸들러 안에서 한다. 훅은 요청·이벤트 레코드를 `lib/`에 넘기고 응답만 만든다. 트랜잭션은 그 일을 맡은 쪽이 열고, `e.next()`를 함께 묶을 때만 훅이 연다. 거절 응답은 핸들러 안 `fail(status, code, message)`로 만든다(lint).
 - `lib/`: 훅이 쓰는 서버 로직(순수 TS). `src/data`·`src/rhythm`을 import할 수 있다. `npm run build:hooks`가 `pb_hooks/lib/<경로>.cjs`로 번들하면 훅이 `require`한다. 공용 모듈(`jsvm`, `pbQuery`, `originPolicy`)은 `lib/` 바로 아래.
 - `lib/<도메인>/`(`achievement`, `session`, `profile`, `song`). 일이 여럿이면 `service/<일>.ts`.
   - `dto.ts`: 요청 파싱·거절 코드·타입.
@@ -87,6 +89,7 @@ Phaser 씬과 UI. `backend/`·`createI18n.ts`를 import하지 않고 `src/main.t
   - 둘 수 있는 분기: 결과 종류마다 작업이 다를 때 잇는 `switch`(두 값으로 닫히면 if-else, 값만 다르면 인자로 넘긴다), 자원 상태 `if`.
   - I/O·시계는 Controller가 정의한 Ports interface, 표시·이동은 씬이 구현한 Screen interface로 주입받는다.
 - 화면 state: 값 하나, 상태 모듈의 전이 함수로만 바뀐다. 포인터 상태는 그 안의 hover union 하나, 버튼 눌림은 그 항목에 둔다. 숨기거나 닫는 전이에서 그 대상의 hover를 푼다.
+  - state 변화로 정하는 규칙(효과·소리·저장)에 한 조작만을 위한 예외 분기나 그 분기만 읽는 필드가 필요해지면 분기를 더하지 않고 state 모양을 바꾼다. 아직 확정되지 않은 값(드래그·입력 중)은 확정 값과 따로 두고 끝날 때 한 번 반영한다.
 - 씬: Phaser 객체, 입력·update 위임, 그리기. 도메인 집계·검증·업무 규칙은 하지 않고, 직전 state는 상태 모듈 함수에 넘기기만 한다.
   - 그리기: 받은 값으로 표현 고르기(`switch`·`Record<Union, X>`), 값 하나로 정하는 가시성, 좌표·크기·알파·클리핑 계산, 애니메이션과 리소스 수명.
   - Screen `render`는 영역 `switch` 안에서 위젯 공개 메서드를 직접 부른다.
@@ -159,8 +162,8 @@ Phaser 씬과 UI. `backend/`·`createI18n.ts`를 import하지 않고 `src/main.t
 - 자기 규칙 없이 값을 꺼내 다른 함수에 넘기기만 하는 함수는 호출 수와 관계없이 인라인한다.
 - 진입 함수(이벤트·콜백·외부에서 처음 부르는 함수)에서 동기 호출로 내려가는 깊이는 7단계 이하. 2.1 순수 모듈 호출과 이벤트·Promise 콜백(`await` 뒤 포함)은 세지 않는다. 화면 흐름은 진입 0 → Controller 공개 메서드 1 → apply 2 → 씬 render 3 → 위젯 공개 메서드 4로 나누고, 함수의 아래 깊이는 7 − 그 함수가 불리는 가장 깊은 자리 이하다.
 - 인자 2~4개는 그대로 두고, 많을 때만 의미 있는 객체로 묶는다.
-- `forEach`는 콜백이 식 하나일 때만, 블록 본문이 필요하면 `for...of`.
 - 뜻이 두 값으로 닫힌 union(있음과 없음, 머묾과 떠남)은 `switch` 대신 if-else나 삼항. 늘어날 union은 `switch`로 두고 검사 예외에 그 이유를 적는다.
+- 판별 값 둘이 겹치면 다른 값의 뜻을 바꾸는 쪽을 바깥에서 한 번 가르고, 같은 값을 한 함수 안 여러 `if`에 흩어 묻지 않는다.
 - 의미 있는 수치만 상수화한다(`0`, `1` 제외).
 
 #### 의존성은 한 방향으로 유지한다.
@@ -195,7 +198,7 @@ Phaser 씬과 UI. `backend/`·`createI18n.ts`를 import하지 않고 `src/main.t
 - 복구 가능한 오류(사용자에게 표시)와 개발 오류(불변 조건 위반, throw)를 구분한다. 필수 데이터 누락은 optional chaining으로 숨기지 않고 `requireDefined`.
 - Result 래퍼(`{ ok }`) 금지. 거절은 경계 모듈이 코드를 정한다: 해석은 `Invalid<Thing>Error`로 던지고 판단은 `kind` union으로 돌려주며, 상태는 코드별 표 한 곳, 메시지는 그 경계 모듈이 정하고 훅은 응답으로 바꾸기만 한다. 기본값·화면 상태로 계속 진행하는 해석만 `T | undefined`.
 - 선택 리소스 실패는 경고 후 계속, 필수 리소스 실패는 중단. 빈 `catch` 금지.
-- Promise는 await하거나 계약에 맞게 처리한다. fire-and-forget은 `void fn()`. 로그만 남기고 계속 가는 경우는 `.catch((error: unknown) => …)`, try-catch는 동기 호출이나 catch에서 흐름을 바꾸는(반환·중단·상태 전환) 경우에만.
+- Promise는 await하거나 계약에 맞게 처리한다. fire-and-forget은 `void fn()`. Promise 하나의 실패를 로그만 남기고 계속 가는 경우는 `.catch((error: unknown) => …)`, try-catch는 동기 호출, 실패한 단계에서 나머지를 건너뛰는 여러 단계, catch에서 흐름을 바꾸는(반환·중단·상태 전환) 경우에. 실패 종류마다 다르게 처리할 때도 try는 하나로 두고 catch에서 에러 타입으로 가른다(lint: 한 블록의 연속 try).
 - `console.log` 커밋 금지, `console.warn`/`console.error`만. throw·로그 메시지는 영어.
 
 ### 5.6 주석
@@ -219,8 +222,10 @@ Phaser 씬과 UI. `backend/`·`createI18n.ts`를 import하지 않고 `src/main.t
   - 2장의 의존 방향(`state/` → Controller·씬·`view/` 런타임 import 포함)과 `state/`·`rhythm/`·`data/`·2.1 순수 모듈의 DOM·타이머·시계 전역 사용.
   - 정확히 판별되는 그리기 규칙: Phaser 파일에서 `state/` 타입을 변경 비교 함수로 비교, `state/` 타입 객체 필드 쓰기, 위젯의 `state/` 타입 가변 필드, Graphics·경로 Shape를 표시 목록에 만들기.
   - 5.3의 두 값 union `switch`(판별 값이 리터럴 두 개인 `switch`).
+  - 서버 `service`의 `saveRecord` import. 레코드 쓰기는 `repository.ts`의 `save*` 함수로 한다.
 - `npm run lint`는 `scripts/call-depth.mjs`로 5.3의 호출 깊이와 3장 Controller 모양(공개 메서드의 apply 횟수, 공개 메서드끼리 호출, 도우미의 apply 호출)을 검사한다.
-- `eslint.config.mjs`의 5.4 Boolean 이름과 `time`·`offset`·`duration`·`size` 단독 이름, 테스트에서 결과를 버리는 `arr[i]?.f()`(5.5) 규칙은 `scripts/convention-check.sh`가 피처 리뷰 전에 변경 파일에도 돌린다.
+- `eslint.config.mjs`의 5.4 Boolean 이름과 `time`·`offset`·`duration`·`size` 단독 이름, 테스트에서 결과를 버리는 `arr[i]?.f()`(5.5) 규칙은 `scripts/convention-check.sh`가 피처 리뷰 전에 변경 파일에도 돌린다. 같은 스크립트가 변경 파일의 전체 eslint·prettier(`scripts/unit-check.sh`, unit마다도 돈다), typecheck, 호출 깊이도 함께 본다.
+- `scripts/smell-check.mjs`는 5.1 중복(여러 파일의 같은 복합 조건식, 화면의 state와 씬에 함께 있는 같은 리터럴 비교)과 3장 효과 판정에서만 읽히는 필드를 출력만 하고 검사를 실패시키지 않는다. `convention-check.sh`에서 돌고, 변경 파일 목록이 있으면 그 파일이 낀 것만 보인다.
 - Vitest는 단발 실행. 피처의 unit targeted_test에 구체적인 테스트 경로를 명시한다.
 - 테스트 skip·passWithNoTests·린트/타입 설정 완화로 게이트를 우회하지 않고, 테스트 없는 상태를 성공으로 치지 않는다.
 - 테스트는 `tests/<src 하위 폴더>/<파일명>.test.ts`로 src 구조를 따르고, 흐름을 소유한 단위(Controller·Session·화면 상태 모듈·I/O·lifecycle 클래스·backend·서버)의 외부 관찰 가능한 동작을 검증한다. 순수 함수·헬퍼는 단독 테스트하지 않고 경계값도 그 흐름을 거쳐 검증한다. 프레임워크 렌더링은 테스트하지 않는다.

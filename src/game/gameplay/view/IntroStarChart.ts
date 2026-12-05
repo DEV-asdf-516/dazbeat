@@ -119,9 +119,7 @@ export class IntroStarChart {
   render(isShown: boolean): void {
     if (isShown) {
       this.runningTweens.forEach((tween) => tween.resume());
-      for (const timer of this.runningTimers) {
-        timer.paused = false;
-      }
+      this.runningTimers.forEach((timer) => (timer.paused = false));
     }
     this.fade?.stop();
     this.fade = this.scene.tweens.add({
@@ -135,9 +133,7 @@ export class IntroStarChart {
           return;
         }
         this.runningTweens.forEach((tween) => tween.pause());
-        for (const timer of this.runningTimers) {
-          timer.paused = true;
-        }
+        this.runningTimers.forEach((timer) => (timer.paused = true));
       },
     });
   }

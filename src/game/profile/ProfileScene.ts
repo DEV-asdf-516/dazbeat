@@ -1,6 +1,7 @@
 import type { i18n as I18n } from 'i18next';
 import Phaser from 'phaser';
 import { publicAssetUrl } from '../../publicAsset.js';
+import { countUnicodeCodePoints } from '../../codePoints.js';
 import { ACHIEVEMENT_SETS } from '../../data/achievements.js';
 import type {
   AchievementCatalog,
@@ -713,11 +714,11 @@ export class ProfileScene extends Phaser.Scene {
           for (const region of regions.summary) {
             switch (region) {
               case 'labels':
-                for (const [index, field] of STAT_FIELDS.entries()) {
+                STAT_FIELDS.forEach((field, index) =>
                   requireDefined(view.statRows[index], 'Missing stat row', field).label.setText(
                     this.i18n.t(`profile.stats.${field}`),
-                  );
-                }
+                  ),
+                );
                 view.earnedRow.label.setText(this.i18n.t('profile.stats.earnedAchievements'));
                 break;
               case 'identity': {
@@ -788,20 +789,22 @@ export class ProfileScene extends Phaser.Scene {
                 const input = getNicknameCountInput(state);
                 view.nicknameCount.setVisible(input !== null);
                 if (input !== null) {
-                  view.nicknameCount.setText(`${Array.from(input).length}/${NICKNAME_MAX_LENGTH}`);
+                  view.nicknameCount.setText(
+                    `${countUnicodeCodePoints(input)}/${NICKNAME_MAX_LENGTH}`,
+                  );
                 }
                 break;
               }
               case 'stats': {
-                for (const [index, field] of STAT_FIELDS.entries()) {
+                STAT_FIELDS.forEach((field, index) =>
                   requireDefined(view.statRows[index], 'Missing stat row', field).value.setText(
                     `${profile.stats[field]}`,
-                  );
-                }
+                  ),
+                );
                 view.earnedRow.value.setText(formatEarned(state.earned.all));
-                for (const { set, count } of view.setRows) {
-                  count.setText(formatEarned(state.earned.bySet[set]));
-                }
+                view.setRows.forEach(({ set, count }) =>
+                  count.setText(formatEarned(state.earned.bySet[set])),
+                );
                 break;
               }
               case 'summaryTab':

@@ -1,6 +1,8 @@
 import { CHART_LEVELS, DIFFICULTIES, SONG_CATEGORIES } from '../../../src/data/songs.js';
 import type { SongCategory, SongLevelQuery, SongScope } from '../../../src/data/songs.js';
+import { countUnicodeCodePoints } from '../../../src/codePoints.js';
 import { HTTP_STATUS } from '../../../src/httpStatus.js';
+import { isInRange } from '../../../src/range.js';
 import { LANE_COUNTS } from '../../../src/rhythm/lanes.js';
 import type { Difficulty, LaneCount } from '../../../src/rhythm/types.js';
 import { isOneOf, isString } from '../../../src/typeGuards.js';
@@ -170,9 +172,8 @@ function parseTitle(value: unknown): TitleSearch | null {
   }
   // 저장된 제목과 같은 NFC 로 맞춰야 조합형으로 입력한 검색어도 찾는다.
   const term = value.normalize('NFC').trim();
-  // 보조 평면 문자도 한 글자로 센다.
-  const termLength = Array.from(term).length;
-  if (termLength === 0 || termLength > MAX_TITLE_LENGTH) {
+  const termLength = countUnicodeCodePoints(term);
+  if (!isInRange(termLength, 1, MAX_TITLE_LENGTH)) {
     throw new InvalidSongSearchError(
       'invalid_request',
       `title must be 1 to ${MAX_TITLE_LENGTH} characters.`,
@@ -281,8 +282,6 @@ export interface SongSearchChart {
 }
 
 export interface SongSearchPage {
-  /** 첫 페이지에서만 센다. */
-  readonly totalItems: number | null;
   readonly songs: readonly JsvmRecord[];
   readonly chartsBySong: ReadonlyMap<string, readonly SongSearchChart[]>;
   readonly hasMore: boolean;

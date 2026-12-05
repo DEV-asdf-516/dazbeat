@@ -30,9 +30,9 @@ const UNKNOWN_ERROR_CODE = -1;
 
 export interface YouTubePlayerHandlers {
   onReady(): void;
-  onStateChange(state: YouTubePlayerState): void;
-  onError(kind: YouTubeErrorKind, code: number): void;
-  onPositionReport?(positionSec: number): void;
+  onStateChange(state: YouTubePlayerState, videoId?: string): void;
+  onError(kind: YouTubeErrorKind, code: number, videoId?: string): void;
+  onPositionReport?(positionSec: number, videoId?: string): void;
   onAutoplayBlocked?(): void;
 }
 
@@ -53,6 +53,8 @@ interface YTPlayerOptions {
 
 interface YTPlayer {
   seekTo(seconds: number, allowSeekAhead: boolean): void;
+  loadVideoById(options: { videoId: string; startSeconds: number }): void;
+  getVideoData(): { readonly video_id: string };
   playVideo(): void;
   pauseVideo(): void;
   getCurrentTime(): number;
@@ -110,6 +112,7 @@ export class YouTubePlayer {
   private readonly placeholder: HTMLDivElement;
   private readonly player: YTPlayer;
   private readonly handlers: YouTubePlayerHandlers;
+  private readonly createdVideoId: string;
   private isReady = false;
   private isDestroyed = false;
 
@@ -121,6 +124,7 @@ export class YouTubePlayer {
     this.placeholder = document.createElement('div');
     container.append(this.placeholder);
     this.handlers = handlers;
+    this.createdVideoId = videoId;
     this.player = new Player(this.placeholder, {
       videoId,
       playerVars: {
@@ -142,17 +146,24 @@ export class YouTubePlayer {
           }
           const state = isFiniteNumber(event.data) ? PLAYER_STATES.get(event.data) : undefined;
           if (state !== undefined) {
-            handlers.onStateChange(state);
+            handlers.onStateChange(state, this.player.getVideoData().video_id);
           }
         },
         onError: (event) => {
           const code = isFiniteNumber(event.data) ? event.data : UNKNOWN_ERROR_CODE;
-          handlers.onError(ERROR_KINDS.get(code) ?? 'unknown', code);
+          handlers.onError(ERROR_KINDS.get(code) ?? 'unknown', code, this.getEventVideoId());
         },
         onAutoplayBlocked: () => handlers.onAutoplayBlocked?.(),
       },
     });
     window.addEventListener('message', this.handleMessage);
+  }
+
+  load(videoId: string, fromSec: number): void {
+    this.player.loadVideoById({
+      videoId,
+      startSeconds: fromSec,
+    });
   }
 
   requestPlay(fromSec: number): void {
@@ -209,7 +220,11 @@ export class YouTubePlayer {
     }
     const positionSec = info.currentTime;
     if (isFiniteNumber(positionSec)) {
-      this.handlers.onPositionReport?.(positionSec);
+      this.handlers.onPositionReport?.(positionSec, this.getEventVideoId());
     }
   };
+
+  private getEventVideoId(): string {
+    return this.isReady ? this.player.getVideoData().video_id : this.createdVideoId;
+  }
 }

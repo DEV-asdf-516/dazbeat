@@ -5,6 +5,7 @@ import {
   deleteAccount,
   getCurrentUser,
   refreshCurrentUser,
+  restoreSession,
   signInWithGoogle,
   signOut,
 } from './backend/auth.js';
@@ -22,9 +23,12 @@ import {
   setFeaturedAchievement,
 } from './backend/me.js';
 import { loadLeaderboard, reportGuestPlayer } from './backend/rankings.js';
+import { loadMaintenanceWindow } from './backend/maintenance.js';
 import { loadNotices } from './backend/notices.js';
+import { sendFeedback } from './backend/feedback.js';
 import { loadSongBatch } from './backend/songLoader.js';
 import type { AchievementCatalog } from './data/achievements.js';
+import type { MaintenanceWindow } from './maintenance.js';
 import type { Notice } from './data/notices.js';
 import type { PreparedChart } from './data/playSession.js';
 import type { ChartRef, SongScope } from './data/songs.js';
@@ -34,6 +38,8 @@ import type { AccountAuth } from './game/app/accountState.js';
 import { loadCelestialCatalog } from './game/celestial/state/celestialCatalog.js';
 import { createGameConfig } from './game/app/config.js';
 import { BootErrorScene } from './game/boot/BootErrorScene.js';
+import { getBootFailure } from './game/boot/state/bootErrorState.js';
+import { getBootFailureLines } from './game/boot/view/bootFailureLines.js';
 import { LoadingController } from './game/boot/LoadingController.js';
 import { LoadingShell } from './game/boot/view/LoadingShell.js';
 import { ChartEditorScene } from './game/editor/ChartEditorScene.js';
@@ -43,7 +49,11 @@ import { CreditsScene } from './game/credits/CreditsScene.js';
 import { GameplayScene } from './game/gameplay/GameplayScene.js';
 import type { RankedPlay } from './game/gameplay/GameplayController.js';
 import { MainScene } from './game/main/MainScene.js';
-import type { AccelerationNoticePorts, NoticePorts } from './game/main/MainController.js';
+import type {
+  AccelerationNoticePorts,
+  FeedbackPorts,
+  NoticePorts,
+} from './game/main/MainController.js';
 import type { ProfilePorts } from './game/profile/ProfileController.js';
 import { ProfileScene } from './game/profile/ProfileScene.js';
 import type { RankingPorts } from './game/ranking/RankingController.js';
@@ -59,13 +69,14 @@ import { MenuMusic } from './game/ui/view/MenuMusic.js';
 import { NebulaTrail } from './game/ui/view/input/NebulaTrail.js';
 import { bindPressedCursor } from './game/ui/view/input/pressedCursor.js';
 import { preloadCjkFonts, preloadUiFonts, redrawTextsWhenFontsLoad } from './game/ui/view/fonts.js';
+import { formatMaintenanceRange } from './game/ui/state/format.js';
 import { isReducedMotionPreferred } from './game/ui/view/theme.js';
 import { requireDefined } from './invariant.js';
 import { en } from './i18n/messages/en.js';
 import { ja } from './i18n/messages/ja.js';
 import { ko } from './i18n/messages/ko.js';
 import { createI18n } from './i18n/createI18n.js';
-import { detectLanguage } from './i18n/language.js';
+import { LANGUAGES, detectLanguage } from './i18n/language.js';
 import type { Chart } from './rhythm/types.js';
 import { LocalSave } from './storage/LocalSave.js';
 
@@ -110,22 +121,20 @@ async function loadPublishedNotices(pb: PocketBase): Promise<readonly Notice[]> 
   }
 }
 
-// 선택 설정이라 없거나 잘못된 주소는 경고만 남기고 CREDITS 에서 PRIVACY 를 뺀다.
-function readPrivacyPolicyUrl(): string | null {
-  const url = import.meta.env.VITE_PRIVACY_POLICY_URL ?? '';
-  if (url === '') {
-    return null;
-  }
+async function loadMaintenance(pb: PocketBase, save: LocalSave): Promise<MaintenanceWindow | null> {
+  let maintenance: MaintenanceWindow | null = null;
   try {
-    if (new URL(url).protocol === 'https:') {
-      return url;
-    }
+    maintenance = await loadMaintenanceWindow(pb);
+    save.saveMaintenanceWindow(maintenance);
   } catch (error) {
-    console.warn('VITE_PRIVACY_POLICY_URL is not a valid URL', error);
-    return null;
+    console.warn('Failed to load or save maintenance window', error);
   }
-  console.warn('VITE_PRIVACY_POLICY_URL must use https', url);
-  return null;
+  if (maintenance !== null) {
+    await preloadCjkFonts(
+      LANGUAGES.map((language) => formatMaintenanceRange(maintenance, language)).join(''),
+    );
+  }
+  return maintenance;
 }
 
 async function fetchJson(url: string): Promise<unknown> {
@@ -198,6 +207,7 @@ const celestialLoad = loadCelestialCatalog(fetchJson);
 await Promise.all([loadSongCatalog(), celestialLoad]).then(
   async ([{ pb, loadPublishedBatch, loadAllBatch, achievements }, celestial]) => {
     loading.completeStage('catalogs');
+    restoreSession(pb);
     // 공지는 선택 리소스라 부팅을 기다리게 하지 않는다.
     const notices = loadPublishedNotices(pb);
     await preloadCjkFonts(
@@ -313,6 +323,16 @@ await Promise.all([loadSongCatalog(), celestialLoad]).then(
       dismiss: (ids) => save.dismissNotices(ids),
       copyText: async (text) => navigator.clipboard.writeText(text),
       wait,
+      loadMaintenanceWindow: () => loadMaintenance(pb, save),
+    };
+    const feedbackPorts: FeedbackPorts = {
+      send: (kind, body) =>
+        sendFeedback(pb, {
+          kind,
+          body,
+          appVersion: __APP_VERSION__,
+          renderer: game.renderer.type === Phaser.CANVAS ? 'canvas' : 'webgl',
+        }),
     };
     const scenes = [
       new MainScene(
@@ -323,9 +343,10 @@ await Promise.all([loadSongCatalog(), celestialLoad]).then(
         achievements,
         accelerationNotice,
         noticePorts,
+        feedbackPorts,
         __APP_VERSION__,
       ),
-      new CreditsScene(save, catalog, i18n, celestial, account, readPrivacyPolicyUrl()),
+      new CreditsScene(save, catalog, i18n, celestial, account),
       new SongSelectScene(
         save,
         mvLayer,
@@ -338,6 +359,7 @@ await Promise.all([loadSongCatalog(), celestialLoad]).then(
           loadMyRecords: () => playRecords.loadMine(),
         },
         account,
+        () => loadMaintenance(pb, save),
       ),
       new SettingsScene(save, i18n, celestial, menuMusic, account),
       new ProfileScene(save, i18n, celestial, profilePorts, account),
@@ -352,7 +374,7 @@ await Promise.all([loadSongCatalog(), celestialLoad]).then(
         rankedPlay,
         isSoftwareRendering,
       ),
-      new ResultScene(save, i18n, celestial, achievements, account, auth),
+      new ResultScene(save, i18n, celestial, achievements, account, auth, rankedPlay),
       new ChartEditorSelectScene(editorFeeds, auth, i18n, celestial),
       new ChartEditorScene(save, mvLayer, editorCharts, auth, i18n, celestial),
     ];
@@ -373,14 +395,23 @@ await Promise.all([loadSongCatalog(), celestialLoad]).then(
   },
   async (error: unknown) => {
     console.error('Failed to start game', error);
+    const savedMaintenance = save.loadMaintenanceWindow();
+    const failure = getBootFailure(savedMaintenance, Date.now());
+    const failureLines = getBootFailureLines(i18n, failure);
     // 실패 화면도 천체 배경을 그리므로, 천체 목록까지 못 받았을 때만 글자로 알린다.
     await celestialLoad.then(
       async (celestial) => {
-        await preloadCjkFonts(i18n.t('boot.loadFailed') + i18n.t('boot.checkConnection'));
-        startGame([new BootErrorScene(i18n, celestial, { retry: () => window.location.reload() })]);
+        await preloadCjkFonts(failureLines.join(''));
+        startGame([
+          new BootErrorScene(i18n, celestial, {
+            retry: () => window.location.reload(),
+            loadMaintenanceWindow: () => savedMaintenance,
+            now: Date.now,
+          }),
+        ]);
       },
       () => {
-        gameElement.textContent = `${i18n.t('boot.loadFailed')} ${i18n.t('boot.checkConnection')}`;
+        gameElement.textContent = failureLines.join(' ');
         gameElement.classList.add('boot-error');
         loading.remove();
       },

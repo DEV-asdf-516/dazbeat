@@ -89,11 +89,11 @@ export function strokeGrainedLine(
   line: GrainedLine,
   look: GrainedLineLook,
 ): void {
-  for (const segment of getGrainedSegments(line, look)) {
+  getGrainedSegments(line, look).forEach((segment) =>
     graphics
       .lineStyle(look.widthPx, look.color, segment.alpha)
-      .lineBetween(segment.fromXPx, segment.fromYPx, segment.toXPx, segment.toYPx);
-  }
+      .lineBetween(segment.fromXPx, segment.fromYPx, segment.toXPx, segment.toYPx),
+  );
 }
 
 // WebGL 텍스처에는 안티앨리어싱이 없어 구운 선이 계단지므로, 텍스처로 굽는 선은 Canvas 2D 로 긋는다.
@@ -115,11 +115,11 @@ export function strokeGrainedCanvasLine(
   line: GrainedLine,
   look: GrainedLineLook,
 ): void {
-  for (const segment of getGrainedSegments(line, look)) {
+  getGrainedSegments(line, look).forEach((segment) =>
     strokeCanvasLine(context, segment, {
       widthPx: look.widthPx,
       color: look.color,
       alpha: segment.alpha,
-    });
-  }
+    }),
+  );
 }

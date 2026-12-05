@@ -299,7 +299,6 @@ async function startSearchServer(): Promise<PocketBaseServer> {
 
 interface SearchResponse {
   items: SearchItem[];
-  totalItems: number | null;
   next: { releasedOn: string; recordId: string } | null;
 }
 
@@ -316,24 +315,21 @@ async function searchTitles(client: PocketBase, title: string): Promise<string[]
 async function searchAll(
   client: PocketBase,
   params: SearchParams,
-): Promise<{ ids: string[]; batchSizes: number[]; totals: (number | null)[] }> {
+): Promise<{ ids: string[]; batchSizes: number[] }> {
   const ids: string[] = [];
   const batchSizes: number[] = [];
-  const totals: (number | null)[] = [];
   let cursor: SearchParams = {};
   for (;;) {
-    const { items, totalItems, next } = await search(client, {
+    const { items, next } = await search(client, {
       ...params,
       ...cursor,
     });
     ids.push(...items.map((item) => item.id));
     batchSizes.push(items.length);
-    totals.push(totalItems);
     if (next === null) {
       return {
         ids,
         batchSizes,
-        totals,
       };
     }
     cursor = {
@@ -483,7 +479,6 @@ describe('song title search API', () => {
     }
     await expect(search(guest, { title: '𝄞'.repeat(100) })).resolves.toEqual({
       items: [],
-      totalItems: 0,
       next: null,
     });
   });
@@ -596,12 +591,10 @@ describe('song title search API', () => {
     ).resolves.toEqual({
       ids: newestFirst(pageOriginals),
       batchSizes: [99],
-      totals: [99],
     });
     await expect(searchAll(guest, { title: 'Hundred' })).resolves.toEqual({
       ids: newestFirst(hundred),
       batchSizes: [100],
-      totals: [100],
     });
     await expect(
       searchAll(guest, {
@@ -611,28 +604,23 @@ describe('song title search API', () => {
     ).resolves.toEqual({
       ids: newestFirst(pageCovers),
       batchSizes: [100, 1],
-      totals: [101, null],
     });
     const everyPage = newestFirst([...pageCovers, ...pageOriginals]);
     await expect(searchAll(guest, { title: 'Paging' })).resolves.toEqual({
       ids: everyPage,
       batchSizes: [100, 100],
-      totals: [200, null],
     });
     await expect(searchAll(guest, { title: 'Pa' })).resolves.toEqual({
       ids: everyPage,
       batchSizes: [100, 100],
-      totals: [200, null],
     });
     await expect(searchAll(guest, {})).resolves.toEqual({
       ids: newestFirst([...pageCovers, ...pageOriginals, ...hundred]),
       batchSizes: [100, 100, 100],
-      totals: [300, null, null],
     });
     await expect(searchAll(guest, { category: 'original' })).resolves.toEqual({
       ids: newestFirst([...pageOriginals, ...hundred]),
       batchSizes: [100, 99],
-      totals: [199, null],
     });
   });
 
@@ -677,7 +665,6 @@ describe('song title search API', () => {
       for (const params of [{ title: 'Guarded' }, {}]) {
         const found = await search(client, params);
         expect(found.items.map((item) => item.id)).toEqual([published.id]);
-        expect(found.totalItems).toBe(1);
         expect(found.items[0]?.expand).toEqual(summary(publishedChart));
       }
     }
@@ -689,7 +676,6 @@ describe('song title search API', () => {
           scope: 'all',
         });
         expect(found.items.map((item) => item.id)).toEqual([hidden.id, published.id]);
-        expect(found.totalItems).toBe(2);
         expect(found.items.map((item) => item.expand)).toEqual([
           summary(hiddenChart),
           summary(publishedChart),
@@ -716,7 +702,7 @@ describe('song title search API', () => {
     const { url, superuser } = await startSearchServer();
     await createSong(superuser, 'visible', undefined, { title: 'Visible Song' });
     const guest = createClient(url);
-    await expect(search(guest, {})).resolves.toMatchObject({ totalItems: 1 });
+    await expect(search(guest, {})).resolves.toMatchObject({ items: [expect.anything()] });
 
     await superuser.collections.update('charts', { viewRule: '' });
 
@@ -761,12 +747,12 @@ describe('song title search API', () => {
           maxLevel: undefined,
           canListUnpublished: true,
         });
-        for (const plan of [plans.list, ...(plans.count === null ? [] : [plans.count])]) {
+        [plans.list, ...(plans.count === null ? [] : [plans.count])].forEach((plan) =>
           expect(
             plan.some((detail) => detail.includes(expected)),
             plan.join('\n'),
-          ).toBe(true);
-        }
+          ).toBe(true),
+        );
       }
     }
   });
@@ -869,33 +855,23 @@ describe('song level search API', () => {
     await createSong(superuser, 'chartless', undefined, { releasedOn: '2026-01-07' });
     const guest = createClient(url);
     const searchLevels = async (laneCount: string, minLevel: string, maxLevel: string) => {
-      const { items, totalItems } = await search(guest, {
+      const { items } = await search(guest, {
         laneCount,
         minLevel,
         maxLevel,
       });
-      return {
-        ids: items.map((item) => item.id),
-        totalItems,
-      };
+      return items.map((item) => item.id);
     };
 
-    await expect(searchLevels('4', '2', '3')).resolves.toEqual({
-      ids: [atMin.id, atMax.id],
-      totalItems: 2,
-    });
-    await expect(searchLevels('4', '3', '3')).resolves.toEqual({
-      ids: [atMax.id],
-      totalItems: 1,
-    });
-    await expect(searchLevels('6', '2', '3')).resolves.toEqual({
-      ids: [otherLanes.id],
-      totalItems: 1,
-    });
-    await expect(searchLevels('4', '1', '5')).resolves.toEqual({
-      ids: [below.id, otherLanes.id, atMin.id, atMax.id],
-      totalItems: 4,
-    });
+    await expect(searchLevels('4', '2', '3')).resolves.toEqual([atMin.id, atMax.id]);
+    await expect(searchLevels('4', '3', '3')).resolves.toEqual([atMax.id]);
+    await expect(searchLevels('6', '2', '3')).resolves.toEqual([otherLanes.id]);
+    await expect(searchLevels('4', '1', '5')).resolves.toEqual([
+      below.id,
+      otherLanes.id,
+      atMin.id,
+      atMax.id,
+    ]);
   });
 
   it('combines the level range with the category and pages every match by cursor', async () => {
@@ -930,7 +906,6 @@ describe('song level search API', () => {
     ).resolves.toEqual({
       ids: newestFirst(matchingCovers),
       batchSizes: [100, 1],
-      totals: [101, null],
     });
     await expect(
       searchAll(guest, {
@@ -940,7 +915,6 @@ describe('song level search API', () => {
     ).resolves.toEqual({
       ids: newestFirst(matchingOriginals),
       batchSizes: [2],
-      totals: [2],
     });
   });
 

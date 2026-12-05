@@ -6,6 +6,8 @@ export const ja: Messages = {
     loadFailed: 'ゲームデータを読み込めませんでした。',
     checkConnection: '接続状態を確認してから、もう一度お試しください。',
     mobileUnsupported: 'あっ、モバイルは対応予定です！ ごめんね！',
+    maintenance: 'サーバーメンテナンス中です。',
+    maintenanceEnds: '{{time}}に終了予定です。',
   },
   main: {
     accelerationNotice: {
@@ -34,6 +36,18 @@ export const ja: Messages = {
       },
       dismiss: '今後表示しない',
       accept: 'OK',
+    },
+    feedback: {
+      kinds: {
+        bug: 'バグ',
+        improvement: '改善点',
+        other: 'その他',
+      },
+      placeholder: '例）HARDでロングノーツが途切れて見えます',
+      cancel: 'キャンセル',
+      send: '送信',
+      failed: '送信に失敗しました。しばらくしてからもう一度お試しください。',
+      thanks: 'ご意見ありがとうございます',
     },
   },
   account: {
@@ -76,6 +90,12 @@ export const ja: Messages = {
     loadFailed: '曲リストを読み込めませんでした。',
     noRecord: 'NO RECORD',
     recordsFailed: '記録を読み込めませんでした。',
+    maintenanceConfirm: {
+      title: 'まもなくサーバーメンテナンスが始まります',
+      body: '{{time}}からサーバーメンテナンスが始まります。\nメンテナンス中のプレイはランキングと実績に反映されません。',
+      cancel: 'キャンセル',
+      play: 'プレイ',
+    },
   },
   settings: {
     title: 'SETTINGS',
@@ -95,9 +115,14 @@ export const ja: Messages = {
       inputOffset: '入力オフセット',
       laneMode: 'レーンモード',
       laneKey: 'レーン{{lane}}のキー',
+      speedUnit: '速度単位',
       noteSpeed: 'ノーツ速度',
       mvMode: 'MVモード',
       language: '言語',
+    },
+    speedUnits: {
+      pixel: 'ピクセル',
+      multiplier: '倍速',
     },
     rowHelp: {
       inputOffset: {
@@ -247,7 +272,7 @@ export const ja: Messages = {
   localRecord: {
     signInPrompt: {
       title: 'ゲストの記録はランキングに反映されません',
-      body: 'ログインすると、次のプレイからランキングに反映されます。',
+      body: '今ログインすると、今回の記録からランキングに反映されます。',
       later: 'あとで',
       signIn: 'Googleでログイン',
     },

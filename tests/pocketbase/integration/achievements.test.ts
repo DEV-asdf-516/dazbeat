@@ -237,7 +237,7 @@ describe('POST /api/dazbeat/play/{sessionId}/result achievements', () => {
     ]);
     const marks = await findMarks(player.id);
     expect(marks.map((mark) => String(mark['kind'])).sort()).toEqual(['ap', 'clear', 'fc', 's']);
-    for (const mark of marks) {
+    marks.forEach((mark) =>
       expect(mark).toMatchObject({
         song: leoSong.id,
         difficulty: 'easy',
@@ -245,8 +245,8 @@ describe('POST /api/dazbeat/play/{sessionId}/result achievements', () => {
         chartRevision: revision,
         constellation: 'leo',
         source: 'play',
-      });
-    }
+      }),
+    );
     expect((await findEarned(player.id)).sort()).toEqual(
       [...FIRST_PERFECT_LEO_ACHIEVEMENTS].sort(),
     );
@@ -303,9 +303,7 @@ describe('POST /api/dazbeat/play/{sessionId}/result achievements', () => {
     ]);
     const marks = await findMarks(player.id);
     expect(marks).toHaveLength(4);
-    for (const mark of marks) {
-      expect(mark['chartRevision']).toBe(issuedRevision);
-    }
+    marks.forEach((mark) => expect(mark['chartRevision']).toBe(issuedRevision));
     const scoreFilter = where(SCORES, [{ user: player.id }]);
     const [score] = await listOwn(SCORES.name, scoreFilter);
     expect(score?.['chartRevision']).toBe(issuedRevision);

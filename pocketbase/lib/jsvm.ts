@@ -28,6 +28,11 @@ export interface JsvmRecord {
   set(field: string, value: unknown): void;
 }
 
+export interface JsvmAuth {
+  readonly id: string;
+  collection(): { readonly name: string };
+}
+
 export interface JsvmRuntime {
   readonly Record: new (collection: JsvmCollection) => JsvmRecord;
   readonly DynamicModel: new <T extends object>(shape: T) => T;
@@ -183,4 +188,26 @@ export function parseOneOf<T>(values: readonly T[], message: string, value: unkn
     message,
     String(value),
   );
+}
+
+export function saveRecord(
+  runtime: Pick<JsvmRuntime, 'Record'>,
+  tx: JsvmApp,
+  collection: string,
+  fields: Readonly<Record<string, unknown>>,
+  existing?: JsvmRecord,
+): JsvmRecord {
+  const record = existing ?? new runtime.Record(tx.findCachedCollectionByNameOrId(collection));
+  Object.entries(fields).forEach(([field, value]) => record.set(field, value));
+  tx.save(record);
+  return record;
+}
+
+// PocketBase 는 날짜를 공백으로 가른 UTC 문자열로 저장한다.
+export function formatDbDate(timeMs: number): string {
+  return new Date(timeMs).toISOString().replace('T', ' ');
+}
+
+export function getAuthUserId(auth: JsvmAuth | null): string | null {
+  return auth !== null && auth.collection().name === 'users' ? auth.id : null;
 }

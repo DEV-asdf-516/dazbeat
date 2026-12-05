@@ -47,9 +47,7 @@ export class SeekMarks {
   render(markXsPx: readonly number[]): void {
     const { brush, topPx } = this;
     brush.clear().lineStyle(HAIRLINE_PX, CELESTIAL_COLORS.selected, SEEK_MARK_ALPHA);
-    for (const xPx of markXsPx) {
-      brush.lineBetween(xPx, topPx, xPx, topPx + SEEK_MARK_HEIGHT_PX);
-    }
+    markXsPx.forEach((xPx) => brush.lineBetween(xPx, topPx, xPx, topPx + SEEK_MARK_HEIGHT_PX));
     this.texture.clear().draw(brush, -this.leftPx, -topPx).render();
   }
 }

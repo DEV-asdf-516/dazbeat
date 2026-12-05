@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { ALL_SONGS_QUERY } from '../../../../src/data/songs.js';
-import type { Song } from '../../../../src/data/songs.js';
+import type { Song, SongFilter } from '../../../../src/data/songs.js';
 import { SongFeed } from '../../../../src/game/app/SongFeed.js';
-import type { Difficulty } from '../../../../src/rhythm/types.js';
+import type { Difficulty, LaneCount } from '../../../../src/rhythm/types.js';
 import { recordKey } from '../../../../src/storage/chartRecords.js';
 import type { ChartRecord, ChartRecords } from '../../../../src/storage/chartRecords.js';
 import {
@@ -14,17 +14,18 @@ import {
   canSelectRandomSong,
   createSongSelectState,
   getActionAppearance,
+  focusLevelSlider,
   getChangedRegions,
-  getChangedRowSlots,
+  getChangedRowIndices,
   getJacketRange,
+  getListMotion,
   getLoadingMoreAnchor,
-  getPageIndicator,
   getSelectedLevel,
   getSelectedRecord,
-  getShiftedRowSlots,
+  getShiftedRowIndices,
+  isListScrolled,
   getPlayableSelection,
-  getSongPage,
-  getSongRows,
+  getSongRow,
   getSongDifficultyAppearance,
   getSongRowNodeId,
   getSongSelectNotice,
@@ -32,15 +33,18 @@ import {
   hoverSongSelectButton,
   pressSongSelectButton,
   unhoverSongSelectButton,
-  isOnLastLoadedPage,
+  isNearLoadedEnd,
   moveDifficulty,
+  moveLevelHandle,
   moveSong,
   readSongSelectShortcut,
+  releaseHover,
   selectDifficulty,
   selectRandomSong,
   selectSong,
   setHover,
   withFilter,
+  withLevelRange,
   withLocalRecords,
   withSongs,
 } from '../../../../src/game/songSelect/state/songSelectState.js';
@@ -63,6 +67,34 @@ function makeSong(id: string, category: Song['category'], charts: Song['charts']
     gameEndMs: 30000,
     charts,
   };
+}
+
+const ROW_COUNT = 3;
+
+function createState(
+  songs: readonly Song[],
+  filter: SongFilter,
+  laneCount: LaneCount,
+  visibleRowCount = ROW_COUNT,
+): SongSelectState {
+  return createSongSelectState({
+    songs,
+    filter,
+    laneCount,
+    visibleRowCount,
+  });
+}
+
+function makeSongs(count: number): readonly Song[] {
+  return Array.from({ length: count }, (_, index) =>
+    makeSong(`song-${index}`, 'original', FULL_SONG.charts),
+  );
+}
+
+function windowRows(state: SongSelectState): SongRowView[] {
+  return Array.from({ length: state.visibleRowCount }, (_, slot) =>
+    getSongRow(state, state.topIndex + slot),
+  );
 }
 
 function songOf(state: SongSelectState): Song | undefined {
@@ -154,7 +186,7 @@ function viewOf(
 
 describe('createSongSelectState', () => {
   it('starts on the given filter with the first song and its first available difficulty', () => {
-    const state = createSongSelectState([EASY_HARD_SONG, FULL_SONG], 'original', 4);
+    const state = createState([EASY_HARD_SONG, FULL_SONG], 'original', 4);
 
     expect(state.filter).toBe('original');
     expect(indexOf(state)).toBe(0);
@@ -163,7 +195,7 @@ describe('createSongSelectState', () => {
   });
 
   it('has no song or difficulty when there are no songs', () => {
-    const state = createSongSelectState([], 'all', 4);
+    const state = createState([], 'all', 4);
 
     expect(state.current).toEqual({
       kind: 'none',
@@ -174,7 +206,7 @@ describe('createSongSelectState', () => {
 
 describe('moveSong', () => {
   it('stops at the top and bottom of the list', () => {
-    const initial = createSongSelectState(SONGS, 'all', 4);
+    const initial = createState(SONGS, 'all', 4);
 
     expect(indexOf(moveSong(initial, -1))).toBe(0);
     const last = moveSong(moveSong(initial, 1), 1);
@@ -183,13 +215,13 @@ describe('moveSong', () => {
   });
 
   it('keeps the current difficulty when the new song has it', () => {
-    const onHard = selectDifficulty(createSongSelectState(SONGS, 'all', 4), 'hard');
+    const onHard = selectDifficulty(createState(SONGS, 'all', 4), 'hard');
 
     expect(difficultyOf(moveSong(onHard, 1))).toBe('hard');
   });
 
   it('switches to the first available difficulty when the new song lacks the current one', () => {
-    const onNormal = selectDifficulty(createSongSelectState(SONGS, 'all', 4), 'normal');
+    const onNormal = selectDifficulty(createState(SONGS, 'all', 4), 'normal');
 
     expect(difficultyOf(moveSong(onNormal, 1))).toBe('easy');
   });
@@ -197,14 +229,14 @@ describe('moveSong', () => {
 
 describe('selectSong', () => {
   it('ignores out-of-range indexes', () => {
-    const initial = createSongSelectState(SONGS, 'all', 4);
+    const initial = createState(SONGS, 'all', 4);
 
     expect(selectSong(initial, -1)).toEqual(initial);
     expect(selectSong(initial, SONGS.length)).toEqual(initial);
   });
 
   it('selects the song and applies the difficulty rule', () => {
-    const onExpert = selectDifficulty(createSongSelectState(SONGS, 'all', 4), 'expert');
+    const onExpert = selectDifficulty(createState(SONGS, 'all', 4), 'expert');
     const state = selectSong(onExpert, 2);
 
     expect(songOf(state)).toBe(COVER_SONG);
@@ -214,35 +246,35 @@ describe('selectSong', () => {
 
 describe('selectRandomSong', () => {
   it('never picks the current song', () => {
-    const state = createSongSelectState(SONGS, 'all', 4);
+    const state = createState(SONGS, 'all', 4);
 
-    for (const value of [0, 0.5, 0.99]) {
-      expect(songOf(selectRandomSong(state, () => value))).not.toBe(FULL_SONG);
-    }
+    [0, 0.5, 0.99].forEach((value) =>
+      expect(songOf(selectRandomSong(state, () => value))).not.toBe(FULL_SONG),
+    );
   });
 
   it('picks the candidate the random value points at in list order', () => {
-    const state = moveSong(createSongSelectState(SONGS, 'all', 4), 1);
+    const state = moveSong(createState(SONGS, 'all', 4), 1);
 
     expect(songOf(selectRandomSong(state, () => 0))).toBe(FULL_SONG);
     expect(songOf(selectRandomSong(state, () => 0.5))).toBe(COVER_SONG);
   });
 
   it('does not pick a song without charts', () => {
-    const state = createSongSelectState([FULL_SONG, NO_CHART_SONG, COVER_SONG], 'all', 4);
+    const state = createState([FULL_SONG, NO_CHART_SONG, COVER_SONG], 'all', 4);
 
     expect(songOf(selectRandomSong(state, () => 0))).toBe(COVER_SONG);
     expect(songOf(selectRandomSong(state, () => 0.99))).toBe(COVER_SONG);
   });
 
   it('keeps the current difficulty when the picked song has it', () => {
-    const state = selectDifficulty(createSongSelectState(SONGS, 'all', 4), 'hard');
+    const state = selectDifficulty(createState(SONGS, 'all', 4), 'hard');
 
     expect(difficultyOf(selectRandomSong(state, () => 0))).toBe('hard');
   });
 
   it('switches to the first available difficulty when the picked song lacks the current one', () => {
-    const state = selectDifficulty(createSongSelectState(SONGS, 'all', 4), 'normal');
+    const state = selectDifficulty(createState(SONGS, 'all', 4), 'normal');
 
     const next = selectRandomSong(state, () => 0);
 
@@ -251,15 +283,15 @@ describe('selectRandomSong', () => {
   });
 
   it('is disabled and keeps the state with one playable song or less', () => {
-    const state = createSongSelectState([FULL_SONG, NO_CHART_SONG], 'all', 4);
+    const state = createState([FULL_SONG, NO_CHART_SONG], 'all', 4);
 
     expect(canSelectRandomSong(state)).toBe(false);
     expect(selectRandomSong(state, () => 0)).toBe(state);
-    expect(canSelectRandomSong(createSongSelectState(SONGS, 'all', 4))).toBe(true);
+    expect(canSelectRandomSong(createState(SONGS, 'all', 4))).toBe(true);
   });
 
   it('is disabled for an empty list', () => {
-    const state = createSongSelectState([], 'all', 4);
+    const state = createState([], 'all', 4);
 
     expect(canSelectRandomSong(state)).toBe(false);
     expect(selectRandomSong(state, () => 0)).toBe(state);
@@ -274,17 +306,15 @@ describe('selectRandomSong', () => {
         },
       },
     });
-    const state = createSongSelectState([FULL_SONG, fiveLaneSong, COVER_SONG], 'all', 4);
+    const state = createState([FULL_SONG, fiveLaneSong, COVER_SONG], 'all', 4);
 
     expect(songOf(selectRandomSong(state, () => 0))).toBe(COVER_SONG);
     expect(songOf(selectRandomSong(state, () => 0.99))).toBe(COVER_SONG);
-    expect(canSelectRandomSong(createSongSelectState([FULL_SONG, fiveLaneSong], 'all', 4))).toBe(
-      false,
-    );
+    expect(canSelectRandomSong(createState([FULL_SONG, fiveLaneSong], 'all', 4))).toBe(false);
   });
 
   it('picks from every candidate when the current song has no charts', () => {
-    const state = createSongSelectState([NO_CHART_SONG, FULL_SONG, COVER_SONG], 'all', 4);
+    const state = createState([NO_CHART_SONG, FULL_SONG, COVER_SONG], 'all', 4);
 
     expect(songOf(selectRandomSong(state, () => 0))).toBe(FULL_SONG);
     expect(songOf(selectRandomSong(state, () => 0.5))).toBe(COVER_SONG);
@@ -293,7 +323,7 @@ describe('selectRandomSong', () => {
 
 describe('moveDifficulty', () => {
   it('skips difficulties without a chart and stops at the ends', () => {
-    const state = selectSong(createSongSelectState(SONGS, 'all', 4), 1);
+    const state = selectSong(createState(SONGS, 'all', 4), 1);
 
     expect(difficultyOf(state)).toBe('easy');
     expect(difficultyOf(moveDifficulty(state, 'previous'))).toBe('easy');
@@ -305,7 +335,7 @@ describe('moveDifficulty', () => {
 
 describe('song without charts', () => {
   it('is selected without a chart and ignores difficulty changes', () => {
-    const state = createSongSelectState([NO_CHART_SONG, FULL_SONG], 'all', 4);
+    const state = createState([NO_CHART_SONG, FULL_SONG], 'all', 4);
 
     expect(state.current).toEqual({
       kind: 'song',
@@ -328,10 +358,7 @@ describe('song without charts', () => {
   });
 
   it('picks the first chart of the next song after passing a song without charts', () => {
-    const onExpert = selectDifficulty(
-      createSongSelectState([FULL_SONG, NO_CHART_SONG], 'all', 4),
-      'expert',
-    );
+    const onExpert = selectDifficulty(createState([FULL_SONG, NO_CHART_SONG], 'all', 4), 'expert');
     const noChart = moveSong(onExpert, 1);
 
     expect(difficultyOf(noChart)).toBeNull();
@@ -341,13 +368,13 @@ describe('song without charts', () => {
 
 describe('selectDifficulty', () => {
   it('keeps the state for a difficulty without a chart', () => {
-    const state = selectSong(createSongSelectState(SONGS, 'all', 4), 1);
+    const state = selectSong(createState(SONGS, 'all', 4), 1);
 
     expect(selectDifficulty(state, 'normal')).toEqual(state);
   });
 
   it('selects an available difficulty', () => {
-    const state = selectSong(createSongSelectState(SONGS, 'all', 4), 1);
+    const state = selectSong(createState(SONGS, 'all', 4), 1);
 
     expect(difficultyOf(selectDifficulty(state, 'hard'))).toBe('hard');
   });
@@ -355,7 +382,7 @@ describe('selectDifficulty', () => {
 
 describe('withFilter', () => {
   it('selects the first song of the new list and keeps the selected difficulty', () => {
-    const onHard = selectDifficulty(moveSong(createSongSelectState(SONGS, 'all', 4), 1), 'hard');
+    const onHard = selectDifficulty(moveSong(createState(SONGS, 'all', 4), 1), 'hard');
     const cover = withFilter(onHard, 'cover', [COVER_SONG]);
 
     expect(cover.filter).toBe('cover');
@@ -365,13 +392,13 @@ describe('withFilter', () => {
   });
 
   it('switches to the first available difficulty when the first song lacks the selected one', () => {
-    const onEasy = createSongSelectState(ORIGINAL_SONGS, 'original', 4);
+    const onEasy = createState(ORIGINAL_SONGS, 'original', 4);
 
     expect(difficultyOf(withFilter(onEasy, 'cover', [COVER_SONG]))).toBe('normal');
   });
 
   it('remembers the difficulty through an empty list until songs arrive', () => {
-    const onHard = selectDifficulty(createSongSelectState(ORIGINAL_SONGS, 'all', 4), 'hard');
+    const onHard = selectDifficulty(createState(ORIGINAL_SONGS, 'all', 4), 'hard');
     const empty = withFilter(onHard, 'cover', []);
 
     expect(empty.current).toEqual({
@@ -383,16 +410,56 @@ describe('withFilter', () => {
     expect(difficultyOf(loaded)).toBe('hard');
     expect(difficultyOf(withFilter(empty, 'original', ORIGINAL_SONGS))).toBe('hard');
   });
+
+  it('keeps the row of the song when coming back to a tab even if the song moved', () => {
+    const list = makeSongs(10);
+    const scrolled = selectSong(createState(list, 'all', 4, 4), 6);
+    const cover = withFilter(scrolled, 'cover', [COVER_SONG]);
+    const back = withFilter(cover, 'all', [FULL_SONG, EASY_HARD_SONG, ...list]);
+
+    expect(scrolled.topIndex).toBe(4);
+    expect(cover.topIndex).toBe(0);
+    expect(indexOf(back)).toBe(8);
+    expect(back.topIndex).toBe(6);
+  });
+
+  it('fits the kept row to the end of the list', () => {
+    const list = makeSongs(10);
+    const scrolled = selectSong(createState(list, 'all', 4, 4), 6);
+    const back = withFilter(withFilter(scrolled, 'cover', [COVER_SONG]), 'all', list.slice(0, 7));
+
+    expect(indexOf(back)).toBe(6);
+    expect(back.topIndex).toBe(3);
+  });
+
+  it('starts at the top of a list with another level range', () => {
+    const scrolled = selectSong(createState(makeSongs(10), 'all', 4, 4), 6);
+    const ranged = moveLevelHandle(focusLevelSlider(scrolled), 'next');
+
+    expect(withFilter(ranged, 'cover', [COVER_SONG]).topIndex).toBe(0);
+    expect(withFilter(ranged, 'all', makeSongs(10)).topIndex).toBe(0);
+    expect(withLevelRange(scrolled, null, makeSongs(10)).topIndex).toBe(0);
+  });
 });
 
 describe('createSongSelectState with a restore target', () => {
-  const pageSongs: readonly Song[] = Array.from({ length: 12 }, (_, index) =>
-    makeSong(`song-${index}`, 'cover', index === 7 ? COVER_SONG.charts : FULL_SONG.charts),
-  );
+  const restored = (
+    songs: readonly Song[],
+    target: NonNullable<Parameters<typeof createSongSelectState>[0]['target']>,
+    visibleRowCount = ROW_COUNT,
+  ): SongSelectState =>
+    createSongSelectState({
+      songs,
+      filter: 'cover',
+      laneCount: 4,
+      visibleRowCount,
+      target,
+    });
 
   it('finds the song by id even when its position changed', () => {
-    const state = createSongSelectState(SONGS, 'all', 4, {
+    const state = restored(SONGS, {
       index: 0,
+      topIndex: 0,
       songId: COVER_SONG.id,
       difficulty: 'hard',
     });
@@ -405,8 +472,9 @@ describe('createSongSelectState with a restore target', () => {
   it('uses the index clamped to the list when the song id is null or missing', () => {
     expect(
       indexOf(
-        createSongSelectState(SONGS, 'all', 4, {
+        restored(SONGS, {
           index: 1,
+          topIndex: 0,
           songId: null,
           difficulty: null,
         }),
@@ -414,8 +482,9 @@ describe('createSongSelectState with a restore target', () => {
     ).toBe(1);
     expect(
       indexOf(
-        createSongSelectState(SONGS, 'all', 4, {
+        restored(SONGS, {
           index: 99,
+          topIndex: 0,
           songId: 'missing',
           difficulty: null,
         }),
@@ -423,8 +492,9 @@ describe('createSongSelectState with a restore target', () => {
     ).toBe(2);
     expect(
       indexOf(
-        createSongSelectState(SONGS, 'all', 4, {
+        restored(SONGS, {
           index: -3,
+          topIndex: 0,
           songId: 'missing',
           difficulty: null,
         }),
@@ -433,8 +503,9 @@ describe('createSongSelectState with a restore target', () => {
   });
 
   it('falls back to the first difficulty of a song without the restored one', () => {
-    const state = createSongSelectState(SONGS, 'all', 4, {
+    const state = restored(SONGS, {
       index: 0,
+      topIndex: 0,
       songId: COVER_SONG.id,
       difficulty: 'easy',
     });
@@ -442,34 +513,54 @@ describe('createSongSelectState with a restore target', () => {
     expect(difficultyOf(state)).toBe('normal');
   });
 
-  it('has no song and remembers the restored difficulty for an empty list', () => {
-    const state = createSongSelectState([], 'cover', 4, {
+  it('has no song, no window offset and remembers the restored difficulty for an empty list', () => {
+    const state = restored([], {
       index: 4,
+      topIndex: 2,
       songId: COVER_SONG.id,
       difficulty: 'expert',
     });
 
     expect(state.filter).toBe('cover');
+    expect(state.topIndex).toBe(0);
     expect(state.current).toEqual({
       kind: 'none',
       difficulty: 'expert',
     });
   });
 
-  it('computes the page and selected row from the restored position', () => {
-    const state = createSongSelectState(pageSongs, 'cover', 4, {
-      index: 0,
-      songId: 'song-7',
-      difficulty: 'normal',
-    });
+  it('keeps the row the song was on even when the song is found at another index', () => {
+    const state = restored(
+      makeSongs(20),
+      {
+        index: 6,
+        topIndex: 3,
+        songId: 'song-9',
+        difficulty: 'normal',
+      },
+      5,
+    );
 
-    expect(getSongPage(state, 3)).toEqual({
-      startIndex: 6,
-      pageNumber: 3,
-      loadedPageCount: 4,
-      selectedSlot: 1,
-    });
+    expect(indexOf(state)).toBe(9);
+    expect(state.topIndex).toBe(6);
     expect(difficultyOf(state)).toBe('normal');
+  });
+
+  it('fits the kept row to the ends of the list', () => {
+    const near = (songId: string) =>
+      restored(
+        makeSongs(20),
+        {
+          index: 6,
+          topIndex: 3,
+          songId,
+          difficulty: null,
+        },
+        5,
+      ).topIndex;
+
+    expect(near('song-1')).toBe(0);
+    expect(near('song-19')).toBe(15);
   });
 });
 
@@ -477,42 +568,67 @@ describe('getSongSelectRestore', () => {
   const feed = new SongFeed(ALL_SONGS_QUERY, () => Promise.reject(new Error('Not used')));
 
   it('returns the feed with the position, song id and difficulty of the selected chart', () => {
-    const state = selectDifficulty(moveSong(createSongSelectState(SONGS, 'all', 4), 1), 'hard');
+    const state = selectDifficulty(moveSong(createState(SONGS, 'all', 4), 1), 'hard');
 
     expect(getSongSelectRestore(state, feed)).toEqual({
       feed,
       index: 1,
+      topIndex: 0,
       songId: EASY_HARD_SONG.id,
       difficulty: 'hard',
+      tabPositions: new Map(),
+    });
+  });
+
+  it('returns the window position with the selected song', () => {
+    const state = selectSong(createState(makeSongs(10), 'all', 4, 4), 5);
+
+    expect(getSongSelectRestore(state, feed)).toMatchObject({
+      index: 5,
+      topIndex: 3,
+      songId: 'song-5',
     });
   });
 
   it('has no difficulty for a song without charts', () => {
-    const state = moveSong(createSongSelectState([FULL_SONG, NO_CHART_SONG], 'all', 4), 1);
+    const state = moveSong(createState([FULL_SONG, NO_CHART_SONG], 'all', 4), 1);
 
     expect(getSongSelectRestore(state, feed)).toEqual({
       feed,
       index: 1,
+      topIndex: 0,
       songId: NO_CHART_SONG.id,
       difficulty: null,
+      tabPositions: new Map(),
     });
   });
 
   it('returns the remembered difficulty without a song', () => {
-    const onHard = selectDifficulty(createSongSelectState(ORIGINAL_SONGS, 'all', 4), 'hard');
+    const onHard = selectDifficulty(createState(ORIGINAL_SONGS, 'all', 4), 'hard');
 
     expect(getSongSelectRestore(withFilter(onHard, 'cover', []), feed)).toEqual({
       feed,
       index: 0,
+      topIndex: 0,
       songId: null,
       difficulty: 'hard',
+      tabPositions: new Map([
+        [
+          'all',
+          {
+            index: 0,
+            topIndex: 0,
+            songId: FULL_SONG.id,
+          },
+        ],
+      ]),
     });
   });
 });
 
 describe('immutability', () => {
   it('does not modify the input state', () => {
-    const initial = createSongSelectState(SONGS, 'all', 4);
+    const initial = createState(SONGS, 'all', 4);
     const snapshot = structuredClone(initial);
 
     moveSong(initial, 1);
@@ -528,7 +644,7 @@ describe('immutability', () => {
 
 describe('getPlayableSelection', () => {
   it('returns the current song and difficulty', () => {
-    expect(getPlayableSelection(createSongSelectState(SONGS, 'all', 4))).toEqual({
+    expect(getPlayableSelection(createState(SONGS, 'all', 4))).toEqual({
       song: FULL_SONG,
       laneCount: 4,
       difficulty: 'easy',
@@ -538,12 +654,12 @@ describe('getPlayableSelection', () => {
   });
 
   it('returns null without songs', () => {
-    expect(getPlayableSelection(createSongSelectState([], 'all', 4))).toBeNull();
+    expect(getPlayableSelection(createState([], 'all', 4))).toBeNull();
   });
 
   it('returns null for a song without charts', () => {
     const noCharts = makeSong('none', 'original', {});
-    expect(getPlayableSelection(createSongSelectState([noCharts], 'all', 4))).toBeNull();
+    expect(getPlayableSelection(createState([noCharts], 'all', 4))).toBeNull();
   });
 });
 
@@ -567,24 +683,20 @@ describe('getSongRowNodeId', () => {
   });
 });
 
-describe('getSongRows', () => {
-  const songs = (count: number): readonly Song[] =>
-    Array.from({ length: count }, (_, index) =>
-      makeSong(`song-${index}`, 'original', FULL_SONG.charts),
-    );
+describe('getSongRow', () => {
   const songAndSelection = (rows: readonly SongRowView[]) =>
     rows.map((row) => (row.kind === 'song' ? [row.song, row.appearance] : null));
 
   it('is all empty rows when there are no songs', () => {
-    expect(getSongRows(createSongSelectState([], 'all', 4), 3)).toEqual([
+    expect(windowRows(createState([], 'all', 4))).toEqual([
       { kind: 'empty' },
       { kind: 'empty' },
       { kind: 'empty' },
     ]);
   });
 
-  it('selects the first row and fills the rest of a short page with empty rows', () => {
-    expect(getSongRows(createSongSelectState([FULL_SONG, EASY_HARD_SONG], 'all', 4), 3)).toEqual([
+  it('selects the first row and fills the rest of a short list with empty rows', () => {
+    expect(windowRows(createState([FULL_SONG, EASY_HARD_SONG], 'all', 4))).toEqual([
       {
         kind: 'song',
         song: FULL_SONG,
@@ -605,69 +717,78 @@ describe('getSongRows', () => {
     ]);
   });
 
-  it('keeps the selected last row of a full page on that page', () => {
-    const list = songs(4);
+  it('moves the window so the next song stays visible below the selected row', () => {
+    const list = makeSongs(4);
 
-    expect(
-      songAndSelection(getSongRows(selectSong(createSongSelectState(list, 'all', 4), 2), 3)),
-    ).toEqual([
-      [list[0], 'idle'],
+    expect(songAndSelection(windowRows(selectSong(createState(list, 'all', 4), 2)))).toEqual([
       [list[1], 'idle'],
       [list[2], 'selected'],
+      [list[3], 'idle'],
     ]);
   });
 
-  it('shows the next page with the selected row first and empty rows after the last song', () => {
-    const list = songs(4);
+  it('puts the last song on the last row at the end of the list', () => {
+    const list = makeSongs(4);
 
-    expect(
-      songAndSelection(getSongRows(selectSong(createSongSelectState(list, 'all', 4), 3), 3)),
-    ).toEqual([[list[3], 'selected'], null, null]);
+    expect(songAndSelection(windowRows(selectSong(createState(list, 'all', 4), 3)))).toEqual([
+      [list[1], 'idle'],
+      [list[2], 'idle'],
+      [list[3], 'selected'],
+    ]);
   });
 
   it('shows the hovered row as hovered and keeps the selected row selected under hover', () => {
-    const state = createSongSelectState(songs(3), 'all', 4);
+    const state = createState(makeSongs(3), 'all', 4);
 
     expect(
       songAndSelection(
-        getSongRows(
+        windowRows(
           setHover(state, {
             kind: 'row',
             slot: 1,
           }),
-          3,
         ),
       ).map((row) => row?.[1]),
     ).toEqual(['selected', 'hovered', 'idle']);
     expect(
       songAndSelection(
-        getSongRows(
+        windowRows(
           setHover(state, {
             kind: 'row',
             slot: 0,
           }),
-          3,
         ),
       ).map((row) => row?.[1]),
     ).toEqual(['selected', 'idle', 'idle']);
   });
 
+  it('hovers the song in the hovered slot of the window', () => {
+    const state = setHover(selectSong(createState(makeSongs(10), 'all', 4, 4), 5), {
+      kind: 'row',
+      slot: 1,
+    });
+
+    expect(state.topIndex).toBe(3);
+    expect(songAndSelection(windowRows(state))).toEqual([
+      [state.songs[3], 'idle'],
+      [state.songs[4], 'hovered'],
+      [state.songs[5], 'selected'],
+      [state.songs[6], 'idle'],
+    ]);
+  });
+
   it('reads the record of the selected difficulty chart of each row song', () => {
-    const onNormal = selectDifficulty(createSongSelectState(SONGS, 'all', 4), 'normal');
+    const onNormal = selectDifficulty(createState(SONGS, 'all', 4), 'normal');
     const records: ChartRecords = new Map([
       [recordKey(EASY_HARD_SONG.id, 4, 'easy'), CLEARED],
       [recordKey(COVER_SONG.id, 4, 'normal'), PLAYED],
     ]);
 
-    expect(nodeIds(getSongRows(withLocalRecords(onNormal, records), 3))).toEqual([
-      'R17',
-      'R15',
-      'R18',
-    ]);
+    expect(nodeIds(windowRows(withLocalRecords(onNormal, records)))).toEqual(['R17', 'R15', 'R18']);
   });
 
   it('has no record chart in any row while a song without charts is selected', () => {
-    expect(getSongRows(createSongSelectState([NO_CHART_SONG, FULL_SONG], 'all', 4), 2)).toEqual([
+    expect(windowRows(createState([NO_CHART_SONG, FULL_SONG], 'all', 4))).toEqual([
       {
         kind: 'song',
         song: NO_CHART_SONG,
@@ -684,6 +805,7 @@ describe('getSongRows', () => {
         topRank: null,
         level: null,
       },
+      { kind: 'empty' },
     ]);
   });
 });
@@ -720,23 +842,23 @@ describe('chart levels', () => {
     },
   });
   const levels = (state: SongSelectState) =>
-    getSongRows(state, 3).map((row) => (row.kind === 'song' ? row.level : undefined));
+    windowRows(state).map((row) => (row.kind === 'song' ? row.level : undefined));
 
   it('is the level of the lane count and selected difficulty chart in each row and the detail', () => {
-    const state = createSongSelectState([leveledSong, otherLeveledSong], 'all', 4);
+    const state = createState([leveledSong, otherLeveledSong], 'all', 4);
 
     expect(levels(state)).toEqual([2, null, undefined]);
     expect(getSelectedLevel(state)).toBe(2);
-    expect(levels(createSongSelectState([leveledSong, otherLeveledSong], 'all', 5))).toEqual([
+    expect(levels(createState([leveledSong, otherLeveledSong], 'all', 5))).toEqual([
       1.5,
       null,
       undefined,
     ]);
-    expect(getSelectedLevel(createSongSelectState([leveledSong], 'all', 5))).toBe(1.5);
+    expect(getSelectedLevel(createState([leveledSong], 'all', 5))).toBe(1.5);
   });
 
   it('follows the difficulty and the song the selection moves to', () => {
-    const state = createSongSelectState([leveledSong, otherLeveledSong], 'all', 4);
+    const state = createState([leveledSong, otherLeveledSong], 'all', 4);
     const onHard = selectDifficulty(state, 'hard');
 
     expect(levels(onHard)).toEqual([4.5, 3, undefined]);
@@ -746,14 +868,14 @@ describe('chart levels', () => {
   });
 
   it('is null without a chart or a song', () => {
-    expect(getSelectedLevel(createSongSelectState([NO_CHART_SONG], 'all', 4))).toBeNull();
-    expect(getSelectedLevel(createSongSelectState([], 'all', 4))).toBeNull();
+    expect(getSelectedLevel(createState([NO_CHART_SONG], 'all', 4))).toBeNull();
+    expect(getSelectedLevel(createState([], 'all', 4))).toBeNull();
   });
 
   it('redraws the song info when only the selected level changes', () => {
-    const state = createSongSelectState([leveledSong, otherLeveledSong], 'all', 4);
+    const state = createState([leveledSong, otherLeveledSong], 'all', 4);
 
-    expect(getChangedRegions(viewOf(state), viewOf(selectDifficulty(state, 'hard')), 3)).toContain(
+    expect(getChangedRegions(viewOf(state), viewOf(selectDifficulty(state, 'hard')))).toContain(
       'songInfo',
     );
   });
@@ -761,13 +883,11 @@ describe('chart levels', () => {
 
 describe('getActionAppearance', () => {
   it('disables RANDOM when there is only one song to pick', () => {
-    expect(getActionAppearance(createSongSelectState([FULL_SONG], 'all', 4), 'random')).toBe(
-      'disabled',
-    );
+    expect(getActionAppearance(createState([FULL_SONG], 'all', 4), 'random')).toBe('disabled');
   });
 
   it('disables PLAY on a song without charts even when hovered', () => {
-    const state = setHover(createSongSelectState([NO_CHART_SONG, FULL_SONG], 'all', 4), {
+    const state = setHover(createState([NO_CHART_SONG, FULL_SONG], 'all', 4), {
       kind: 'action',
       action: 'play',
     });
@@ -776,7 +896,7 @@ describe('getActionAppearance', () => {
   });
 
   it('shows the hovered action as hovered and the other as idle', () => {
-    const state = setHover(createSongSelectState(SONGS, 'all', 4), {
+    const state = setHover(createState(SONGS, 'all', 4), {
       kind: 'action',
       action: 'random',
     });
@@ -786,57 +906,62 @@ describe('getActionAppearance', () => {
   });
 });
 
-describe('getSongPage', () => {
-  const songs = (count: number): readonly Song[] =>
-    Array.from({ length: count }, (_, index) =>
-      makeSong(`song-${index}`, 'original', FULL_SONG.charts),
+describe('list window', () => {
+  const list = makeSongs(12);
+  const walk = (state: SongSelectState, delta: number, steps: number): SongSelectState[] =>
+    Array.from({ length: steps }).reduce<SongSelectState[]>(
+      (states) => [...states, moveSong(states[states.length - 1] ?? state, delta)],
+      [],
     );
 
-  it('is the first page with no selected slot when there are no songs', () => {
-    expect(getSongPage(createSongSelectState([], 'all', 4), 3)).toEqual({
-      startIndex: 0,
-      pageNumber: 1,
-      loadedPageCount: 0,
-      selectedSlot: null,
-    });
+  it('moves one row at a time once the selection reaches the second row from the bottom', () => {
+    const states = walk(createState(list, 'all', 4, 5), 1, 11);
+
+    expect(states.map((state) => state.topIndex)).toEqual([0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 7]);
+    expect(states.map((state) => (indexOf(state) ?? 0) - state.topIndex)).toEqual([
+      1, 2, 3, 3, 3, 3, 3, 3, 3, 3, 4,
+    ]);
   });
 
-  it('keeps the last row of a page on that page', () => {
-    const state = selectSong(createSongSelectState(songs(7), 'all', 4), 2);
+  it('moves one row at a time once the selection reaches the second row from the top', () => {
+    const last = selectSong(createState(list, 'all', 4, 5), 11);
+    const states = walk(last, -1, 11);
 
-    expect(getSongPage(state, 3)).toEqual({
-      startIndex: 0,
-      pageNumber: 1,
-      loadedPageCount: 3,
-      selectedSlot: 2,
-    });
+    expect(last.topIndex).toBe(7);
+    expect(states.map((state) => state.topIndex)).toEqual([7, 7, 7, 6, 5, 4, 3, 2, 1, 0, 0]);
+    expect(states.map((state) => (indexOf(state) ?? 0) - state.topIndex)).toEqual([
+      3, 2, 1, 1, 1, 1, 1, 1, 1, 1, 0,
+    ]);
   });
 
-  it('moves the next row to the first slot of the next page', () => {
-    const state = selectSong(createSongSelectState(songs(7), 'all', 4), 3);
+  it('stays at the top when every song fits in the window', () => {
+    const state = createState(makeSongs(3), 'all', 4, 5);
 
-    expect(getSongPage(state, 3)).toEqual({
-      startIndex: 3,
-      pageNumber: 2,
-      loadedPageCount: 3,
-      selectedSlot: 0,
-    });
+    expect(selectSong(state, 2).topIndex).toBe(0);
+    expect(createState([], 'all', 4, 5).topIndex).toBe(0);
   });
 
-  it('puts a lone song on the last page', () => {
-    const state = selectSong(createSongSelectState(songs(7), 'all', 4), 6);
+  it('follows wheel moves of several rows, clicks and random picks with the same rule', () => {
+    const state = createState(list, 'all', 4, 5);
 
-    expect(getSongPage(state, 3)).toEqual({
-      startIndex: 6,
-      pageNumber: 3,
-      loadedPageCount: 3,
-      selectedSlot: 0,
-    });
+    expect(moveSong(state, 6).topIndex).toBe(3);
+    expect(selectSong(state, 4).topIndex).toBe(1);
+    expect(selectRandomSong(state, () => 0.99).topIndex).toBe(7);
+    expect(moveSong(selectSong(state, 11), -6).topIndex).toBe(4);
   });
 
-  it('counts only full or partial pages', () => {
-    expect(getSongPage(createSongSelectState(songs(6), 'all', 4), 3).loadedPageCount).toBe(2);
-    expect(getSongPage(createSongSelectState(songs(7), 'all', 4), 3).loadedPageCount).toBe(3);
+  it('keeps the window and the state for transitions that keep the selected song', () => {
+    const scrolled = selectSong(createState(list, 'all', 4, 5), 8);
+
+    expect(selectSong(scrolled, 8)).toBe(scrolled);
+    expect(withSongs(scrolled, scrolled.songs)).toBe(scrolled);
+    expect(selectDifficulty(scrolled, 'hard').topIndex).toBe(scrolled.topIndex);
+    expect(
+      setHover(scrolled, {
+        kind: 'row',
+        slot: 0,
+      }).topIndex,
+    ).toBe(scrolled.topIndex);
   });
 });
 
@@ -844,7 +969,7 @@ describe('getSongDifficultyAppearance', () => {
   it('is disabled when there is no song', () => {
     expect(
       getSongDifficultyAppearance(
-        setHover(createSongSelectState([], 'all', 4), {
+        setHover(createState([], 'all', 4), {
           kind: 'difficulty',
           difficulty: 'easy',
         }),
@@ -854,7 +979,7 @@ describe('getSongDifficultyAppearance', () => {
   });
 
   it('reads selection and chart availability from the current song', () => {
-    const state = createSongSelectState([EASY_HARD_SONG], 'all', 4);
+    const state = createState([EASY_HARD_SONG], 'all', 4);
 
     expect(
       getSongDifficultyAppearance(
@@ -880,7 +1005,7 @@ describe('getSongDifficultyAppearance', () => {
 
 describe('withSongs', () => {
   it('keeps the selected song, position and difficulty when songs are appended', () => {
-    const before = selectDifficulty(selectSong(createSongSelectState(SONGS, 'all', 4), 1), 'hard');
+    const before = selectDifficulty(selectSong(createState(SONGS, 'all', 4), 1), 'hard');
     const state = withSongs(before, [...SONGS, NO_CHART_SONG]);
 
     expect(state.songs).toEqual([...SONGS, NO_CHART_SONG]);
@@ -890,7 +1015,7 @@ describe('withSongs', () => {
   });
 
   it('uses the given songs as they are without filtering them by the current filter', () => {
-    const before = createSongSelectState([COVER_SONG], 'cover', 4);
+    const before = createState([COVER_SONG], 'cover', 4);
     const state = withSongs(before, [COVER_SONG, FULL_SONG]);
 
     expect(state.filter).toBe('cover');
@@ -898,7 +1023,7 @@ describe('withSongs', () => {
   });
 
   it('selects the first song when the list was empty', () => {
-    const before = withFilter(createSongSelectState(ORIGINAL_SONGS, 'all', 4), 'cover', []);
+    const before = withFilter(createState(ORIGINAL_SONGS, 'all', 4), 'cover', []);
     const state = withSongs(before, [COVER_SONG]);
 
     expect(indexOf(state)).toBe(0);
@@ -907,32 +1032,36 @@ describe('withSongs', () => {
   });
 
   it('returns the same state for the same song list', () => {
-    const state = createSongSelectState(SONGS, 'all', 4);
+    const state = createState(SONGS, 'all', 4);
 
     expect(withSongs(state, SONGS)).toBe(state);
   });
+
+  it('moves the window one row to show the next song when standing on the last song', () => {
+    const list = makeSongs(10);
+    const onLast = selectSong(createState(list.slice(0, 6), 'all', 4, 4), 5);
+    const inMiddle = selectSong(createState(list.slice(0, 6), 'all', 4, 4), 3);
+
+    expect(onLast.topIndex).toBe(2);
+    expect(withSongs(onLast, list).topIndex).toBe(3);
+    expect(inMiddle.topIndex).toBe(1);
+    expect(withSongs(inMiddle, list).topIndex).toBe(1);
+  });
 });
 
-describe('isOnLastLoadedPage', () => {
-  const songs = (count: number): readonly Song[] =>
-    Array.from({ length: count }, (_, index) =>
-      makeSong(`song-${index}`, 'original', FULL_SONG.charts),
-    );
-
-  it('is true when the selected song is on the last page', () => {
-    expect(isOnLastLoadedPage(selectSong(createSongSelectState(songs(7), 'all', 4), 6), 3)).toBe(
-      true,
-    );
+describe('isNearLoadedEnd', () => {
+  it('is true when fewer songs than a window are left below the window', () => {
+    expect(isNearLoadedEnd(createState(makeSongs(5), 'all', 4))).toBe(true);
+    expect(isNearLoadedEnd(selectSong(createState(makeSongs(9), 'all', 4), 5))).toBe(true);
   });
 
-  it('is false when the selected song is on an earlier page', () => {
-    expect(isOnLastLoadedPage(selectSong(createSongSelectState(songs(7), 'all', 4), 5), 3)).toBe(
-      false,
-    );
+  it('is false when a window of songs is left below the window', () => {
+    expect(isNearLoadedEnd(createState(makeSongs(6), 'all', 4))).toBe(false);
+    expect(isNearLoadedEnd(selectSong(createState(makeSongs(9), 'all', 4), 4))).toBe(false);
   });
 
   it('is true when the list is empty', () => {
-    expect(isOnLastLoadedPage(createSongSelectState([], 'all', 4), 3)).toBe(true);
+    expect(isNearLoadedEnd(createState([], 'all', 4))).toBe(true);
   });
 });
 
@@ -941,29 +1070,29 @@ describe('getJacketRange', () => {
     makeSong(`song-${index}`, index % 2 === 0 ? 'original' : 'cover', FULL_SONG.charts),
   );
 
-  it('loads the next page as adjacent on the first page', () => {
-    expect(getJacketRange(createSongSelectState(songs, 'all', 4), 9)).toEqual({
+  it('loads the window after the visible window as adjacent at the top', () => {
+    expect(getJacketRange(createState(songs, 'all', 4, 9))).toEqual({
       visible: songs.slice(0, 9),
       adjacent: songs.slice(9, 18),
     });
   });
 
-  it('loads the previous page then the next page as adjacent on a middle page', () => {
-    expect(getJacketRange(selectSong(createSongSelectState(songs, 'all', 4), 10), 9)).toEqual({
-      visible: songs.slice(9, 18),
-      adjacent: [...songs.slice(0, 9), ...songs.slice(18, 20)],
+  it('loads the window before then the window after as adjacent in the middle', () => {
+    expect(getJacketRange(selectSong(createState(songs, 'all', 4, 9), 10))).toEqual({
+      visible: songs.slice(3, 12),
+      adjacent: [...songs.slice(0, 3), ...songs.slice(12, 20)],
     });
   });
 
-  it('loads only the previous page as adjacent on the last page', () => {
-    expect(getJacketRange(selectSong(createSongSelectState(songs, 'all', 4), 19), 9)).toEqual({
-      visible: songs.slice(18, 20),
-      adjacent: songs.slice(9, 18),
+  it('loads only the window before as adjacent at the end', () => {
+    expect(getJacketRange(selectSong(createState(songs, 'all', 4, 9), 19))).toEqual({
+      visible: songs.slice(11, 20),
+      adjacent: songs.slice(2, 11),
     });
   });
 
-  it('has no adjacent songs when the list fits on one page', () => {
-    expect(getJacketRange(createSongSelectState(songs.slice(0, 5), 'all', 4), 9)).toEqual({
+  it('has no adjacent songs when the list fits in the window', () => {
+    expect(getJacketRange(createState(songs.slice(0, 5), 'all', 4, 9))).toEqual({
       visible: songs.slice(0, 5),
       adjacent: [],
     });
@@ -972,14 +1101,14 @@ describe('getJacketRange', () => {
   it('uses the songs of the current list', () => {
     const originals = songs.filter((song) => song.category === 'original');
 
-    expect(getJacketRange(createSongSelectState(originals, 'original', 4), 9)).toEqual({
+    expect(getJacketRange(createState(originals, 'original', 4, 9))).toEqual({
       visible: originals.slice(0, 9),
       adjacent: originals.slice(9),
     });
   });
 
   it('is empty for an empty list', () => {
-    expect(getJacketRange(createSongSelectState([], 'all', 4), 9)).toEqual({
+    expect(getJacketRange(createState([], 'all', 4, 9))).toEqual({
       visible: [],
       adjacent: [],
     });
@@ -1032,7 +1161,7 @@ describe('lane count', () => {
   });
 
   it('selects, steps and offers only the charts of the state lane count', () => {
-    const state = createSongSelectState([mixedSong], 'all', 5);
+    const state = createState([mixedSong], 'all', 5);
 
     expect(getPlayableSelection(state)).toEqual({
       song: mixedSong,
@@ -1054,7 +1183,7 @@ describe('lane count', () => {
   });
 
   it('keeps a song without charts of the lane count in the list but not playable', () => {
-    const state = createSongSelectState([mixedSong, FULL_SONG], 'all', 6);
+    const state = createState([mixedSong, FULL_SONG], 'all', 6);
 
     expect(state.songs).toEqual([mixedSong, FULL_SONG]);
     expect(songOf(state)).toBe(mixedSong);
@@ -1063,18 +1192,26 @@ describe('lane count', () => {
   });
 
   it('restores the same difficulty only when the lane count has it', () => {
-    const target = {
-      index: 0,
-      songId: mixedSong.id,
-      difficulty: 'hard',
-    } as const;
+    const restored = (laneCount: LaneCount) =>
+      createSongSelectState({
+        songs: [mixedSong],
+        filter: 'all',
+        laneCount,
+        visibleRowCount: ROW_COUNT,
+        target: {
+          index: 0,
+          topIndex: 0,
+          songId: mixedSong.id,
+          difficulty: 'hard',
+        },
+      });
 
-    expect(difficultyOf(createSongSelectState([mixedSong], 'all', 4, target))).toBe('hard');
-    expect(difficultyOf(createSongSelectState([mixedSong], 'all', 5, target))).toBe('normal');
+    expect(difficultyOf(restored(4))).toBe('hard');
+    expect(difficultyOf(restored(5))).toBe('normal');
   });
 
   it('keeps the lane count through filter and song list changes', () => {
-    const state = createSongSelectState([mixedSong], 'all', 5);
+    const state = createState([mixedSong], 'all', 5);
 
     expect(withFilter(state, 'original', [FULL_SONG, mixedSong]).laneCount).toBe(5);
     expect(getPlayableSelection(withSongs(state, [FULL_SONG, mixedSong]))).toBeNull();
@@ -1087,28 +1224,18 @@ describe('lane count', () => {
     ]);
 
     expect(
-      nodeIds(
-        getSongRows(
-          withLocalRecords(createSongSelectState([mixedSong, FULL_SONG], 'all', 4), records),
-          2,
-        ),
-      ),
-    ).toEqual(['R17', 'R18']);
+      nodeIds(windowRows(withLocalRecords(createState([mixedSong, FULL_SONG], 'all', 4), records))),
+    ).toEqual(['R17', 'R18', null]);
     expect(
-      nodeIds(
-        getSongRows(
-          withLocalRecords(createSongSelectState([mixedSong, FULL_SONG], 'all', 5), records),
-          2,
-        ),
-      ),
-    ).toEqual(['R17', 'R15']);
+      nodeIds(windowRows(withLocalRecords(createState([mixedSong, FULL_SONG], 'all', 5), records))),
+    ).toEqual(['R17', 'R15', null]);
   });
 });
 
 describe('getSelectedRecord', () => {
   it('reads the record of the playable selection', () => {
     const state = withLocalRecords(
-      createSongSelectState(SONGS, 'all', 4),
+      createState(SONGS, 'all', 4),
       new Map([[recordKey(FULL_SONG.id, 4, 'easy'), PLAYED]]),
     );
 
@@ -1117,52 +1244,60 @@ describe('getSelectedRecord', () => {
   });
 });
 
-describe('getPageIndicator', () => {
-  const songs = Array.from({ length: 5 }, (_, index) =>
-    makeSong(`song-${index}`, 'original', FULL_SONG.charts),
-  );
-
-  it('is null when every song fits on one page', () => {
-    expect(getPageIndicator(createSongSelectState(songs, 'all', 4), 5, 5)).toBeNull();
+describe('getLoadingMoreAnchor', () => {
+  it('anchors to the row below the last song when that row is in the window', () => {
+    expect(getLoadingMoreAnchor(createState(makeSongs(2), 'all', 4))).toEqual({
+      kind: 'row',
+      slot: 2,
+    });
   });
 
-  it('counts the pages of the whole list including songs not loaded yet', () => {
-    expect(getPageIndicator(selectSong(createSongSelectState(songs, 'all', 4), 3), 3, 7)).toEqual({
-      text: '2 / 3',
+  it('anchors to the end of the line under the list when the last song is on the last row', () => {
+    expect(getLoadingMoreAnchor(createState(makeSongs(3), 'all', 4))).toEqual({
+      kind: 'listEnd',
+    });
+    expect(getLoadingMoreAnchor(selectSong(createState(makeSongs(4), 'all', 4), 3))).toEqual({
+      kind: 'listEnd',
+    });
+  });
+
+  it('is below the window when the last song is under the window', () => {
+    expect(getLoadingMoreAnchor(createState(makeSongs(4), 'all', 4))).toEqual({
+      kind: 'below',
     });
   });
 });
 
-describe('getLoadingMoreAnchor', () => {
-  const songs = Array.from({ length: 4 }, (_, index) =>
-    makeSong(`song-${index}`, 'original', FULL_SONG.charts),
-  );
-
-  it('anchors to the first empty row of the page', () => {
-    expect(getLoadingMoreAnchor(selectSong(createSongSelectState(songs, 'all', 4), 3), 3)).toEqual({
+describe('releaseHover', () => {
+  it('releases the hover of a slot without a song and keeps the hover of a slot with one', () => {
+    const state = createState(makeSongs(2), 'all', 4, 4);
+    const onSong = setHover(state, {
       kind: 'row',
       slot: 1,
     });
-  });
 
-  it('anchors to the page line end when the page is full', () => {
-    expect(getLoadingMoreAnchor(createSongSelectState(songs, 'all', 4), 3)).toEqual({
-      kind: 'pageEnd',
-    });
+    expect(
+      releaseHover(
+        setHover(state, {
+          kind: 'row',
+          slot: 2,
+        }),
+      ).hover,
+    ).toBeNull();
+    expect(releaseHover(onSong)).toBe(onSong);
   });
 });
 
 describe('getChangedRegions', () => {
-  const state = createSongSelectState(SONGS, 'all', 4);
+  const state = createState(SONGS, 'all', 4);
 
   it('draws every region and shifts the selected row on the first render', () => {
-    expect(getChangedRegions(null, viewOf(state), 3)).toEqual([
+    expect(getChangedRegions(null, viewOf(state))).toEqual([
       'filterTabs',
       'levelSlider',
       'rows',
       'selectedHalo',
       'notice',
-      'pageIndicator',
       'loadingMore',
       'jacket',
       'songInfo',
@@ -1183,12 +1318,14 @@ describe('getChangedRegions', () => {
       'controlsHelpButton',
       'signInFailure',
       'signInFailureButtons',
-      'rowShift',
+      'maintenanceLine',
+      'maintenanceConfirm',
+      'maintenanceConfirmButtons',
     ]);
   });
 
   it('redraws only the controls when only the controls open', () => {
-    expect(getChangedRegions(viewOf(state), viewOf(withControlsOpen(state, true)), 3)).toEqual([
+    expect(getChangedRegions(viewOf(state), viewOf(withControlsOpen(state, true)))).toEqual([
       'controls',
     ]);
   });
@@ -1196,16 +1333,12 @@ describe('getChangedRegions', () => {
   it('redraws only the hovered button when the button hover changes', () => {
     const hovered = hoverSongSelectButton(state, 'settings');
 
-    expect(getChangedRegions(viewOf(state), viewOf(hovered), 3)).toEqual(['settingsButton']);
+    expect(getChangedRegions(viewOf(state), viewOf(hovered))).toEqual(['settingsButton']);
     expect(
-      getChangedRegions(viewOf(hovered), viewOf(pressSongSelectButton(hovered, 'settings')), 3),
+      getChangedRegions(viewOf(hovered), viewOf(pressSongSelectButton(hovered, 'settings'))),
     ).toEqual(['settingsButton']);
     expect(
-      getChangedRegions(
-        viewOf(hovered),
-        viewOf(hoverSongSelectButton(hovered, 'controlsEntry')),
-        3,
-      ),
+      getChangedRegions(viewOf(hovered), viewOf(hoverSongSelectButton(hovered, 'controlsEntry'))),
     ).toEqual(['settingsButton', 'controlsEntry']);
   });
 
@@ -1221,7 +1354,6 @@ describe('getChangedRegions', () => {
             filter: 'cover',
           }),
         ),
-        3,
       ),
     ).toEqual(['filterTabs']);
     expect(
@@ -1233,7 +1365,6 @@ describe('getChangedRegions', () => {
             slot: 1,
           }),
         ),
-        3,
       ),
     ).toEqual(['rows']);
     expect(
@@ -1245,7 +1376,6 @@ describe('getChangedRegions', () => {
             action: 'play',
           }),
         ),
-        3,
       ),
     ).toEqual(['actions']);
     expect(
@@ -1257,40 +1387,37 @@ describe('getChangedRegions', () => {
             difficulty: 'hard',
           }),
         ),
-        3,
       ),
     ).toEqual(['difficultyTabs']);
   });
 
   it('plays the jacket glint when the current song changes', () => {
-    expect(getChangedRegions(viewOf(state), viewOf(moveSong(state, 1)), 3)).toContain(
+    expect(getChangedRegions(viewOf(state), viewOf(moveSong(state, 1)))).toContain('jacketGlint');
+  });
+
+  it('does not play the jacket glint when only the difficulty changes', () => {
+    expect(getChangedRegions(viewOf(state), viewOf(selectDifficulty(state, 'hard')))).not.toContain(
       'jacketGlint',
     );
   });
 
-  it('does not play the jacket glint when only the difficulty changes', () => {
-    expect(
-      getChangedRegions(viewOf(state), viewOf(selectDifficulty(state, 'hard')), 3),
-    ).not.toContain('jacketGlint');
-  });
-
   it('does not play the jacket glint when the list loses its song', () => {
-    expect(
-      getChangedRegions(viewOf(state), viewOf(withFilter(state, 'cover', [])), 3),
-    ).not.toContain('jacketGlint');
+    expect(getChangedRegions(viewOf(state), viewOf(withFilter(state, 'cover', [])))).not.toContain(
+      'jacketGlint',
+    );
   });
 
   it('plays the jacket glint when a song appears after having none', () => {
     const empty = withFilter(state, 'cover', []);
 
     expect(
-      getChangedRegions(viewOf(empty), viewOf(withFilter(empty, 'all', ORIGINAL_SONGS)), 3),
+      getChangedRegions(viewOf(empty), viewOf(withFilter(empty, 'all', ORIGINAL_SONGS))),
     ).toContain('jacketGlint');
   });
 });
 
 describe('controls help', () => {
-  const open = withControlsOpen(createSongSelectState(SONGS, 'all', 4), true);
+  const open = withControlsOpen(createState(SONGS, 'all', 4), true);
   const hover = (state: SongSelectState) => hoverSongSelectButton(state, 'controlsHelp');
   const leave = (state: SongSelectState) => unhoverSongSelectButton(state, 'controlsHelp');
 
@@ -1299,11 +1426,11 @@ describe('controls help', () => {
     const pinned = clickControlsHelp(hovered);
 
     expect(isControlsHelpShown(hovered)).toBe(true);
-    expect(getChangedRegions(viewOf(open), viewOf(hovered), 3)).toEqual([
+    expect(getChangedRegions(viewOf(open), viewOf(hovered))).toEqual([
       'controlsHelpCard',
       'controlsHelpButton',
     ]);
-    expect(getChangedRegions(viewOf(hovered), viewOf(pinned), 3)).not.toContain('controls');
+    expect(getChangedRegions(viewOf(hovered), viewOf(pinned))).not.toContain('controls');
     expect(isControlsHelpShown(leave(pinned))).toBe(true);
   });
 
@@ -1325,49 +1452,108 @@ describe('controls help', () => {
   });
 });
 
-describe('getChangedRowSlots', () => {
-  const songs = Array.from({ length: 6 }, (_, index) =>
-    makeSong(`song-${index}`, 'original', FULL_SONG.charts),
-  );
-  const state = setHover(createSongSelectState(songs, 'all', 4), {
-    kind: 'row',
-    slot: 1,
-  });
+describe('getChangedRowIndices', () => {
+  const state = createState(makeSongs(20), 'all', 4, 4);
 
-  it('is every slot on the first render', () => {
-    expect(getChangedRowSlots(null, viewOf(state), 3)).toEqual([0, 1, 2]);
+  it('is every song from a window above to a window below the window on the first render', () => {
+    expect(getChangedRowIndices(null, viewOf(state))).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
   });
 
   it('is the two rows a hover moves between', () => {
-    const next = setHover(state, {
+    const hovered = setHover(state, {
+      kind: 'row',
+      slot: 1,
+    });
+    const next = setHover(hovered, {
       kind: 'row',
       slot: 2,
     });
 
-    expect(getChangedRowSlots(viewOf(state), viewOf(next), 3)).toEqual([1, 2]);
+    expect(getChangedRowIndices(viewOf(hovered), viewOf(next))).toEqual([1, 2]);
   });
 
-  it('is every slot when the page changes', () => {
-    expect(getChangedRowSlots(viewOf(state), viewOf(selectSong(state, 3)), 3)).toEqual([0, 1, 2]);
+  it('is the song coming into range and the rows whose selection changed when the window moves one row', () => {
+    const previous = selectSong(state, 2);
+    const next = moveSong(previous, 1);
+
+    expect(previous.topIndex).toBe(0);
+    expect(next.topIndex).toBe(1);
+    expect(getChangedRowIndices(viewOf(previous), viewOf(next))).toEqual([2, 3, 8]);
+  });
+
+  it('is empty when no row changes', () => {
+    expect(getChangedRowIndices(viewOf(state), viewOf(withControlsOpen(state, true)))).toEqual([]);
   });
 });
 
-describe('getShiftedRowSlots', () => {
-  const songs = Array.from({ length: 3 }, (_, index) =>
-    makeSong(`song-${index}`, 'original', FULL_SONG.charts),
-  );
-  const state = createSongSelectState(songs, 'all', 4);
+describe('list motion', () => {
+  const state = createState(makeSongs(20), 'all', 4, 4);
+  const range = {
+    min: 1,
+    max: 3,
+  } as const;
 
-  it('is the selected slot on the first render', () => {
-    expect(getShiftedRowSlots(null, viewOf(state), 3)).toEqual([0]);
+  it('jumps on the first render and to another list', () => {
+    expect(getListMotion(null, viewOf(state))).toBe('jump');
+    expect(getListMotion(viewOf(state), viewOf(withFilter(state, 'cover', makeSongs(20))))).toBe(
+      'jump',
+    );
+    expect(getListMotion(viewOf(state), viewOf(withLevelRange(state, range, makeSongs(20))))).toBe(
+      'jump',
+    );
   });
 
-  it('is the slots whose selection changed', () => {
-    expect(getShiftedRowSlots(viewOf(state), viewOf(selectSong(state, 2)), 3)).toEqual([0, 2]);
+  it('slides within the same list when the window moves less than a window', () => {
+    const near = selectSong(state, 5);
+    const far = selectSong(state, 6);
+
+    expect(near.topIndex).toBe(3);
+    expect(getListMotion(viewOf(state), viewOf(near))).toBe('slide');
+    expect(far.topIndex).toBe(4);
+    expect(getListMotion(viewOf(state), viewOf(far))).toBe('jump');
   });
 
-  it('is empty when the selected slot stays', () => {
-    expect(getShiftedRowSlots(viewOf(state), viewOf(selectDifficulty(state, 'hard')), 3)).toEqual(
+  it('plays the list scroll on the first render, a window move and a list change', () => {
+    expect(isListScrolled(null, viewOf(state))).toBe(true);
+    expect(isListScrolled(viewOf(state), viewOf(selectSong(state, 5)))).toBe(true);
+    expect(isListScrolled(viewOf(state), viewOf(withFilter(state, 'cover', makeSongs(20))))).toBe(
+      true,
+    );
+    expect(isListScrolled(viewOf(state), viewOf(withLevelRange(state, range, makeSongs(20))))).toBe(
+      true,
+    );
+  });
+
+  it('does not play the list scroll while the window stays on the same list', () => {
+    expect(isListScrolled(viewOf(state), viewOf(selectSong(state, 1)))).toBe(false);
+    expect(
+      isListScrolled(
+        viewOf(state),
+        viewOf(
+          setHover(state, {
+            kind: 'row',
+            slot: 2,
+          }),
+        ),
+      ),
+    ).toBe(false);
+  });
+});
+
+describe('getShiftedRowIndices', () => {
+  const state = createState(makeSongs(20), 'all', 4, 4);
+
+  it('is the selected song on the first render', () => {
+    expect(getShiftedRowIndices(null, viewOf(state))).toEqual([0]);
+  });
+
+  it('is the songs whose selection changed', () => {
+    expect(getShiftedRowIndices(viewOf(state), viewOf(selectSong(state, 2)))).toEqual([0, 2]);
+    expect(getShiftedRowIndices(viewOf(state), viewOf(selectSong(state, 15)))).toEqual([0, 15]);
+  });
+
+  it('is empty when the selected song stays', () => {
+    expect(getShiftedRowIndices(viewOf(state), viewOf(selectDifficulty(state, 'hard')))).toEqual(
       [],
     );
   });

@@ -9,12 +9,9 @@ routerAdd(
     );
     const { deleteAccount } = require(`${__hooks}/lib/account/service.cjs`);
     const { HTTP_STATUS } = require(`${__hooks}/lib/pbQuery.cjs`);
+    const fail = (status, code, message) => e.json(status, { status, code, message });
     const reject = (code) =>
-      e.json(ACCOUNT_REJECTIONS[code].status, {
-        status: ACCOUNT_REJECTIONS[code].status,
-        code,
-        message: ACCOUNT_REJECTIONS[code].message,
-      });
+      fail(ACCOUNT_REJECTIONS[code].status, code, ACCOUNT_REJECTIONS[code].message);
 
     let keys;
     try {
@@ -54,12 +51,9 @@ onRecordAuthWithOAuth2Request((e) => {
     ACCOUNT_REJECTIONS,
   } = require(`${__hooks}/lib/account/dto.cjs`);
   const { checkRejoin, checkSignInAllowed } = require(`${__hooks}/lib/account/service.cjs`);
+  const fail = (status, code, message) => e.json(status, { status, code, message });
   const reject = (code) =>
-    e.json(ACCOUNT_REJECTIONS[code].status, {
-      status: ACCOUNT_REJECTIONS[code].status,
-      code,
-      message: ACCOUNT_REJECTIONS[code].message,
-    });
+    fail(ACCOUNT_REJECTIONS[code].status, code, ACCOUNT_REJECTIONS[code].message);
 
   const signInCheck = checkSignInAllowed(
     parseSignInAllowedEmails($os.getenv('DAZBEAT_SIGN_IN_ALLOWED_EMAILS')),
@@ -106,6 +100,7 @@ onRecordDeleteRequest((e) => {
     return;
   }
   const { ACCOUNT_REJECTIONS } = require(`${__hooks}/lib/account/dto.cjs`);
+  const fail = (status, code, message) => e.json(status, { status, code, message });
   const { status, message } = ACCOUNT_REJECTIONS.external_auth_locked;
-  return e.json(status, { status, code: 'external_auth_locked', message });
+  return fail(status, 'external_auth_locked', message);
 }, '_externalAuths');

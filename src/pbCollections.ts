@@ -86,6 +86,8 @@ export const PLAY_RESULTS = collectionSpec('play_results', [
   'reviewStatus',
 ]);
 export const PLAY_REVIEWS = collectionSpec('play_reviews', ['playResult']);
+export const PLAY_INPUTS = collectionSpec('play_inputs', ['playResult']);
+export const CHART_SNAPSHOTS = collectionSpec('chart_snapshots', ['revision']);
 export const EARNED_CHART_MARKS = collectionSpec('earned_chart_marks', [
   'user',
   'kind',
@@ -130,6 +132,8 @@ export const NOTICES = collectionSpec('notices', [
   'bodyEn',
   'bodyJa',
 ]);
+export const MAINTENANCE_WINDOWS = collectionSpec('maintenance_windows', ['startsAt', 'endsAt']);
+export const FEEDBACK = collectionSpec('feedback', ['created']);
 export const DELETED_ACCOUNT_IDENTITIES = collectionSpec('deleted_account_identities', [
   'provider',
   'identityDigest',

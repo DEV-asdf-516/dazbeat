@@ -9,6 +9,7 @@ import {
 // 진행 표시(y 40)를 지나는 동안은 흐리게 둔다.
 const NOTE_EMERGE_END_Y_PX = 160;
 const NOTE_TRAIL_MAX_MS = 40;
+const HOLD_HEAD_SETTLE_MS = 90;
 
 export type HoldRibbonSpan = 'body' | 'fade';
 
@@ -20,6 +21,15 @@ function getNoteEmergence(yPx: number): number {
 export function getNoteEmphasis(yPx: number, judgeLineYPx: number): number {
   const approach = getProgress(yPx, judgeLineYPx - NOTE_APPROACH_RANGE_PX, judgeLineYPx);
   return getNoteEmergence(yPx) * lerp(NOTE_FAR_ALPHA, 1, approach);
+}
+
+export function getSettlingHeadYPx(
+  fromYPx: number,
+  judgeLineYPx: number,
+  elapsedMs: number,
+): number {
+  const t = getProgress(elapsedMs, 0, HOLD_HEAD_SETTLE_MS);
+  return lerp(fromYPx, judgeLineYPx, 1 - (1 - t) * (1 - t));
 }
 
 export function getNoteTrailMs(previous: GameplayFrame | null, next: GameplayFrame): number {

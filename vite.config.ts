@@ -107,13 +107,13 @@ export default defineConfig({
     {
       name: 'loading-shell',
       generateBundle() {
-        for (const face of MOBILE_NOTICE_FONTS) {
+        MOBILE_NOTICE_FONTS.forEach((face) =>
           this.emitFile({
             type: 'asset',
             fileName: face.fileName,
             source: face.source,
-          });
-        }
+          }),
+        );
       },
       transformIndexHtml: {
         order: 'post',

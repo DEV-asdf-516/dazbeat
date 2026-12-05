@@ -463,9 +463,7 @@ describe('accounts', () => {
 
     const nicknames = await Promise.all(players.map((player) => storedNickname(player.id)));
 
-    for (const nickname of nicknames) {
-      expect(nickname).toMatch(DEFAULT_NICKNAME);
-    }
+    nicknames.forEach((nickname) => expect(nickname).toMatch(DEFAULT_NICKNAME));
     expect(new Set(nicknames).size).toBe(nicknames.length);
   });
 

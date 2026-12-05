@@ -1,5 +1,6 @@
 import { DIFFICULTIES, ZODIACS } from '../../../src/data/songs.js';
 import {
+  CHART_SNAPSHOTS,
   CHARTS,
   PLAY_SESSION_QUOTAS,
   PLAY_SESSIONS,
@@ -10,7 +11,7 @@ import { where } from '../../../src/pbQuery.js';
 import { column, columnAs, columns, joinOn } from '../../../src/pbSql.js';
 import { LANE_COUNTS } from '../../../src/rhythm/lanes.js';
 import type { Difficulty, FinishedGameplayResult, LaneCount } from '../../../src/rhythm/types.js';
-import { parseOneOf, selectRows } from '../jsvm.js';
+import { formatDbDate, parseOneOf, saveRecord, selectRows } from '../jsvm.js';
 import type { DbApp, JsvmApp, JsvmRecord, JsvmRuntime } from '../jsvm.js';
 import type { SessionQuota } from './dto.js';
 
@@ -57,7 +58,7 @@ export function readSessionChart(runtime: QueryRuntime, app: DbApp, chartId: str
       };
 }
 
-export function readOwnSession(
+export function readSubmittableSession(
   runtime: QueryRuntime,
   tx: DbApp,
   sessionId: string,
@@ -106,10 +107,10 @@ export function readOwnSession(
       .innerJoin(CHARTS.name, dbx.exp(joinOn(CHARTS, 'id', PLAY_SESSIONS, 'chart')))
       .innerJoin(SONGS.name, dbx.exp(joinOn(SONGS, 'id', CHARTS, 'song')))
       .where(
-        dbx.hashExp({
-          [column(PLAY_SESSIONS, 'id')]: sessionId,
-          [column(PLAY_SESSIONS, 'user')]: userId,
-        }),
+        dbx.and(
+          dbx.hashExp({ [column(PLAY_SESSIONS, 'id')]: sessionId }),
+          dbx.in(column(PLAY_SESSIONS, 'user'), userId, ''),
+        ),
       )
       .limit(1),
   );
@@ -158,6 +159,28 @@ export function readCurrentChart(runtime: QueryRuntime, tx: DbApp, chartId: stri
   return chart;
 }
 
+export function saveChartSnapshot(
+  runtime: QueryRuntime & Pick<JsvmRuntime, 'Record'>,
+  tx: JsvmApp,
+  snapshot: { readonly revision: string; readonly data: string },
+): void {
+  const { dbx } = runtime;
+  const [saved] = selectRows(
+    runtime,
+    { revision: 'text' },
+    tx
+      .db()
+      .select(column(CHART_SNAPSHOTS, 'revision'))
+      .from(CHART_SNAPSHOTS.name)
+      .where(dbx.hashExp({ [column(CHART_SNAPSHOTS, 'revision')]: snapshot.revision }))
+      .limit(1),
+  );
+  if (saved !== undefined) {
+    return;
+  }
+  saveRecord(runtime, tx, CHART_SNAPSHOTS.name, snapshot);
+}
+
 /**
  * 세션의 채보 data 스냅샷을 다시 읽지 않도록 레코드가 아니라 행으로 지운다. 레코드 훅·realtime 이벤트를
  * 거치지 않아도 되는 건 play_sessions 가 훅이 없고 다른 컬렉션이 relation 으로 가리키지 않는 서버 전용 컬렉션이라서다.
@@ -168,6 +191,23 @@ export function deletePlaySessions(
   target: { readonly id: string } | { readonly user: string },
 ): void {
   tx.db().delete(PLAY_SESSIONS.name, runtime.dbx.hashExp(target)).execute();
+}
+
+export function deleteExpiredGuestSessions(
+  runtime: Pick<JsvmRuntime, 'dbx'>,
+  tx: DbApp,
+  nowMs: number,
+): void {
+  const { dbx } = runtime;
+  tx.db()
+    .delete(
+      PLAY_SESSIONS.name,
+      dbx.and(
+        dbx.hashExp({ [column(PLAY_SESSIONS, 'user')]: '' }),
+        dbx.between(column(PLAY_SESSIONS, 'expiresAt'), '', formatDbDate(nowMs)),
+      ),
+    )
+    .execute();
 }
 
 export function findQuotaRecord(tx: JsvmApp, userId: string): JsvmRecord | undefined {
@@ -195,21 +235,24 @@ export function saveSessionQuota(
   target: { readonly userId: string; readonly record: JsvmRecord | undefined },
   quota: SessionQuota,
 ): void {
-  let { record } = target;
-  if (record === undefined) {
-    record = new runtime.Record(tx.findCachedCollectionByNameOrId(PLAY_SESSION_QUOTAS.name));
-    record.set('user', target.userId);
-  }
-  record.set('windowStartedAt', new Date(quota.windowStartedAtMs).toISOString());
-  record.set('issuedCount', quota.issuedCount);
-  tx.save(record);
+  saveRecord(
+    runtime,
+    tx,
+    PLAY_SESSION_QUOTAS.name,
+    {
+      user: target.userId,
+      windowStartedAt: new Date(quota.windowStartedAtMs).toISOString(),
+      issuedCount: quota.issuedCount,
+    },
+    target.record,
+  );
 }
 
 export function savePlaySession(
   runtime: Pick<JsvmRuntime, 'Record'>,
   tx: JsvmApp,
   session: {
-    readonly userId: string;
+    readonly userId: string | null;
     readonly chart: {
       readonly id: string;
       readonly revision: string;
@@ -224,22 +267,21 @@ export function savePlaySession(
     readonly expiresAtMs: number;
   },
 ): string {
-  const record = new runtime.Record(tx.findCachedCollectionByNameOrId(PLAY_SESSIONS.name));
-  record.set('user', session.userId);
-  record.set('chart', session.chart.id);
-  record.set('chartRevision', session.chart.revision);
-  // 요청과 비교한 채보 원문을 바이트 그대로 저장해야 sha256 이 chartRevision 과 같다.
-  // 객체를 다시 직렬화하면 달라져 모든 제출이 실패할 수 있다.
-  record.set('chartData', session.chart.data);
-  record.set('issuedAt', new Date(session.issuedAtMs).toISOString());
-  record.set('expiresAt', new Date(session.expiresAtMs).toISOString());
-  record.set('songKey', session.chart.songKey);
-  record.set('gameStartMs', session.chart.gameStartMs);
-  record.set('gameEndMs', session.chart.gameEndMs);
-  record.set('difficulty', session.chart.difficulty);
-  record.set('laneCount', session.chart.laneCount);
-  tx.save(record);
-  return record.id;
+  return saveRecord(runtime, tx, PLAY_SESSIONS.name, {
+    user: session.userId ?? '',
+    chart: session.chart.id,
+    chartRevision: session.chart.revision,
+    // 요청과 비교한 채보 원문을 바이트 그대로 저장해야 sha256 이 chartRevision 과 같다.
+    // 객체를 다시 직렬화하면 달라져 모든 제출이 실패할 수 있다.
+    chartData: session.chart.data,
+    issuedAt: new Date(session.issuedAtMs).toISOString(),
+    expiresAt: new Date(session.expiresAtMs).toISOString(),
+    songKey: session.chart.songKey,
+    gameStartMs: session.chart.gameStartMs,
+    gameEndMs: session.chart.gameEndMs,
+    difficulty: session.chart.difficulty,
+    laneCount: session.chart.laneCount,
+  }).id;
 }
 
 export interface ScoreKey {
@@ -264,18 +306,20 @@ export function saveBestScore(
   result: Pick<FinishedGameplayResult, 'score' | 'accuracy' | 'maxCombo' | 'counts'>,
   achievedAtMs: number,
 ): void {
-  const { key } = target;
-  let { record } = target;
-  if (record === undefined) {
-    record = new runtime.Record(tx.findCachedCollectionByNameOrId(SCORES.name));
-    record.set('user', key.user);
-    record.set('chart', key.chart);
-    record.set('chartRevision', key.chartRevision);
-  }
-  record.set('score', result.score);
-  record.set('accuracy', result.accuracy);
-  record.set('maxCombo', result.maxCombo);
-  record.set('counts', result.counts);
-  record.set('achievedAt', new Date(achievedAtMs).toISOString());
-  tx.save(record);
+  saveRecord(
+    runtime,
+    tx,
+    SCORES.name,
+    {
+      user: target.key.user,
+      chart: target.key.chart,
+      chartRevision: target.key.chartRevision,
+      score: result.score,
+      accuracy: result.accuracy,
+      maxCombo: result.maxCombo,
+      counts: result.counts,
+      achievedAt: new Date(achievedAtMs).toISOString(),
+    },
+    target.record,
+  );
 }

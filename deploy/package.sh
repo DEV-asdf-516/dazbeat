@@ -42,16 +42,24 @@ if ! [[ "$commit" =~ ^[0-9a-f]{40}$ ]]; then
   echo "GITHUB_SHA must be a 40 character hexadecimal commit." >&2
   exit 1
 fi
-if ! [[ "$ref" =~ ^refs/heads/.+ ]]; then
-  echo "GITHUB_REF must name a branch." >&2
+if ! [[ "$ref" =~ ^refs/(heads|tags)/.+ ]]; then
+  echo "GITHUB_REF must name a branch or tag." >&2
   exit 1
 fi
 if ! [[ "$run_id" =~ ^[0-9]+$ ]]; then
   echo "GITHUB_RUN_ID must be numeric." >&2
   exit 1
 fi
-if [ "$environment" = production ] && [ "$ref" != refs/heads/main ]; then
-  echo "Production packages must be built from refs/heads/main." >&2
+if [ "$environment" = production ]; then
+  case "$ref" in
+    refs/heads/main | refs/tags/v*) ;;
+    *)
+      echo "Production packages must be built from refs/heads/main or a version tag." >&2
+      exit 1
+      ;;
+  esac
+elif [[ "$ref" != refs/heads/* ]]; then
+  echo "Test packages must be built from a branch." >&2
   exit 1
 fi
 if [ -e "$output_dir" ]; then

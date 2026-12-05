@@ -113,6 +113,7 @@ describe('local deployment CLI', () => {
     await mkdir(binDir, { recursive: true });
     await cp(join(REPO_ROOT, 'deploy/deploy.sh'), join(deployDir, 'deploy.sh'));
     await cp(join(REPO_ROOT, 'deploy/validate.sh'), join(deployDir, 'validate.sh'));
+    await cp(join(REPO_ROOT, 'deploy/upload.sh'), join(deployDir, 'upload.sh'));
     await writeFile(
       join(deployDir, 'check-site.sh'),
       `#!/usr/bin/env bash
@@ -221,6 +222,17 @@ echo "rsync $*" >> "$MOCK_COMMAND_LOG"
     const log = await readFile(commandLog, 'utf8');
     expect(log).not.toContain('rsync ');
     expect(log).not.toContain('ssh ');
+  });
+
+  it('accepts a production run built from a version tag', async () => {
+    await writeRelease('production', 'https://play.dazbeat.com');
+
+    const result = await runDeploy('production', { branch: 'v0.1.0' });
+
+    expect(result.code).toBe(0);
+    expect(await readFile(commandLog, 'utf8')).toContain(
+      `ssh deploy@production-server bash /srv/dazbeat/releases/${RELEASE_ID}/deploy/activate.sh`,
+    );
   });
 
   it('uploads, finalizes, activates and checks a new release in order', async () => {
