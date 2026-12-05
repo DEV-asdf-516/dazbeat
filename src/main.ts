@@ -18,7 +18,6 @@ import {
   changeNickname,
   isNicknameAvailable,
   loadMyRankings,
-  loadMyTopRanks,
   loadProfile,
   setFeaturedAchievement,
 } from './backend/me.js';
@@ -355,7 +354,7 @@ await Promise.all([loadSongCatalog(), celestialLoad]).then(
         celestial,
         {
           isSignedIn: () => getCurrentUser(pb) !== null,
-          loadMyTopRanks: () => loadMyTopRanks(pb),
+          loadMyTopRanks: () => playRecords.loadMyTopRanks(),
           loadMyRecords: () => playRecords.loadMine(),
         },
         account,
