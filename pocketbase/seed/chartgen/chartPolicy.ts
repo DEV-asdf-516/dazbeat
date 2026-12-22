@@ -1,5 +1,5 @@
 import type { ChartLevel } from '../../../src/data/songs.js';
-import type { Difficulty, Lane, LaneCount } from '../../../src/rhythm/types.js';
+import type { Difficulty, LaneCount } from '../../../src/rhythm/types.js';
 import type { GridDivision } from './beatGrid.js';
 import type { SoundLayer } from './chartFeatures.js';
 
@@ -13,151 +13,78 @@ export interface BeatScaledMs {
 export type ChordPolicy =
   | { readonly kind: 'none' }
   | {
-      readonly kind: 'allowed';
-      readonly minStrength: number;
+      readonly kind: 'firstPerBars';
       readonly positions: readonly PositionKey[];
       readonly barWindow: number;
       readonly maxPerWindow: number;
+    }
+  | {
+      readonly kind: 'strongestPerBeats';
+      readonly positions: readonly PositionKey[];
+      readonly beatWindow: number;
+      readonly maxPerWindow: number;
     };
 
-export type LayerGroup = 'pitched' | 'drums' | 'bass';
+export type LinePart = 'vocal' | 'melody' | 'drums' | 'bass';
+
+export type ArrangementStage = 'lead' | 'answer' | 'detail';
 
 export interface DifficultyPolicy {
-  readonly inheritance: 'all' | 'core';
-  readonly order: 'score' | 'leadFirst' | 'phraseWeighted';
-  readonly holdOverlap: 'none' | 'otherLayer';
-  readonly divisions: readonly GridDivision[];
-  readonly isOffGridAllowed: boolean;
-  readonly noteLayers: readonly SoundLayer[];
-  readonly minScore: number;
-  readonly minGap: BeatScaledMs;
+  readonly stages: readonly ArrangementStage[];
+  readonly holdOverlap: 'none' | 'otherPart';
   readonly maxEventsPerWindow: number;
-  readonly minHold: BeatScaledMs;
   readonly duringHold: 'none' | 'otherHand';
   readonly chord: ChordPolicy;
-  readonly minSameLaneGap: BeatScaledMs;
-}
-
-export interface LaneLayout {
-  readonly centerPair: readonly Lane[];
-  readonly leftDrumLanes: readonly Lane[];
-  readonly rightDrumLanes: readonly Lane[];
+  readonly minSameLaneGapMs: number;
 }
 
 export const DIFFICULTY_POLICY: Readonly<Record<Difficulty, DifficultyPolicy>> = {
   easy: {
-    inheritance: 'all',
-    order: 'score',
+    stages: ['lead'],
     holdOverlap: 'none',
-    divisions: ['downbeat', 'beat'],
-    isOffGridAllowed: false,
-    noteLayers: ['kick', 'snare', 'vocal', 'melody'],
-    minScore: 0.45,
-    minGap: {
-      beats: 1,
-      minMs: 400,
-    },
     maxEventsPerWindow: 4,
-    minHold: {
-      beats: 2,
-      minMs: 800,
-    },
     duringHold: 'none',
     chord: { kind: 'none' },
-    minSameLaneGap: {
-      beats: 1,
-      minMs: 500,
-    },
+    minSameLaneGapMs: 500,
   },
   normal: {
-    inheritance: 'all',
-    order: 'score',
+    stages: ['lead'],
     holdOverlap: 'none',
-    divisions: ['downbeat', 'beat', 'half'],
-    isOffGridAllowed: false,
-    noteLayers: ['kick', 'snare', 'vocal', 'melody', 'bass'],
-    minScore: 0.32,
-    minGap: {
-      beats: 1 / 2,
-      minMs: 200,
-    },
     maxEventsPerWindow: 6,
-    minHold: {
-      beats: 1,
-      minMs: 450,
-    },
     duringHold: 'none',
     chord: {
-      kind: 'allowed',
-      minStrength: 0.8,
+      kind: 'firstPerBars',
       positions: ['downbeat'],
       barWindow: 4,
       maxPerWindow: 1,
     },
-    minSameLaneGap: {
-      beats: 1,
-      minMs: 400,
-    },
+    minSameLaneGapMs: 400,
   },
   hard: {
-    inheritance: 'core',
-    order: 'phraseWeighted',
+    stages: ['lead', 'answer'],
     holdOverlap: 'none',
-    divisions: ['downbeat', 'beat', 'half', 'quarter', 'third'],
-    isOffGridAllowed: true,
-    noteLayers: ['kick', 'snare', 'vocal', 'melody', 'bass'],
-    minScore: 0.2,
-    minGap: {
-      beats: 1 / 4,
-      minMs: 110,
-    },
     maxEventsPerWindow: 10,
-    minHold: {
-      beats: 1,
-      minMs: 400,
-    },
     duringHold: 'otherHand',
     chord: {
-      kind: 'allowed',
-      minStrength: 0.6,
+      kind: 'strongestPerBeats',
       positions: ['downbeat', 'beat', 'half'],
-      barWindow: 1,
+      beatWindow: 4,
       maxPerWindow: 1,
     },
-    minSameLaneGap: {
-      beats: 1 / 2,
-      minMs: 200,
-    },
+    minSameLaneGapMs: 200,
   },
   expert: {
-    inheritance: 'core',
-    order: 'leadFirst',
-    holdOverlap: 'otherLayer',
-    divisions: ['downbeat', 'beat', 'half', 'quarter', 'third', 'sixth'],
-    isOffGridAllowed: true,
-    noteLayers: ['kick', 'snare', 'vocal', 'melody', 'bass', 'hat'],
-    minScore: 0.13,
-    minGap: {
-      beats: 1 / 6,
-      minMs: 80,
-    },
+    stages: ['lead', 'answer', 'detail'],
+    holdOverlap: 'otherPart',
     maxEventsPerWindow: 14,
-    minHold: {
-      beats: 1,
-      minMs: 350,
-    },
     duringHold: 'otherHand',
     chord: {
-      kind: 'allowed',
-      minStrength: 0.5,
+      kind: 'strongestPerBeats',
       positions: ['downbeat', 'beat', 'half', 'quarter', 'third', 'sixth', 'offGrid', 'ungridded'],
-      barWindow: 1,
+      beatWindow: 4,
       maxPerWindow: 2,
     },
-    minSameLaneGap: {
-      beats: 1 / 2,
-      minMs: 180,
-    },
+    minSameLaneGapMs: 180,
   },
 };
 
@@ -168,22 +95,95 @@ export const LAYER_WEIGHTS: Readonly<Record<SoundLayer, number>> = {
   melody: 0.8,
   bass: 0.6,
   hat: 0.4,
+  tom: 0.6,
+  cymbal: 0.4,
+  mix: 0.6,
 };
+
+export type LayerGroup = 'pitched' | 'drums' | 'bass';
 
 export const LAYER_GROUPS: Readonly<Record<SoundLayer, LayerGroup>> = {
   kick: 'drums',
   snare: 'drums',
   hat: 'drums',
+  tom: 'drums',
+  cymbal: 'drums',
+  mix: 'drums',
   bass: 'bass',
   vocal: 'pitched',
   melody: 'pitched',
 };
 
-export const LEAD_GROUP_ORDER: readonly LayerGroup[] = ['pitched', 'drums', 'bass'];
+export const LINE_PARTS: readonly LinePart[] = ['vocal', 'melody', 'drums', 'bass'];
 
-export const LEAD_WINDOW_BARS = 1;
+export const PART_OF_LAYER: Readonly<Record<SoundLayer, LinePart | null>> = {
+  vocal: 'vocal',
+  melody: 'melody',
+  kick: 'drums',
+  snare: 'drums',
+  tom: 'drums',
+  bass: 'bass',
+  hat: null,
+  cymbal: null,
+  mix: null,
+};
+
+export const PHRASE_SEGMENTATION = {
+  noveltyWindowBars: 2,
+  boundaryQuantile: 0.75,
+  minBars: 2,
+  maxBars: 8,
+};
+
+export const VOCAL_LEAD = {
+  minHitsPerBar: 2,
+  minBarShare: 0.5,
+};
+
+export const PHRASE_MOTIF = {
+  minSimilarity: 0.8,
+};
+
+export const LEAD_REST: BeatScaledMs = {
+  beats: 1 / 2,
+  minMs: 150,
+};
+
+export const LINE_OPENING_REST: BeatScaledMs = {
+  beats: 1,
+  minMs: 300,
+};
+
+export const LINE_BORROW_REACH: BeatScaledMs = {
+  beats: 1 / 8,
+  minMs: 60,
+};
+
+export const CORE_PATTERN_SHARE = 0.5;
 
 export const CORE_DIVISIONS: readonly GridDivision[] = ['downbeat', 'beat'];
+
+export const PATTERN_LEVEL_ORDER: readonly PositionKey[] = [
+  'offGrid',
+  'eighth',
+  'sixth',
+  'quarter',
+  'third',
+  'half',
+  'beat',
+  'downbeat',
+  'ungridded',
+];
+
+export const SLOT_DENOMINATORS: Readonly<Record<GridDivision, number>> = {
+  downbeat: 1,
+  beat: 1,
+  half: 2,
+  third: 3,
+  quarter: 4,
+  sixth: 6,
+  eighth: 8,
+};
 
 export const PRIMARY_LAYER_ORDER: readonly SoundLayer[] = [
   'vocal',
@@ -191,7 +191,10 @@ export const PRIMARY_LAYER_ORDER: readonly SoundLayer[] = [
   'snare',
   'melody',
   'bass',
+  'tom',
   'hat',
+  'cymbal',
+  'mix',
 ];
 
 export const POSITION_WEIGHTS: Readonly<Record<PositionKey, number>> = {
@@ -201,6 +204,7 @@ export const POSITION_WEIGHTS: Readonly<Record<PositionKey, number>> = {
   quarter: 0.6,
   third: 0.6,
   sixth: 0.5,
+  eighth: 0.5,
   offGrid: 0.5,
   ungridded: 0.8,
 };
@@ -210,30 +214,7 @@ export const MULTI_LAYER_BONUS = {
   minStrength: 0.5,
 };
 
-export const STABLE_INTERVAL = {
-  minMs: 200,
-  maxMs: 1500,
-  tolerance: 0.12,
-  neighborCount: 4,
-};
-
-export const BEAT_SMOOTHING = {
-  radiusBeats: 4,
-  minBeats: 5,
-  maxIntervalDeviationMs: 20,
-};
-
-export const PHASE_LAYERS: readonly SoundLayer[] = ['kick', 'snare'];
-
-export const PHASE_CORRECTION = {
-  minStrength: 0.5,
-  divisor: 2,
-  maxDeviationMs: 100,
-  minSampleCount: 16,
-  maxOffsetMs: 80,
-};
-
-export const GRID_DIVISORS: readonly number[] = [1, 2, 4, 3, 6];
+export const GRID_DIVISORS: readonly number[] = [1, 2, 4, 3, 6, 8];
 
 export const DIVISION_SIMPLICITY: Readonly<Record<GridDivision, number>> = {
   downbeat: 0,
@@ -242,71 +223,37 @@ export const DIVISION_SIMPLICITY: Readonly<Record<GridDivision, number>> = {
   quarter: 2,
   third: 3,
   sixth: 4,
+  eighth: 5,
 };
 
-export const SNAP = {
-  maxDistanceMs: 35,
-  simplerPreferenceMs: 8,
-  tupletAdvantageMs: 10,
-};
+export const SNAP_SIGMA_SPREAD = 3;
 
-export const EVENT_MERGE_MS = 30;
+export const SNAP_FALLBACK_SPREAD_MS = 35;
 
 export const DENSITY_WINDOW_MS = 2000;
 
-export const HOLD_LAYERS: readonly SoundLayer[] = ['vocal', 'melody'];
-
-export const HOLD_END_SNAP_MS = 35;
-
-export const HOLD_RELEASE_GAP: BeatScaledMs = {
-  beats: 1 / 2,
-  minMs: 250,
-};
+export const HOLD_MIN_SUSTAIN_CONFIDENCE = 0.3;
 
 export const CHORD_LAYERS: readonly SoundLayer[] = ['kick', 'snare', 'vocal', 'melody'];
 
 export const CHORD_MIN_LAYER_COUNT = 2;
 
-export const LANE_LAYOUTS: Readonly<Record<LaneCount, LaneLayout>> = {
-  4: {
-    centerPair: [1, 2],
-    leftDrumLanes: [1, 0],
-    rightDrumLanes: [2, 3],
-  },
-  5: {
-    centerPair: [1, 3],
-    leftDrumLanes: [1, 0],
-    rightDrumLanes: [3, 4],
-  },
-  6: {
-    centerPair: [2, 3],
-    leftDrumLanes: [2, 1, 0],
-    rightDrumLanes: [3, 4, 5],
-  },
-};
-
 export const LANE_SEARCH = {
   beamWidth: 16,
 };
 
-export const LANE_SEARCH_SCOPE: Readonly<Record<LaneCount, readonly Difficulty[]>> = {
-  4: ['hard', 'expert'],
-  5: [],
-  6: [],
+export const LANE_MOTION = {
+  leapSemitones: 5,
+  leapLanes: 2,
+  minRegisterSemitones: 2,
 };
 
 export const PITCHED_LAYERS: readonly SoundLayer[] = ['vocal', 'melody'];
 
-export const LEFT_DRUM_LAYERS: readonly SoundLayer[] = ['kick', 'bass'];
-
-export const MIN_REPEAT_BAR_NOTES = 2;
-
-export const PHRASE_GAP = {
-  beats: 2,
-  ungriddedMs: 1000,
+export const QUICK_REPEAT: BeatScaledMs = {
+  beats: 1,
+  minMs: 300,
 };
-
-export const MIN_PHRASE_PITCH_RANGE = 2;
 
 export const CROWDED_GAP: BeatScaledMs = {
   beats: 1 / 2,
