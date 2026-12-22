@@ -1,9 +1,9 @@
 import { DIFFICULTIES, ZODIACS } from '../../../src/data/songs.js';
 import type { Zodiac } from '../../../src/data/songs.js';
 import type { PlaySubmission } from '../../../src/data/playSubmission.js';
-import { parseJson } from '../../../src/json.js';
-import { PLAY_INPUTS, PLAY_RESULTS, PLAY_REVIEWS } from '../../../src/pbCollections.js';
-import { where } from '../../../src/pbQuery.js';
+import { getField } from 'pb-query/jsvm';
+import type { JsvmContext, NativeRecord } from 'pb-query/jsvm';
+import { PLAY_INPUTS, PLAY_RESULTS, PLAY_REVIEWS, SUPERUSERS } from '../../../src/pbSchema.js';
 import { LANE_COUNTS } from '../../../src/rhythm/lanes.js';
 import type {
   Difficulty,
@@ -12,8 +12,7 @@ import type {
   LaneCount,
 } from '../../../src/rhythm/types.js';
 import { isFiniteNumber, isRecord } from '../../../src/typeGuards.js';
-import { parseOneOf, saveRecord } from '../jsvm.js';
-import type { JsvmApp, JsvmRecord, JsvmRuntime } from '../jsvm.js';
+import { parseDbDate, parseOneOf } from '../jsvm.js';
 import type {
   AutoplayCheck,
   AutoplayReason,
@@ -43,21 +42,21 @@ export interface PlayResultFields {
   readonly achievedAtMs: number;
 }
 
-export function savePlayResult(
-  runtime: JsvmRuntime,
-  tx: JsvmApp,
-  fields: PlayResultFields,
-): string {
+export function savePlayResult(tx: JsvmContext, fields: PlayResultFields): string {
   const { achievedAtMs, ...stored } = fields;
-  return saveRecord(runtime, tx, PLAY_RESULTS.name, {
-    ...stored,
-    achievedAt: new Date(achievedAtMs).toISOString(),
-  }).id;
+  return tx.records.create(
+    PLAY_RESULTS,
+    {
+      ...stored,
+      autoplayReasons: [...stored.autoplayReasons],
+      achievedAt: new Date(achievedAtMs).toISOString(),
+    },
+    { returning: 'native' },
+  ).id;
 }
 
 export function savePlayInput(
-  runtime: JsvmRuntime,
-  tx: JsvmApp,
+  tx: JsvmContext,
   input: {
     readonly playResult: string;
     readonly submission: PlaySubmission;
@@ -66,7 +65,7 @@ export function savePlayInput(
     readonly gameEndMs: number;
   },
 ): void {
-  saveRecord(runtime, tx, PLAY_INPUTS.name, input);
+  tx.records.create(PLAY_INPUTS, input, { returning: 'none' });
 }
 
 function readStoredNumber(stored: Record<string, unknown>, field: string): number {
@@ -77,11 +76,10 @@ function readStoredNumber(stored: Record<string, unknown>, field: string): numbe
   return value;
 }
 
-function parseCounts(text: string): JudgmentCounts {
-  const counts = parseJson(text);
+function parseCounts(counts: unknown): JudgmentCounts {
   // 이 서버가 저장한 JSON 열이라 형식이 다르면 개발 오류다.
   if (!isRecord(counts)) {
-    throw new Error(`Invalid stored counts: ${text}`);
+    throw new Error(`Invalid stored counts: ${JSON.stringify(counts)}`);
   }
   return {
     perfect: readStoredNumber(counts, 'perfect'),
@@ -92,41 +90,60 @@ function parseCounts(text: string): JudgmentCounts {
   };
 }
 
-export function parsePlayResultRecord(record: JsvmRecord) {
+export function parseReviewerRecord(auth: NativeRecord<typeof SUPERUSERS>): {
+  id: string;
+  email: string;
+} {
   return {
-    userId: record.getString('user'),
-    song: {
-      id: record.getString('song'),
-      constellation: parseOneOf(
-        ZODIACS,
-        'Unknown constellation',
-        record.getString('constellation'),
-      ),
-    },
-    chart: {
-      id: record.getString('chart'),
-      difficulty: parseOneOf(DIFFICULTIES, 'Unknown difficulty', record.getString('difficulty')),
-      laneCount: parseOneOf(LANE_COUNTS, 'Unknown lane count', record.getInt('laneCount')),
-    },
-    chartRevision: record.getString('chartRevision'),
-    result: {
-      score: record.getFloat('score'),
-      accuracy: record.getFloat('accuracy'),
-      maxCombo: record.getInt('maxCombo'),
-      counts: parseCounts(record.getString('counts')),
-    },
-    achievedAtMs: record.getDateTime('achievedAt').time().unixMilli(),
+    id: auth.id,
+    email: getField(auth, SUPERUSERS.email),
   };
 }
 
-export function findPlayResultRecord(tx: JsvmApp, id: string): JsvmRecord | undefined {
-  const filter = where(PLAY_RESULTS, [{ id }]);
-  return tx.findRecordsByFilter(PLAY_RESULTS.name, filter.expression, '', 1, 0, filter.params)[0];
+export function parsePlayResultRecord(record: NativeRecord<typeof PLAY_RESULTS>) {
+  return {
+    userId: getField(record, PLAY_RESULTS.user),
+    song: {
+      id: getField(record, PLAY_RESULTS.song),
+      constellation: parseOneOf(
+        ZODIACS,
+        'Unknown constellation',
+        getField(record, PLAY_RESULTS.constellation),
+      ),
+    },
+    chart: {
+      id: getField(record, PLAY_RESULTS.chart),
+      difficulty: parseOneOf(
+        DIFFICULTIES,
+        'Unknown difficulty',
+        getField(record, PLAY_RESULTS.difficulty),
+      ),
+      laneCount: parseOneOf(
+        LANE_COUNTS,
+        'Unknown lane count',
+        getField(record, PLAY_RESULTS.laneCount),
+      ),
+    },
+    chartRevision: getField(record, PLAY_RESULTS.chartRevision),
+    result: {
+      score: getField(record, PLAY_RESULTS.score),
+      accuracy: getField(record, PLAY_RESULTS.accuracy),
+      maxCombo: getField(record, PLAY_RESULTS.maxCombo),
+      counts: parseCounts(getField(record, PLAY_RESULTS.counts)),
+    },
+    achievedAtMs: parseDbDate(getField(record, PLAY_RESULTS.achievedAt)),
+  };
+}
+
+export function findPlayResultRecord(
+  tx: JsvmContext,
+  id: string,
+): NativeRecord<typeof PLAY_RESULTS> | undefined {
+  return tx.records.findByIds(PLAY_RESULTS, [id])[0];
 }
 
 export function savePlayReview(
-  runtime: JsvmRuntime,
-  tx: JsvmApp,
+  tx: JsvmContext,
   review: {
     readonly playResult: string;
     readonly decision: ReviewDecision;
@@ -135,5 +152,5 @@ export function savePlayReview(
     readonly note: string;
   },
 ): void {
-  saveRecord(runtime, tx, PLAY_REVIEWS.name, review);
+  tx.records.create(PLAY_REVIEWS, review, { returning: 'none' });
 }

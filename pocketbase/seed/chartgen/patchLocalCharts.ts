@@ -1,10 +1,9 @@
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
+import { createAuth, createRecords } from 'pb-query/sdk';
 import PocketBase from 'pocketbase';
-import { CHARTS, SONGS } from '../../../src/pbCollections.js';
-import { relation, select } from '../../../src/pbQuery.js';
-import { isRecord } from '../../../src/typeGuards.js';
+import { CHARTS, SONGS, SUPERUSERS } from '../../../src/pbSchema.js';
 import { readLocalTarget } from '../seed.js';
 import { DEFAULT_SEED_DATA_DIR, loadSeedManifest } from '../seedManifest.js';
 
@@ -32,34 +31,28 @@ export async function patchLocalCharts(
       : manifest.songs.filter((song) => positionals.includes(song.key));
 
   const pb = new PocketBase(url);
-  await pb.collection('_superusers').authWithPassword(email, password);
-  const records = await pb
-    .collection(CHARTS.name)
-    .getFullList(
-      select(
-        CHARTS,
-        ['id', 'difficulty', 'laneCount', 'data', 'level'],
-        [relation(CHARTS, 'song', SONGS, ['key'])],
-      ),
-    );
+  await createAuth(pb).authWithPassword(SUPERUSERS, email, password);
+  const records = createRecords(pb);
+  const storedCharts = await records
+    .select(CHARTS.id, CHARTS.difficulty, CHARTS.laneCount, CHARTS.data, CHARTS.level)
+    .from(CHARTS)
+    .expand(CHARTS.song, { select: [SONGS.key] })
+    .fetchAll();
   const missingCharts: string[] = [];
   for (const song of targetSongs) {
     for (const { laneCount, difficulty, level, data } of song.charts) {
-      const record = records.find((candidate) => {
-        const expandedSong: unknown = candidate.expand?.['song'];
-        return (
-          isRecord(expandedSong) &&
-          expandedSong['key'] === song.key &&
-          candidate['laneCount'] === laneCount &&
-          candidate['difficulty'] === difficulty
-        );
-      });
+      const record = storedCharts.find(
+        (candidate) =>
+          candidate.expand?.song?.key === song.key &&
+          candidate.laneCount === laneCount &&
+          candidate.difficulty === difficulty,
+      );
       if (record === undefined) {
         missingCharts.push(`${song.key} ${laneCount}K ${difficulty}`);
         continue;
       }
-      if (record['level'] !== level || !isDeepStrictEqual(record['data'], data)) {
-        await pb.collection(CHARTS.name).update(record.id, {
+      if (record.level !== level || !isDeepStrictEqual(record.data, data)) {
+        await records.update(CHARTS, record.id, {
           data,
           level,
         });

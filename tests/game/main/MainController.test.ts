@@ -4,7 +4,7 @@ import type { AuthUser } from '../../../src/data/account.js';
 import { parseNickname } from '../../../src/data/nickname.js';
 import type { Nickname } from '../../../src/data/nickname.js';
 import type { MaintenanceWindow } from '../../../src/maintenance.js';
-import type { Notice } from '../../../src/data/notices.js';
+import type { Notice, NoticeCursor, NoticePage } from '../../../src/data/notices.js';
 import type { FeedbackKind } from '../../../src/data/feedback.js';
 import type { AccountState } from '../../../src/game/app/accountState.js';
 import { isControlsHelpShown } from '../../../src/game/app/controlsGuide.js';
@@ -72,7 +72,8 @@ interface Harness {
   dismissCount(): number;
   cancelSignInCount(): number;
   signOutCount(): number;
-  readonly published: Pending<readonly Notice[]>;
+  readonly published: Pending<NoticePage>;
+  readonly noticeLoads: { readonly after: NoticeCursor; readonly page: Pending<NoticePage> }[];
   readonly dismissedNoticeIds: (readonly string[])[];
   takeAutoOpenCount(): number;
   readonly copiedTexts: string[];
@@ -128,7 +129,8 @@ function createHarness(
   let cancelSignInCount = 0;
   let signOutCount = 0;
   let dismissCount = 0;
-  const published = pending<readonly Notice[]>();
+  const published = pending<NoticePage>();
+  const noticeLoads: Harness['noticeLoads'][number][] = [];
   const dismissedNoticeIds: (readonly string[])[] = [];
   let takeAutoOpenCount = 0;
   const copiedTexts: string[] = [];
@@ -182,6 +184,14 @@ function createHarness(
     },
     {
       published: published.promise,
+      loadMore: (after) => {
+        const page = pending<NoticePage>();
+        noticeLoads.push({
+          after,
+          page,
+        });
+        return page.promise;
+      },
       takeAutoOpen: () => {
         takeAutoOpenCount += 1;
         return board.isAutoOpenAvailable ?? true;
@@ -239,6 +249,7 @@ function createHarness(
     cancelSignInCount: () => cancelSignInCount,
     signOutCount: () => signOutCount,
     published,
+    noticeLoads,
     dismissedNoticeIds,
     takeAutoOpenCount: () => takeAutoOpenCount,
     copiedTexts,
@@ -873,9 +884,20 @@ function makeNotice(id: string): Notice {
 }
 
 const NOTICES = [makeNotice('notice-b'), makeNotice('notice-a')];
+const NEXT_CURSOR: NoticeCursor = {
+  created: '2026-11-25 08:00:00.000Z',
+  recordId: 'notice-a',
+};
 
-async function arrive(harness: Harness, items: readonly Notice[] = NOTICES): Promise<void> {
-  harness.published.resolve(items);
+async function arrive(
+  harness: Harness,
+  items: readonly Notice[] = NOTICES,
+  next: NoticeCursor | null = null,
+): Promise<void> {
+  harness.published.resolve({
+    notices: items,
+    next,
+  });
   await flush();
 }
 
@@ -967,6 +989,7 @@ describe('MainController notices', () => {
       items: NOTICES,
       contentHeightPx: NOTICE_CONTENT_HEIGHT_PX,
       links: [],
+      more: { kind: 'end' },
     });
     expect(latest(harness).noticeBoard).toEqual({
       kind: 'open',
@@ -1186,6 +1209,60 @@ describe('MainController notices', () => {
     harness.controller.scrollNoticeBoard(NOTICE_SCROLL_STEP_PX);
 
     expect(latest(harness)).toBe(opened);
+  });
+
+  const maxScrollPx = NOTICE_CONTENT_HEIGHT_PX - NOTICE_VIEWPORT_HEIGHT_PX;
+
+  it('loads the next page once the board reaches the end and appends it in place', async () => {
+    const harness = createHarness(() => null);
+    await arrive(harness, NOTICES, NEXT_CURSOR);
+
+    harness.controller.scrollNoticeBoard(NOTICE_SCROLL_STEP_PX);
+    expect(harness.noticeLoads).toHaveLength(0);
+
+    harness.controller.scrollNoticeBoard(maxScrollPx);
+    harness.controller.scrollNoticeBoard(NOTICE_SCROLL_STEP_PX);
+    expect(harness.noticeLoads.map(({ after }) => after)).toEqual([NEXT_CURSOR]);
+
+    const older = makeNotice('notice-0');
+    requireDefined(harness.noticeLoads[0], 'Missing notice load', 0).page.resolve({
+      notices: [older],
+      next: null,
+    });
+    await flush();
+
+    expect(latest(harness).notices).toMatchObject({
+      kind: 'ready',
+      items: [...NOTICES, older],
+      more: { kind: 'end' },
+    });
+    expect(latest(harness).noticeBoard).toMatchObject({ scrollPx: maxScrollPx });
+    harness.controller.scrollNoticeBoard(NOTICE_SCROLL_STEP_PX);
+    expect(harness.noticeLoads).toHaveLength(1);
+  });
+
+  it('keeps the notices after a failed page and asks again on the next scroll', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const harness = createHarness(() => null);
+    await arrive(harness, NOTICES, NEXT_CURSOR);
+    harness.controller.scrollNoticeBoard(maxScrollPx);
+
+    requireDefined(harness.noticeLoads[0], 'Missing notice load', 0).page.reject(
+      new Error('offline'),
+    );
+    await flush();
+
+    expect(latest(harness).notices).toMatchObject({
+      items: NOTICES,
+      more: {
+        kind: 'ready',
+        cursor: NEXT_CURSOR,
+      },
+    });
+    harness.controller.scrollNoticeBoard(NOTICE_SCROLL_STEP_PX);
+    expect(harness.noticeLoads).toHaveLength(2);
+    expect(warn).toHaveBeenCalledOnce();
+    warn.mockRestore();
   });
 });
 

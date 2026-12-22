@@ -5,16 +5,12 @@ routerAdd(
   '/api/dazbeat/leaderboards/{chartId}',
   (e) => {
     const { RANKING_REJECTIONS } = require(`${__hooks}/lib/ranking/dto.cjs`);
+    const { createContext } = require(`${__hooks}/lib/context.cjs`);
     const { loadLeaderboard } = require(`${__hooks}/lib/ranking/service.cjs`);
-    const { HTTP_STATUS } = require(`${__hooks}/lib/pbQuery.cjs`);
+    const { HTTP_STATUS } = require(`${__hooks}/lib/httpStatus.cjs`);
     const fail = (status, code, message) => e.json(status, { status, code, message });
 
-    const load = loadLeaderboard(
-      { DynamicModel, arrayOf, dbx: $dbx },
-      e.app,
-      e.request.pathValue('chartId'),
-      e.auth,
-    );
+    const load = loadLeaderboard(createContext(e.app), e.request.pathValue('chartId'), e.auth);
     if (load.kind === 'notFound') {
       const { status, message } = RANKING_REJECTIONS.chart_not_found;
       return fail(status, 'chart_not_found', message);
@@ -33,7 +29,7 @@ routerAdd(
       `${__hooks}/lib/ranking/dto.cjs`,
     );
     const { recordGuestPlayer } = require(`${__hooks}/lib/ranking/service.cjs`);
-    const { HTTP_STATUS } = require(`${__hooks}/lib/pbQuery.cjs`);
+    const { HTTP_STATUS } = require(`${__hooks}/lib/httpStatus.cjs`);
     const fail = (status, code, message) => e.json(status, { status, code, message });
 
     if (e.auth !== null) {
@@ -49,7 +45,7 @@ routerAdd(
       }
       throw error;
     }
-    recordGuestPlayer({ Record, DynamicModel, arrayOf, dbx: $dbx }, e.app, {
+    recordGuestPlayer(e.app, {
       chart: e.request.pathValue('chartId'),
       chartRevision,
     });
@@ -59,7 +55,8 @@ routerAdd(
 );
 
 onRecordCreate((e) => {
+  const { createContext } = require(`${__hooks}/lib/context.cjs`);
   const { fillScoreChartFields } = require(`${__hooks}/lib/ranking/service.cjs`);
-  fillScoreChartFields({ DynamicModel, arrayOf, dbx: $dbx }, e.app, e.record);
+  fillScoreChartFields(createContext(e.app), e.record);
   e.next();
 }, 'scores');

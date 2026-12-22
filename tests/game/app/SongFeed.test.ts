@@ -212,7 +212,7 @@ describe('SongFeed', () => {
     expect(calls).toEqual([null]);
 
     isFailing = false;
-    await feed.requestMoreFromUser();
+    await feed.requestNext();
 
     expect(calls).toEqual([null, null]);
     expect(feed.status).toBe('complete');
@@ -427,7 +427,7 @@ describe('SongFeed', () => {
 
     unsubscribe();
     isFailing = false;
-    await feed.requestMoreFromUser();
+    await feed.requestNext();
 
     expect(statuses).toHaveLength(4);
     expect(feed.status).toBe('complete');

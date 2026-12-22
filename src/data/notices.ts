@@ -6,3 +6,13 @@ export interface Notice {
   readonly title: Readonly<Record<Language, string>>;
   readonly body: Readonly<Record<Language, string>>;
 }
+
+export interface NoticeCursor {
+  readonly created: string;
+  readonly recordId: string;
+}
+
+export interface NoticePage {
+  readonly notices: readonly Notice[];
+  readonly next: NoticeCursor | null;
+}

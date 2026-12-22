@@ -10,70 +10,45 @@ import type {
 } from '../../../src/data/achievements.js';
 import { DIFFICULTIES, ZODIACS } from '../../../src/data/songs.js';
 import type { Zodiac } from '../../../src/data/songs.js';
+import { and } from 'pb-query';
+import { getField } from 'pb-query/jsvm';
+import type { JsvmContext } from 'pb-query/jsvm';
+import { caseWhen, count } from 'pb-query/sql';
 import {
-  EARNED_CHART_MARKS,
   ACHIEVEMENTS,
   ALBUMS,
   CHARTS,
   EARNED_ACHIEVEMENTS,
-  PLAY_RESULTS,
+  EARNED_CHART_MARKS,
   EARNED_SONG_MARKS,
+  PLAY_RESULTS,
   SONGS,
-} from '../../../src/pbCollections.js';
-import { column, columns, joinOn } from '../../../src/pbSql.js';
+} from '../../../src/pbSchema.js';
 import type { Difficulty } from '../../../src/rhythm/types.js';
-import { parseOneOf, saveRecord, selectRow, selectRows } from '../jsvm.js';
-import type { DbApp, JsvmApp, JsvmRuntime } from '../jsvm.js';
+import { parseDbDate, parseOneOf } from '../jsvm.js';
 import type { PublishedSong, StoredAchievement, StoredMark, UserAchievements } from './dto.js';
 
-const ACHIEVEMENT_COLUMNS = [
-  'key',
-  'achievementSet',
-  'category',
-  'kind',
-  'target',
-  'mark',
-  'difficulty',
-  'zodiac',
-  'album',
-  'retired',
-  'nameKo',
-  'nameJa',
-  'nameEn',
-] as const;
-
-export function readAchievements(
-  runtime: Pick<JsvmRuntime, 'DynamicModel' | 'arrayOf' | 'dbx'>,
-  app: DbApp,
-  key?: AchievementId,
-): StoredAchievement[] {
-  const query = app
-    .db()
-    .select(...columns(ACHIEVEMENTS, ACHIEVEMENT_COLUMNS))
-    .from(ACHIEVEMENTS.name)
-    .orderBy(column(ACHIEVEMENTS, 'sortOrder'), column(ACHIEVEMENTS, 'key'));
-  if (key !== undefined) {
-    query.where(runtime.dbx.hashExp({ [column(ACHIEVEMENTS, 'key')]: key }));
-  }
-  const rows = selectRows(
-    runtime,
-    {
-      key: 'text',
-      achievementSet: 'text',
-      category: 'text',
-      kind: 'text',
-      target: 'int',
-      mark: 'text',
-      difficulty: 'text',
-      zodiac: 'text',
-      album: 'text',
-      retired: 'bool',
-      nameKo: 'text',
-      nameJa: 'text',
-      nameEn: 'text',
-    },
-    query,
-  );
+export function readAchievements(ctx: JsvmContext, key?: AchievementId): StoredAchievement[] {
+  const rows = ctx.db
+    .select(
+      ACHIEVEMENTS.key,
+      ACHIEVEMENTS.achievementSet,
+      ACHIEVEMENTS.category,
+      ACHIEVEMENTS.kind,
+      ACHIEVEMENTS.target,
+      ACHIEVEMENTS.mark,
+      ACHIEVEMENTS.difficulty,
+      ACHIEVEMENTS.zodiac,
+      ACHIEVEMENTS.album,
+      ACHIEVEMENTS.retired,
+      ACHIEVEMENTS.nameKo,
+      ACHIEVEMENTS.nameJa,
+      ACHIEVEMENTS.nameEn,
+    )
+    .from(ACHIEVEMENTS)
+    .where(and(key === undefined ? undefined : ACHIEVEMENTS.key.eq(key)))
+    .orderBy(ACHIEVEMENTS.sortOrder.asc(), ACHIEVEMENTS.key.asc())
+    .fetch();
   return rows.flatMap(({ nameKo, nameJa, nameEn, ...fields }) => {
     try {
       return [
@@ -100,39 +75,30 @@ export function readAchievements(
   });
 }
 
-export function readMarks(runtime: JsvmRuntime, app: JsvmApp, userId: string): StoredMark[] {
+export function readMarks(ctx: JsvmContext, userId: string): StoredMark[] {
   // 채보가 지워졌거나 revision 이 바뀌었거나 곡이 비공개인 증거를 가려내려고 채보, 곡과 붙여 읽는다.
-  const { dbx } = runtime;
-  const markRows = selectRows(
-    runtime,
-    {
-      kind: 'text',
-      song: 'text',
-      difficulty: 'text',
-      chart: 'text',
-      chartRevision: 'text',
-      constellation: 'text',
-      isCurrent: 'bool',
-    },
-    app
-      .db()
-      .select(
-        ...columns(EARNED_CHART_MARKS, [
-          'kind',
-          'song',
-          'difficulty',
-          'chart',
-          'chartRevision',
-          'constellation',
-        ]),
-        `(${column(CHARTS, 'revision')} IS ${column(EARNED_CHART_MARKS, 'chartRevision')}
-          AND ${column(SONGS, 'isPublished')} IS TRUE) AS isCurrent`,
+  const markRows = ctx.db
+    .select(
+      EARNED_CHART_MARKS.kind,
+      EARNED_CHART_MARKS.song,
+      EARNED_CHART_MARKS.difficulty,
+      EARNED_CHART_MARKS.chart,
+      EARNED_CHART_MARKS.chartRevision,
+      EARNED_CHART_MARKS.constellation,
+      caseWhen(
+        and(CHARTS.revision.eq(EARNED_CHART_MARKS.chartRevision), SONGS.isPublished.eq(true)),
+        true,
       )
-      .from(EARNED_CHART_MARKS.name)
-      .leftJoin(CHARTS.name, dbx.exp(joinOn(CHARTS, 'id', EARNED_CHART_MARKS, 'chart')))
-      .leftJoin(SONGS.name, dbx.exp(joinOn(SONGS, 'id', EARNED_CHART_MARKS, 'song')))
-      .where(dbx.hashExp({ [column(EARNED_CHART_MARKS, 'user')]: userId })),
-  );
+        .else(false)
+        .as('isCurrent'),
+    )
+    .from(EARNED_CHART_MARKS)
+    .leftJoin(CHARTS)
+    .on(CHARTS.id.eq(EARNED_CHART_MARKS.chart))
+    .leftJoin(SONGS)
+    .on(SONGS.id.eq(EARNED_CHART_MARKS.song))
+    .where(EARNED_CHART_MARKS.user.eq(userId))
+    .fetch();
   return markRows.map((row) => ({
     kind: parseOneOf(ACHIEVEMENT_MARK_KINDS, 'Unknown achievement mark', row.kind),
     song: row.song,
@@ -145,57 +111,34 @@ export function readMarks(runtime: JsvmRuntime, app: JsvmApp, userId: string): S
 }
 
 export function readEarnedState(
-  runtime: JsvmRuntime,
-  app: JsvmApp,
+  ctx: JsvmContext,
   userId: string,
 ): {
   readonly playCount: number;
   readonly songMarks: readonly { song: string; kind: AchievementMark }[];
   readonly earnedAtMsById: ReadonlyMap<AchievementId, number>;
 } {
-  const { dbx } = runtime;
-  const { total: playCount } = selectRow(
-    runtime,
-    { total: 'int' },
-    app
-      .db()
-      .select('COUNT(*) AS total')
-      .from(PLAY_RESULTS.name)
-      .where(
-        dbx.hashExp({
-          [column(PLAY_RESULTS, 'user')]: userId,
-          [column(PLAY_RESULTS, 'reviewStatus')]: 'approved',
-        }),
-      ),
-  );
-  const songMarks = selectRows(
-    runtime,
-    {
-      song: 'text',
-      kind: 'text',
-    },
-    app
-      .db()
-      .select(...columns(EARNED_SONG_MARKS, ['song', 'kind']))
-      .from(EARNED_SONG_MARKS.name)
-      .where(dbx.hashExp({ [column(EARNED_SONG_MARKS, 'user')]: userId })),
-  ).map((row) => ({
-    song: row.song,
-    kind: parseOneOf(ACHIEVEMENT_MARK_KINDS, 'Unknown achievement mark', row.kind),
-  }));
+  const { total: playCount } = ctx.db
+    .select(count(PLAY_RESULTS.id).as('total'))
+    .from(PLAY_RESULTS)
+    .where(and(PLAY_RESULTS.user.eq(userId), PLAY_RESULTS.reviewStatus.eq('approved')))
+    .fetchOne();
+  const songMarks = ctx.db
+    .select(EARNED_SONG_MARKS.song, EARNED_SONG_MARKS.kind)
+    .from(EARNED_SONG_MARKS)
+    .where(EARNED_SONG_MARKS.user.eq(userId))
+    .fetch()
+    .map((row) => ({
+      song: row.song,
+      kind: parseOneOf(ACHIEVEMENT_MARK_KINDS, 'Unknown achievement mark', row.kind),
+    }));
   const earnedAtMsById = new Map(
-    selectRows(
-      runtime,
-      {
-        achievement: 'text',
-        earnedAt: 'date',
-      },
-      app
-        .db()
-        .select(...columns(EARNED_ACHIEVEMENTS, ['achievement', 'earnedAt']))
-        .from(EARNED_ACHIEVEMENTS.name)
-        .where(dbx.hashExp({ [column(EARNED_ACHIEVEMENTS, 'user')]: userId })),
-    ).map((row) => [row.achievement, row.earnedAt] as const),
+    ctx.db
+      .select(EARNED_ACHIEVEMENTS.achievement, EARNED_ACHIEVEMENTS.earnedAt)
+      .from(EARNED_ACHIEVEMENTS)
+      .where(EARNED_ACHIEVEMENTS.user.eq(userId))
+      .fetch()
+      .map((row) => [row.achievement, parseDbDate(row.earnedAt)] as const),
   );
   return {
     playCount,
@@ -204,9 +147,8 @@ export function readEarnedState(
   };
 }
 
-export function readPublishedSongs(runtime: JsvmRuntime, app: JsvmApp): PublishedSong[] {
+export function readPublishedSongs(ctx: JsvmContext): PublishedSong[] {
   // 채보 data 열은 크고 수가 많아 곡과 제공 난이도 조합만 읽고, 곡별로 묶는 건 여기서 한다.
-  const { dbx } = runtime;
   const songs = new Map<
     string,
     {
@@ -216,22 +158,14 @@ export function readPublishedSongs(runtime: JsvmRuntime, app: JsvmApp): Publishe
       difficulties: [Difficulty, ...Difficulty[]];
     }
   >();
-  for (const row of selectRows(
-    runtime,
-    {
-      id: 'text',
-      constellation: 'text',
-      album: 'text',
-      difficulty: 'text',
-    },
-    app
-      .db()
-      .select(...columns(SONGS, ['id', 'constellation', 'album']), column(CHARTS, 'difficulty'))
-      .distinct(true)
-      .from(SONGS.name)
-      .innerJoin(CHARTS.name, dbx.exp(joinOn(CHARTS, 'song', SONGS, 'id')))
-      .where(dbx.hashExp({ [column(SONGS, 'isPublished')]: true })),
-  )) {
+  const rows = ctx.db
+    .selectDistinct(SONGS.id, SONGS.constellation, SONGS.album, CHARTS.difficulty)
+    .from(SONGS)
+    .innerJoin(CHARTS)
+    .on(CHARTS.song.eq(SONGS.id))
+    .where(SONGS.isPublished.eq(true))
+    .fetch();
+  for (const row of rows) {
     const difficulty = parseOneOf(DIFFICULTIES, 'Unknown difficulty', row.difficulty);
     const song = songs.get(row.id);
     if (song === undefined) {
@@ -248,65 +182,65 @@ export function readPublishedSongs(runtime: JsvmRuntime, app: JsvmApp): Publishe
   return [...songs.values()];
 }
 
-export function readAlbums(
-  runtime: JsvmRuntime,
-  app: JsvmApp,
-): ReadonlyMap<string, AchievementAlbum> {
+export function readAlbums(ctx: JsvmContext): ReadonlyMap<string, AchievementAlbum> {
   return new Map(
-    selectRows(
-      runtime,
-      {
-        id: 'text',
-        key: 'text',
-        name: 'text',
-      },
-      app
-        .db()
-        .select(...columns(ALBUMS, ['id', 'key', 'name']))
-        .from(ALBUMS.name),
-    ).map(({ id, key, name }) => [
-      id,
-      {
-        key,
-        name,
-      },
-    ]),
+    ctx.db
+      .select(ALBUMS.id, ALBUMS.key, ALBUMS.name)
+      .from(ALBUMS)
+      .fetch()
+      .map(({ id, key, name }) => [
+        id,
+        {
+          key,
+          name,
+        },
+      ]),
   );
 }
 
 export function savePlayChartMark(
-  runtime: Pick<JsvmRuntime, 'Record'>,
-  tx: JsvmApp,
+  tx: JsvmContext,
   userId: string,
   mark: Omit<StoredMark, 'isCurrent'>,
 ): void {
-  saveRecord(runtime, tx, EARNED_CHART_MARKS.name, {
-    ...mark,
-    user: userId,
-    source: 'play',
-  });
+  tx.records.create(
+    EARNED_CHART_MARKS,
+    {
+      ...mark,
+      user: userId,
+      source: 'play',
+    },
+    { returning: 'none' },
+  );
 }
 
 export function saveUserAchievements(
-  runtime: JsvmRuntime,
-  tx: JsvmApp,
+  tx: JsvmContext,
   userId: string,
   achievements: UserAchievements,
 ): UserAchievements {
   achievements.newSongMarks.forEach((songMark) =>
-    saveRecord(runtime, tx, EARNED_SONG_MARKS.name, {
-      user: userId,
-      song: songMark.song,
-      kind: songMark.kind,
-    }),
+    tx.records.create(
+      EARNED_SONG_MARKS,
+      {
+        user: userId,
+        song: songMark.song,
+        kind: songMark.kind,
+      },
+      { returning: 'none' },
+    ),
   );
   const earnedAtMsById = new Map(achievements.earnedAtMsById);
   for (const id of achievements.newAchievements) {
-    const record = saveRecord(runtime, tx, EARNED_ACHIEVEMENTS.name, {
-      user: userId,
-      achievement: id,
-    });
-    earnedAtMsById.set(id, record.getDateTime('earnedAt').time().unixMilli());
+    const record = tx.records.create(
+      EARNED_ACHIEVEMENTS,
+      {
+        user: userId,
+        achievement: id,
+      },
+      { returning: 'native' },
+    );
+    earnedAtMsById.set(id, parseDbDate(getField(record, EARNED_ACHIEVEMENTS.earnedAt)));
   }
   return {
     ...achievements,

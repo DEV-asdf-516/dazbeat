@@ -1,6 +1,9 @@
+import { META } from 'pb-query';
+import { compileFilter } from 'pb-query/filter';
 import type PocketBase from 'pocketbase';
 import type { RecordModel } from 'pocketbase';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { FEEDBACK } from '../../../src/pbSchema.js';
 import { createClient, createTempDir, removeTempDir, startPocketBase } from './pocketBaseServer.js';
 import type { PocketBaseServer } from './pocketBaseServer.js';
 import { createUser, excludeLoopbackFromRateLimits } from './testData.js';
@@ -24,9 +27,10 @@ async function sendFeedback(
 }
 
 async function readFeedbackByBody(body: string): Promise<RecordModel[]> {
+  const { expression, params } = compileFilter(FEEDBACK.body.eq(body));
   return server.superuser
-    .collection('feedback')
-    .getFullList({ filter: server.superuser.filter('body = {:body}', { body }) });
+    .collection(FEEDBACK[META].name)
+    .getFullList({ filter: server.superuser.filter(expression, params) });
 }
 
 beforeAll(async () => {

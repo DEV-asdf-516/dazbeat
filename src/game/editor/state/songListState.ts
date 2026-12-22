@@ -444,8 +444,6 @@ export type EditorSelectRegion =
 type SelectReader = StateReader<ChartEditorSelectView>;
 
 const readCategory: SelectReader = (view) => view.category;
-const readHoveredFilter: SelectReader = (view) => getHoveredFilter(view);
-const readFocusedRowIndex: SelectReader = (view) => getFocusedRowIndex(view);
 const readRowCount: SelectReader = (view) => view.rows.length;
 const readTopIndex: SelectReader = (view) => view.topIndex;
 const readSongCount: SelectReader = (view) => view.songCount;
@@ -470,8 +468,8 @@ const REGION_SOURCES: Readonly<
   Record<Exclude<EditorSelectRegion, 'listRows'>, readonly SelectReader[]>
 > = {
   filterIndicator: [readCategory],
-  filterSegments: [readCategory, readHoveredFilter],
-  listFocus: [readFocusedRowIndex],
+  filterSegments: [readCategory, getHoveredFilter],
+  listFocus: [getFocusedRowIndex],
   // 행 유무와 스크롤 여부는 행 수와 곡 수에서 정해진다.
   listFrame: [readRowCount, readTopIndex, readSongCount],
   notice: [readNoticeKind, readNoticeTitle],

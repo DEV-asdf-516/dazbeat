@@ -1,7 +1,7 @@
 import path from 'node:path';
 import ts from 'typescript';
 
-// conventions.md 5.3: 진입 함수에서 동기 호출을 따라 내려가는 깊이는 MAX_CALL_DEPTH 이하.
+// 진입 함수에서 동기 호출을 따라 내려가는 깊이는 MAX_CALL_DEPTH 이하.
 // 함수 하나만 보는 ESLint 규칙으로는 파일을 넘는 사슬을 셀 수 없어 프로그램 전체 호출 그래프로 잰다.
 const MAX_CALL_DEPTH = 7;
 const ROOT = process.cwd();
@@ -878,7 +878,7 @@ const componentOf = new Array(labels.length).fill(-1);
   labels.forEach((_, id) => order[id] < 0 && connect(id));
 }
 
-// conventions.md 3장 Controller 문장: 공개 메서드는 apply 를 한 번 넘게 부르지 않고 공개끼리 부르지 않으며 도우미는 apply 에 닿지 않는다.
+// Controller 모양: 공개 메서드는 apply 를 한 번 넘게 부르지 않고 공개끼리 부르지 않으며 도우미는 apply 에 닿지 않는다.
 // 역할은 이름이 아니라 접근 제한자·그래프 호출자·Screen 그리기 호출 모양으로 정한다.
 function findControllerShapeViolations() {
   // 끝난 경로가 없음을 나타낸다.

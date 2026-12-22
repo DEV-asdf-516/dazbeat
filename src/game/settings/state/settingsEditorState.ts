@@ -665,7 +665,6 @@ const readClosePressed: SettingsReader = (state) => isButtonPressed(state.hover,
 const readMode: SettingsReader = (state) => state.mode;
 const readSpeedSlider: SettingsReader = (state) => state.speedSlider;
 const readDisplayedLanguage: SettingsReader = (state) => state.displayedLanguage;
-const readControlsOpen: SettingsReader = (state) => isControlsPanelOpen(state);
 const readIsConfirmingReset: SettingsReader = (state) => state.mode.kind === 'confirmingReset';
 
 const REGION_SOURCES: Readonly<Record<SettingsRegion, readonly SettingsReader[]>> = {
@@ -679,7 +678,7 @@ const REGION_SOURCES: Readonly<Record<SettingsRegion, readonly SettingsReader[]>
   accountButton: [(state) => getAccountPanelPointerKey(state.hover)],
   // 열림이 바뀔 때만 골라져야 확인 창 페이드가 열고 닫을 때만 돈다. 문구는 칠할 때의 언어로 번역한다.
   resetDialog: [readIsConfirmingReset],
-  controls: [readControlsOpen],
+  controls: [isControlsPanelOpen],
   // 조정 버튼의 활성은 설정과 표시 언어로, 테두리는 포커스 행으로 정해진다.
   rowButtons: [readRowButtonHover, readSettings, readDisplayedLanguage, readRowIndex],
   backButton: [readBackHovered, readBackPressed],

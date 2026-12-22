@@ -244,8 +244,12 @@ export function getHoveredToastId(state: ResultState): number | null {
   return state.hover?.kind === 'toastClose' ? state.hover.toastId : null;
 }
 
+function isToastHovered(state: ResultState, toastId: number): boolean {
+  return state.hover?.kind === 'toast' && state.hover.toastId === toastId;
+}
+
 export function hoverToast(state: ResultState, toastId: number): ResultState {
-  return state.hover?.kind === 'toast' && state.hover.toastId === toastId
+  return isToastHovered(state, toastId)
     ? state
     : {
         ...state,
@@ -257,7 +261,7 @@ export function hoverToast(state: ResultState, toastId: number): ResultState {
 }
 
 export function unhoverToast(state: ResultState, toastId: number): ResultState {
-  return state.hover?.kind === 'toast' && state.hover.toastId === toastId
+  return isToastHovered(state, toastId)
     ? {
         ...state,
         hover: null,
@@ -610,12 +614,8 @@ export type ResultRegion =
 type ResultReader = StateReader<ResultState>;
 
 const readRetryChart: ResultReader = (state) => state.retryChart;
-const readHoveredDifficulty: ResultReader = (state) => getHoveredDifficulty(state);
-const readHoveredToastId: ResultReader = (state) => getHoveredToastId(state);
-const readHeldToastId: ResultReader = (state) => getHeldToastId(state);
 const readFocus: ResultReader = (state) => state.focus;
 const readShownToasts: ResultReader = (state) => state.toasts.shown;
-const readControlsOpen: ResultReader = (state) => isControlsPanelOpen(state);
 const readRetryHovered: ResultReader = (state) => isButtonHovered(state.hover, 'retry');
 const readRetryPressed: ResultReader = (state) => isButtonPressed(state.hover, 'retry');
 const readSongSelectHovered: ResultReader = (state) => isButtonHovered(state.hover, 'songSelect');
@@ -630,12 +630,12 @@ const readNoticeClosePressed: ResultReader = (state) => isButtonPressed(state.ho
 const REGION_SOURCES: Readonly<
   Record<Exclude<ResultRegion, 'menuFocusMotion'>, readonly ResultReader[]>
 > = {
-  tabs: [readRetryChart, readHoveredDifficulty],
+  tabs: [readRetryChart, getHoveredDifficulty],
   retryButton: [readRetryHovered, readRetryPressed, readFocus],
   songSelectButton: [readSongSelectHovered, readSongSelectPressed, readFocus],
   toasts: [readShownToasts],
-  toastClose: [readHoveredToastId, readHeldToastId, readShownToasts],
-  controls: [readControlsOpen],
+  toastClose: [getHoveredToastId, getHeldToastId, readShownToasts],
+  controls: [isControlsPanelOpen],
   controlsEntry: [readEntryHovered],
   accountButton: [(state) => getAccountPanelPointerKey(state.hover)],
   controlsClose: [readCloseHovered, readClosePressed],

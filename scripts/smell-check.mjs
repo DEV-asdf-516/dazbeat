@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import ts from 'typescript';
 
 const SCANNED_DIRS = ['src', 'pocketbase/lib'];
@@ -16,7 +16,8 @@ const EQUALITY_OPERATORS = new Set([
   ts.SyntaxKind.ExclamationEqualsEqualsToken,
 ]);
 
-const changedFiles = new Set(process.argv.slice(2));
+const isFailOnly = process.argv.includes('--fail-only');
+const changedFiles = new Set(process.argv.slice(2).filter((arg) => !arg.startsWith('--')));
 const files = execFileSync(
   'git',
   ['ls-files', '--cached', '--others', '--exclude-standard', ...SCANNED_DIRS],
@@ -25,7 +26,7 @@ const files = execFileSync(
   },
 )
   .split('\n')
-  .filter((path) => path.endsWith('.ts') && !path.endsWith('.d.ts'));
+  .filter((path) => path.endsWith('.ts') && !path.endsWith('.d.ts') && existsSync(path));
 
 const isLogical = (node) =>
   ts.isParenthesizedExpression(node)
@@ -122,7 +123,11 @@ for (const path of files) {
   const visit = (node) => {
     const condition = getConditionRoot(node);
     if (condition !== null && isLogical(condition) && !CONTROLLER_FILE.test(path)) {
-      addTo(conditions, normalize(condition), { path, at: locate(condition) });
+      addTo(conditions, normalize(condition), {
+        path,
+        at: locate(condition),
+        functionName: getFunctionName(condition),
+      });
     }
     if (screen !== undefined && ts.isPropertyAccessExpression(node) && isPropertyRead(node)) {
       addTo(propertyReads, `${screen} .${node.name.text}`, {
@@ -153,6 +158,21 @@ for (const path of files) {
 
 const isReported = (sites) =>
   changedFiles.size === 0 || sites.some(({ path }) => changedFiles.has(path));
+const failures = [];
+for (const [condition, sites] of conditions) {
+  const sitesByPath = new Map();
+  sites.forEach((site) => addTo(sitesByPath, site.path, site));
+  for (const pathSites of sitesByPath.values()) {
+    if (
+      new Set(pathSites.map(({ functionName }) => functionName)).size > 1 &&
+      isReported(pathSites)
+    ) {
+      failures.push(
+        `same condition in several functions of one file ${condition}: ${pathSites.map(({ at, functionName }) => `${functionName} ${at}`).join(', ')}`,
+      );
+    }
+  }
+}
 const findings = [];
 for (const [condition, sites] of conditions) {
   if (new Set(sites.map(({ path }) => path)).size > 1 && isReported(sites)) {
@@ -177,7 +197,15 @@ for (const [property, sites] of propertyReads) {
   }
 }
 
-if (findings.length > 0) {
+if (failures.length > 0) {
+  console.log('smell-check: name the repeated condition once and reuse it:');
+  for (const failure of failures) {
+    console.log(`  ${failure}`);
+  }
+  process.exitCode = 1;
+}
+
+if (findings.length > 0 && !isFailOnly) {
   console.log('smell-check (advisory, does not fail the check):');
   for (const finding of findings) {
     console.log(`  ${finding}`);

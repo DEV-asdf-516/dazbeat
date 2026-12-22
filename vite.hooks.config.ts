@@ -1,15 +1,14 @@
 import { defineConfig } from 'vite';
 
-// PocketBase JSVM(goja)이 pb_hooks 에서 require 하는 서버 번들. 도메인 폴더의 dto, repository, service 중
-// 훅이 직접 쓰는 것과 공용 모듈(pbQuery, originPolicy)을 진입점으로 둔다.
-// 기본 클라이언트 빌드와 분리한다.
 export default defineConfig({
   publicDir: false,
   build: {
     lib: {
       entry: {
-        pbQuery: 'pocketbase/lib/pbQuery.ts',
+        context: 'pocketbase/lib/context.ts',
+        httpStatus: 'pocketbase/lib/httpStatus.ts',
         originPolicy: 'pocketbase/lib/originPolicy.ts',
+        dbOptimize: 'pocketbase/lib/dbOptimize.ts',
         'achievement/dto': 'pocketbase/lib/achievement/dto.ts',
         'achievement/service/grant': 'pocketbase/lib/achievement/service/grant.ts',
         'session/dto': 'pocketbase/lib/session/dto.ts',
@@ -21,6 +20,7 @@ export default defineConfig({
         'profile/service': 'pocketbase/lib/profile/service.ts',
         'ranking/dto': 'pocketbase/lib/ranking/dto.ts',
         'review/dto': 'pocketbase/lib/review/dto.ts',
+        'review/repository': 'pocketbase/lib/review/repository.ts',
         'review/service/moderate': 'pocketbase/lib/review/service/moderate.ts',
         'ranking/service': 'pocketbase/lib/ranking/service.ts',
         'ranking/repository': 'pocketbase/lib/ranking/repository.ts',
@@ -31,6 +31,8 @@ export default defineConfig({
         'account/service': 'pocketbase/lib/account/service.ts',
         'feedback/dto': 'pocketbase/lib/feedback/dto.ts',
         'feedback/service': 'pocketbase/lib/feedback/service.ts',
+        'notice/dto': 'pocketbase/lib/notice/dto.ts',
+        'notice/repository': 'pocketbase/lib/notice/repository.ts',
       },
       formats: ['cjs'],
       fileName: (_format, entryName) => `${entryName}.cjs`,

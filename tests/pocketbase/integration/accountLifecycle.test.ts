@@ -1,8 +1,9 @@
+import { META } from 'pb-query';
 import { cp } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { RecordModel } from 'pocketbase';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { DELETED_ACCOUNT_IDENTITIES } from '../../../src/pbCollections.js';
+import { DELETED_ACCOUNT_IDENTITIES } from '../../../src/pbSchema.js';
 import {
   REJOIN_TEST_KEY,
   createTapChart,
@@ -73,7 +74,7 @@ const countUsers = (email: string) => countRows('users', 'email = {:email}', { e
 const countLinks = (sub: string) =>
   countRows('_externalAuths', 'provider = "google" && providerId = {:sub}', { sub });
 const countBlockRows = (sub: string) =>
-  countRows(DELETED_ACCOUNT_IDENTITIES.name, 'identityDigest = {:digest}', {
+  countRows(DELETED_ACCOUNT_IDENTITIES[META].name, 'identityDigest = {:digest}', {
     digest: rejoinDigest(REJOIN_TEST_KEY, sub),
   });
 

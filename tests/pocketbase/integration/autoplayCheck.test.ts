@@ -1,3 +1,5 @@
+import { META } from 'pb-query';
+import { compileFilter } from 'pb-query/filter';
 import type PocketBase from 'pocketbase';
 import type { RecordModel } from 'pocketbase';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -10,8 +12,7 @@ import {
   PLAY_INPUTS,
   PLAY_RESULTS,
   SCORES,
-} from '../../../src/pbCollections.js';
-import { where } from '../../../src/pbQuery.js';
+} from '../../../src/pbSchema.js';
 import { replayGameplay } from '../../../src/rhythm/replay.js';
 import type { Chart, InputEvent, Lane, Note } from '../../../src/rhythm/types.js';
 import { isRecord } from '../../../src/typeGuards.js';
@@ -134,9 +135,9 @@ async function readPlayCount(client: PocketBase): Promise<unknown> {
 }
 
 async function findPlayResult(sessionId: string): Promise<RecordModel> {
-  const { expression, params } = where(PLAY_RESULTS, [{ session: sessionId }]);
+  const { expression, params } = compileFilter(PLAY_RESULTS.session.eq(sessionId));
   return server.superuser
-    .collection(PLAY_RESULTS.name)
+    .collection(PLAY_RESULTS[META].name)
     .getFirstListItem(server.superuser.filter(expression, params));
 }
 
@@ -175,10 +176,10 @@ describe('POST /api/dazbeat/play/{sessionId}/result autoplay check', () => {
       review: { kind: 'pending' },
     });
     for (const spec of [SCORES, EARNED_CHART_MARKS]) {
-      const { expression, params } = where(spec, [{ user: player.id }]);
+      const { expression, params } = compileFilter(spec.user.eq(player.id));
       expect(
         await server.superuser
-          .collection(spec.name)
+          .collection(spec[META].name)
           .getFullList({ filter: server.superuser.filter(expression, params) }),
       ).toEqual([]);
     }
@@ -271,7 +272,7 @@ describe('POST /api/dazbeat/play/{sessionId}/result autoplay check', () => {
     const playResult = await findPlayResult(sessionId);
 
     expect(Object.keys(response).sort()).toEqual(RESPONSE_KEYS);
-    const records = player.client.collection(PLAY_RESULTS.name);
+    const records = player.client.collection(PLAY_RESULTS[META].name);
     await expect(records.getList()).rejects.toMatchObject({ status: 403 });
     await expect(records.getOne(playResult.id)).rejects.toMatchObject({ status: 403 });
   });
@@ -280,16 +281,16 @@ describe('POST /api/dazbeat/play/{sessionId}/result autoplay check', () => {
 const RECORDED_SONG_KEY = 'input-recorded';
 
 async function findPlayInputs(playResultId: string): Promise<RecordModel[]> {
-  const { expression, params } = where(PLAY_INPUTS, [{ playResult: playResultId }]);
+  const { expression, params } = compileFilter(PLAY_INPUTS.playResult.eq(playResultId));
   return server.superuser
-    .collection(PLAY_INPUTS.name)
+    .collection(PLAY_INPUTS[META].name)
     .getFullList({ filter: server.superuser.filter(expression, params) });
 }
 
 async function findChartSnapshots(revision: string): Promise<RecordModel[]> {
-  const { expression, params } = where(CHART_SNAPSHOTS, [{ revision }]);
+  const { expression, params } = compileFilter(CHART_SNAPSHOTS.revision.eq(revision));
   return server.superuser
-    .collection(CHART_SNAPSHOTS.name)
+    .collection(CHART_SNAPSHOTS[META].name)
     .getFullList({ filter: server.superuser.filter(expression, params) });
 }
 
@@ -382,8 +383,8 @@ describe('POST /api/dazbeat/play/{sessionId}/result input recording', () => {
     const sessionId = await startRankedPlay(player, shortChartRecord);
     const countRecords = async (name: string) =>
       (await server.superuser.collection(name).getList(1, 1)).totalItems;
-    const inputCount = await countRecords(PLAY_INPUTS.name);
-    const snapshotCount = await countRecords(CHART_SNAPSHOTS.name);
+    const inputCount = await countRecords(PLAY_INPUTS[META].name);
+    const snapshotCount = await countRecords(CHART_SNAPSHOTS[META].name);
 
     const { status } = await submitResult(player.client, sessionId, [
       {
@@ -395,15 +396,15 @@ describe('POST /api/dazbeat/play/{sessionId}/result input recording', () => {
 
     expect(status).toBe(400);
     await expect(findPlayResult(sessionId)).rejects.toMatchObject({ status: 404 });
-    expect(await countRecords(PLAY_INPUTS.name)).toBe(inputCount);
-    expect(await countRecords(CHART_SNAPSHOTS.name)).toBe(snapshotCount);
+    expect(await countRecords(PLAY_INPUTS[META].name)).toBe(inputCount);
+    expect(await countRecords(CHART_SNAPSHOTS[META].name)).toBe(snapshotCount);
   });
 
   it('keeps the inputs and chart snapshots out of the player API', async () => {
     const player = await newPlayer();
 
     for (const spec of [PLAY_INPUTS, CHART_SNAPSHOTS]) {
-      await expect(player.client.collection(spec.name).getList()).rejects.toMatchObject({
+      await expect(player.client.collection(spec[META].name).getList()).rejects.toMatchObject({
         status: 403,
       });
     }

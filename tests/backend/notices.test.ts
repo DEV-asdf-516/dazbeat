@@ -1,8 +1,8 @@
 import PocketBase from 'pocketbase';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { loadNotices } from '../../src/backend/notices.js';
+import { loadNoticePage } from '../../src/backend/notices.js';
 
-const NOTICES_PATH = '/api/collections/notices/records';
+const NOTICES_PATH = '/api/dazbeat/notices';
 
 function makeNoticeRecord(id: string, overrides: Record<string, unknown> = {}) {
   return {
@@ -24,14 +24,14 @@ function stubFetch(response: Response) {
   return fetchMock;
 }
 
-function listResponse(items: readonly unknown[]): Response {
+function listResponse(
+  items: readonly unknown[],
+  next: { created: string; recordId: string } | null = null,
+): Response {
   return new Response(
     JSON.stringify({
-      page: 1,
-      perPage: 1000,
-      totalItems: items.length,
-      totalPages: 1,
       items,
+      next,
     }),
   );
 }
@@ -41,28 +41,35 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('loadNotices', () => {
-  it('reads the latest 10 notices in one request, newest first, with only the shown fields', async () => {
+describe('loadNoticePage', () => {
+  it('reads the first page from the notices route without a cursor', async () => {
     const fetchMock = stubFetch(listResponse([]));
 
-    await loadNotices(new PocketBase('http://pb.test'));
+    await loadNoticePage(new PocketBase('http://pb.test'), null);
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const url = new URL(fetchMock.mock.calls[0]?.[0] ?? '');
     expect(url.pathname).toBe(NOTICES_PATH);
-    expect(url.searchParams.get('fields')?.split(',')).toEqual([
-      'id',
-      'created',
-      'titleKo',
-      'titleEn',
-      'titleJa',
-      'bodyKo',
-      'bodyEn',
-      'bodyJa',
-    ]);
-    expect(url.searchParams.get('sort')).toBe('-created');
-    expect(url.searchParams.get('page')).toBe('1');
-    expect(url.searchParams.get('perPage')).toBe('10');
+    expect([...url.searchParams.keys()]).toEqual([]);
+  });
+
+  it('sends the cursor and returns the next one', async () => {
+    const next = {
+      created: '2026-11-24 08:00:00.000Z',
+      recordId: 'notice_z',
+    };
+    const fetchMock = stubFetch(listResponse([makeNoticeRecord('notice_y')], next));
+
+    const page = await loadNoticePage(new PocketBase('http://pb.test'), {
+      created: '2026-11-25 08:00:00.000Z',
+      recordId: 'notice_a',
+    });
+
+    const url = new URL(fetchMock.mock.calls[0]?.[0] ?? '');
+    expect(url.searchParams.get('afterCreated')).toBe('2026-11-25 08:00:00.000Z');
+    expect(url.searchParams.get('afterId')).toBe('notice_a');
+    expect(page.notices.map((notice) => notice.id)).toEqual(['notice_y']);
+    expect(page.next).toEqual(next);
   });
 
   it('keeps the response order with titles and bodies in three languages', async () => {
@@ -73,8 +80,9 @@ describe('loadNotices', () => {
       ]),
     );
 
-    const notices = await loadNotices(new PocketBase('http://pb.test'));
+    const { notices, next } = await loadNoticePage(new PocketBase('http://pb.test'), null);
 
+    expect(next).toBeNull();
     expect(notices).toEqual([
       {
         id: 'notice_b',
@@ -116,7 +124,7 @@ describe('loadNotices', () => {
       listResponse([makeNoticeRecord('notice_b', overrides), makeNoticeRecord('notice_a')]),
     );
 
-    const notices = await loadNotices(new PocketBase('http://pb.test'));
+    const { notices } = await loadNoticePage(new PocketBase('http://pb.test'), null);
 
     expect(notices.map((notice) => notice.id)).toEqual(['notice_a']);
     expect(warn).toHaveBeenCalledOnce();
@@ -136,7 +144,7 @@ describe('loadNotices', () => {
       ),
     );
 
-    await expect(loadNotices(new PocketBase('http://pb.test'))).rejects.toMatchObject({
+    await expect(loadNoticePage(new PocketBase('http://pb.test'), null)).rejects.toMatchObject({
       status: 500,
     });
   });

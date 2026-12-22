@@ -7,8 +7,9 @@ routerAdd(
     const { FEEDBACK_REJECTIONS, InvalidFeedbackRequestError, parseFeedbackRequest } = require(
       `${__hooks}/lib/feedback/dto.cjs`,
     );
+    const { createContext } = require(`${__hooks}/lib/context.cjs`);
     const { recordFeedback } = require(`${__hooks}/lib/feedback/service.cjs`);
-    const { HTTP_STATUS } = require(`${__hooks}/lib/pbQuery.cjs`);
+    const { HTTP_STATUS } = require(`${__hooks}/lib/httpStatus.cjs`);
     const fail = (status, code, message) => e.json(status, { status, code, message });
 
     let submission;
@@ -20,19 +21,14 @@ routerAdd(
       }
       throw error;
     }
-    recordFeedback(
-      { Record, DynamicModel, arrayOf, dbx: $dbx },
-      e.app,
-      e.auth,
-      submission,
-      e.request.header.get('User-Agent'),
-    );
+    recordFeedback(createContext(e.app), e.auth, submission, e.request.header.get('User-Agent'));
     return e.noContent(HTTP_STATUS.noContent);
   },
   $apis.bodyLimit(16384),
 );
 
 cronAdd('dazbeatFeedbackRetention', '30 19 * * *', () => {
+  const { createContext } = require(`${__hooks}/lib/context.cjs`);
   const { deleteExpiredFeedback } = require(`${__hooks}/lib/feedback/service.cjs`);
-  deleteExpiredFeedback({ Record, DynamicModel, arrayOf, dbx: $dbx }, $app, Date.now());
+  deleteExpiredFeedback(createContext($app), Date.now());
 });

@@ -1,9 +1,10 @@
 import type { AchievementId } from '../../../../src/data/achievements.js';
 import type { PlaySubmission } from '../../../../src/data/playSubmission.js';
 import type { PlayReview } from '../../../../src/data/ranking.js';
+import { createContext } from 'pb-query/jsvm';
 import { requireDefined } from '../../../../src/invariant.js';
 import type { FinishedGameplayResult } from '../../../../src/rhythm/types.js';
-import type { JsvmRuntime, DbApp, TransactionalApp } from '../../jsvm.js';
+import type { JsvmApp, TransactionalApp } from '../../jsvm.js';
 import { readUserRank } from '../../ranking/repository.js';
 import type { ReviewStatus } from '../../review/dto.js';
 import { savePlayInput, savePlayResult } from '../../review/repository.js';
@@ -26,16 +27,16 @@ export type SessionConsumption =
  * 검증까지 간다. 세션의 채보와 곡도 같은 쿼리로 가져온다.
  */
 export function consumePlaySession(
-  runtime: Pick<JsvmRuntime, 'DynamicModel' | 'arrayOf' | 'dbx'>,
-  app: { runInTransaction(run: (tx: DbApp) => void): void },
+  app: { runInTransaction(run: (tx: JsvmApp) => void): void },
   sessionId: string,
   userId: string,
 ): SessionConsumption {
   let played = undefined as ReturnType<typeof readSubmittableSession> | undefined;
-  app.runInTransaction((tx) => {
-    played = readSubmittableSession(runtime, tx, sessionId, userId);
+  app.runInTransaction((txApp) => {
+    const tx = createContext(txApp);
+    played = readSubmittableSession(tx, sessionId, userId);
     if (played !== undefined) {
-      deletePlaySessions(runtime, tx, { id: sessionId });
+      deletePlaySessions(tx, { id: sessionId });
     }
   });
   return played === undefined
@@ -55,7 +56,6 @@ export type PlayRecording =
   | { readonly kind: 'chartNotFound' };
 
 export function recordPlayResult(
-  runtime: JsvmRuntime,
   app: TransactionalApp,
   play: {
     readonly userId: string;
@@ -71,10 +71,11 @@ export function recordPlayResult(
   const { userId, sessionId, played, result, autoplayCheck, submission, inputSignals, nowMs } =
     play;
   let recorded: PlayRecording | undefined;
-  app.runInTransaction((tx) => {
+  app.runInTransaction((txApp) => {
+    const tx = createContext(txApp);
     // 곡 공개 여부와 채보의 현재 revision 을 같은 시점에 읽어, 플레이 중 비공개로 바뀌었거나 수정된
     // 채보의 기록을 현재 순위와 현재 증거에서 뺀다.
-    const current = readCurrentChart(runtime, tx, played.current.chart);
+    const current = readCurrentChart(tx, played.current.chart);
     // 제출 입력을 검증하는 사이 채보가 지워졌으면 거절한다.
     if (current === undefined) {
       recorded = { kind: 'chartNotFound' };
@@ -84,7 +85,7 @@ export function recordPlayResult(
     // 랭킹·업적은 실제로 검증한 채보에 귀속해야 해서 세션의 revision 을 쓴다.
     const { verification } = played;
     const { chartRevision } = verification;
-    const playResultId = savePlayResult(runtime, tx, {
+    const playResultId = savePlayResult(tx, {
       user: userId,
       session: sessionId,
       song: played.current.song,
@@ -104,14 +105,14 @@ export function recordPlayResult(
       reviewStatus,
       achievedAtMs: nowMs,
     });
-    savePlayInput(runtime, tx, {
+    savePlayInput(tx, {
       playResult: playResultId,
       submission,
       songKey: verification.songKey,
       gameStartMs: verification.gameStartMs,
       gameEndMs: verification.gameEndMs,
     });
-    saveChartSnapshot(runtime, tx, {
+    saveChartSnapshot(tx, {
       revision: chartRevision,
       data: verification.chartData,
     });
@@ -124,7 +125,7 @@ export function recordPlayResult(
       return;
     }
     // 플레이 기록과 같은 트랜잭션에서 반영해, 검증된 플레이는 전부 기록되거나 전혀 기록되지 않는다.
-    const { isNewBest, newAchievements } = applyApprovedPlay(runtime, tx, {
+    const { isNewBest, newAchievements } = applyApprovedPlay(tx, {
       userId,
       chart: {
         id: played.current.chart,
@@ -146,7 +147,6 @@ export function recordPlayResult(
         ? {
             rank: requireDefined(
               readUserRank(
-                runtime,
                 tx,
                 {
                   chart: played.current.chart,

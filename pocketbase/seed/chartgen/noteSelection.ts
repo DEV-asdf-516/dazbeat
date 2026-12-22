@@ -1,478 +1,714 @@
 import { requireDefined } from '../../../src/invariant.js';
 import { getDistance } from '../../../src/range.js';
 import type { Difficulty } from '../../../src/rhythm/types.js';
+import { msToSec } from '../../../src/time.js';
 import {
+  countAtOrBefore,
+  findAttackToleranceMs,
+  findPositionKey,
+  isEligibleAttack,
   isWithinChartBounds,
+  placeOnTimeline,
   snapHoldEndMs,
   type ChartEvent,
   type ChartTimeBounds,
   type ChartTimeline,
 } from './beatGrid.js';
-import { SOUND_LAYERS } from './chartFeatures.js';
+import type { DifficultyLimits } from './calibration.js';
+import type { EventSource, SoundLayer } from './chartFeatures.js';
 import {
   CHORD_LAYERS,
   CHORD_MIN_LAYER_COUNT,
-  CORE_DIVISIONS,
-  DENSITY_WINDOW_MS,
+  CORE_PATTERN_SHARE,
   DIFFICULTY_POLICY,
-  HOLD_LAYERS,
-  HOLD_RELEASE_GAP,
-  LAYER_GROUPS,
+  HOLD_MIN_SUSTAIN_CONFIDENCE,
   LAYER_WEIGHTS,
-  LEAD_GROUP_ORDER,
-  LEAD_WINDOW_BARS,
-  type BeatScaledMs,
+  PART_OF_LAYER,
+  POSITION_WEIGHTS,
+  SLOT_DENOMINATORS,
+  type ArrangementStage,
   type DifficultyPolicy,
-  type LayerGroup,
+  type LinePart,
 } from './chartPolicy.js';
+import type { ModelChart } from './onsetScores.js';
+import { describeSlot, type Phrase, type PhrasePlan } from './phrasePlan.js';
+import { scaleByBeat, type LineHit, type RhythmLines } from './rhythmLine.js';
 
 const ROUNDING_HALF_MS = 0.5;
 const BELOW_ROUNDING_HALF_MS = 1e-6;
-const EQUAL_GAP_TOLERANCE_MS = 1e-6;
+const EQUAL_TIME_TOLERANCE_MS = 1e-6;
+const RECOVERED_VOICE: SoundLayer = 'mix';
+const RECOVERED_CONFIDENCE = 1;
 
-export type SelectionReason = 'added' | 'lead' | 'inherited';
-export type HoldReason = 'offGrid' | 'ungridded';
-export type CrowdingReason = 'gap' | 'density';
-export type ExclusionReason = 'position' | 'layer' | 'weak' | CrowdingReason | 'replaced';
+export type SelectionReason = 'core' | ArrangementStage;
+export type ExclusionReason =
+  'uncorroborated' | 'stage' | 'position' | 'unmatched' | 'gap' | 'density';
 
 export type EventDecision =
   | { readonly kind: 'selected'; readonly reason: SelectionReason }
-  | { readonly kind: 'held'; readonly reason: HoldReason }
-  | { readonly kind: 'excluded'; readonly reason: Exclude<ExclusionReason, 'replaced'> }
   | {
       readonly kind: 'excluded';
-      readonly reason: 'replaced';
-      readonly crowding: CrowdingReason;
-      readonly winners: readonly ChartEvent[];
-    };
-
-type ExcludedDecision = Extract<EventDecision, { readonly kind: 'excluded' }>;
-
-type Exclusion =
-  | { readonly kind: 'rule'; readonly reason: 'position' | 'layer' | 'weak' }
-  | {
-      readonly kind: 'crowded';
-      readonly reason: CrowdingReason;
-      readonly blockers: readonly ChartEvent[];
+      readonly reason: ExclusionReason;
+      readonly blockedByMs: number | null;
+      readonly isCore: boolean;
     };
 
 export type NoteLength =
   { readonly kind: 'tap' } | { readonly kind: 'hold'; readonly endTimeMs: number };
 
 export interface PlannedNote {
+  readonly attack: LineHit['attack'];
+  readonly stage: LineHit['stage'];
   readonly event: ChartEvent;
   readonly length: NoteLength;
   readonly isChord: boolean;
+  readonly isCore: boolean;
+  readonly part: LinePart | null;
+}
+
+export type PhraseRhythm = 'dsp' | 'hybrid' | 'model';
+
+export interface BarSummary {
+  readonly bar: number;
+  readonly phrase: Phrase;
+  readonly lead: LinePart | null;
+  readonly rhythm: PhraseRhythm;
+  readonly noteCount: number;
+  readonly coreCount: number;
+}
+
+export interface ModelAlignment {
+  readonly hitCount: number;
+  readonly matches: ReadonlySet<ChartEvent>;
+  readonly recovered: readonly ChartEvent[];
+  readonly unsupportedMs: readonly number[];
 }
 
 export interface DifficultyPlan {
   readonly decisions: readonly { readonly event: ChartEvent; readonly decision: EventDecision }[];
   readonly notes: readonly PlannedNote[];
+  readonly bars: readonly BarSummary[];
+  readonly alignment: ModelAlignment | null;
 }
 
-function countBelow(sortedEvents: readonly ChartEvent[], targetMs: number): number {
-  let low = 0;
-  let high = sortedEvents.length;
-  while (low < high) {
-    const middle = Math.floor((low + high) / 2);
-    if (requireDefined(sortedEvents[middle], 'Missing sorted event', middle).timeMs < targetMs) {
-      low = middle + 1;
-    } else {
-      high = middle;
-    }
-  }
-  return low;
+export type SongPlans = Readonly<Record<Difficulty, DifficultyPlan>>;
+
+export type RhythmSource =
+  | { readonly kind: 'dsp' }
+  | {
+      readonly kind: 'hybrid' | 'model';
+      readonly modelCharts: readonly ModelChart[];
+      readonly dspPlans: SongPlans;
+    };
+
+export interface SongRhythm {
+  readonly timeline: ChartTimeline;
+  readonly bounds: ChartTimeBounds;
+  readonly phrasePlan: PhrasePlan;
+  readonly lines: RhythmLines;
+  readonly limits: Readonly<Record<Difficulty, DifficultyLimits>>;
 }
 
-export function scaleByBeat(rule: BeatScaledMs, beatIntervalMs: number | null): number {
-  return beatIntervalMs === null ? rule.minMs : Math.max(rule.beats * beatIntervalMs, rule.minMs);
+export function isGapAllowed(gapMs: number, minGapMs: number, toleranceMs: number): boolean {
+  return gapMs >= minGapMs - toleranceMs - EQUAL_TIME_TOLERANCE_MS;
 }
 
-function findExclusion(
-  event: ChartEvent,
+function findBarNoteLimit(
+  timeline: ChartTimeline,
+  bounds: ChartTimeBounds,
+  maxNotesPerSecond: number,
+  bar: number,
+): number {
+  const chartStartMs = bounds.gameStartMs - bounds.minOffsetMs;
+  const chartEndMs = bounds.gameEndMs - bounds.maxOffsetMs;
+  const startMs = Math.max(timeline.barStartTimesMs[bar - 1] ?? chartStartMs, chartStartMs);
+  const endMs = Math.min(timeline.barStartTimesMs[bar] ?? chartEndMs, chartEndMs);
+  return Math.max(1, Math.round(maxNotesPerSecond * msToSec(endMs - startMs)));
+}
+
+interface Arrangement {
+  readonly chosen: ReadonlyMap<ChartEvent, SelectionReason>;
+  readonly exclusions: ReadonlyMap<ChartEvent, Extract<EventDecision, { kind: 'excluded' }>>;
+  readonly rhythmOf: ReadonlyMap<Phrase, PhraseRhythm>;
+}
+
+function arrangeRhythm(
+  { timeline, bounds, phrasePlan, lines }: SongRhythm,
   policy: DifficultyPolicy,
-  chosen: readonly ChartEvent[],
-): Exclusion | undefined {
-  const { position } = event;
-  const isPositionAllowed =
-    position.kind === 'grid'
-      ? policy.divisions.includes(position.division)
-      : position.kind === 'ungridded' || policy.isOffGridAllowed;
-  if (!isPositionAllowed) {
+  limits: DifficultyLimits,
+  fixed: ReadonlySet<ChartEvent>,
+  rhythm: PhraseRhythm,
+  matches: ReadonlySet<ChartEvent>,
+): Arrangement {
+  const toleranceMs = timeline.sigmaMs ?? 0;
+  const chosen = new Map<ChartEvent, SelectionReason>();
+  const exclusions = new Map<ChartEvent, Extract<EventDecision, { kind: 'excluded' }>>();
+  const rhythmOf = new Map<Phrase, PhraseRhythm>();
+  const chosenTimesMs: number[] = [];
+  const countByBar = new Map<number, number>();
+  const choose = (event: ChartEvent, reason: SelectionReason): void => {
+    chosen.set(event, reason);
+    chosenTimesMs.splice(countAtOrBefore(chosenTimesMs, event.timeMs), 0, event.timeMs);
+    countByBar.set(event.bar, (countByBar.get(event.bar) ?? 0) + 1);
+  };
+  const exclude = (
+    event: ChartEvent,
+    reason: ExclusionReason,
+    isCore: boolean,
+    blockedByMs: number | null = null,
+  ): void => {
+    exclusions.set(event, {
+      kind: 'excluded',
+      reason,
+      blockedByMs,
+      isCore,
+    });
+  };
+  const findBlockerMs = (event: ChartEvent): number | undefined => {
+    const after = countAtOrBefore(chosenTimesMs, event.timeMs);
+    return [chosenTimesMs[after - 1], chosenTimesMs[after]].find(
+      (timeMs) =>
+        timeMs !== undefined &&
+        !isGapAllowed(
+          getDistance(Math.round(timeMs), Math.round(event.timeMs)),
+          limits.minGapMs,
+          toleranceMs,
+        ),
+    );
+  };
+  fixed.forEach((event) => choose(event, 'core'));
+
+  const phraseHits = phrasePlan.phrases.map((phrase) => {
+    const phraseLineHits: LineHit[] = [];
+    for (const role of lines.values()) {
+      if (role.kind === 'hit' && role.phrase === phrase) {
+        phraseLineHits.push(role);
+      }
+    }
+    const phraseRhythm: PhraseRhythm =
+      rhythm === 'model' && !phraseLineHits.some(({ event }) => matches.has(event))
+        ? 'dsp'
+        : rhythm;
+    rhythmOf.set(phrase, phraseRhythm);
     return {
-      kind: 'rule',
-      reason: 'position',
+      phrase,
+      hits: phraseLineHits.filter(({ event }) => !chosen.has(event)),
+      phraseRhythm,
     };
-  }
-  if (!policy.noteLayers.includes(event.primaryLayer)) {
-    return {
-      kind: 'rule',
-      reason: 'layer',
-    };
-  }
-  if (event.score < policy.minScore) {
-    return {
-      kind: 'rule',
-      reason: 'weak',
-    };
-  }
-  const insertAt = countBelow(chosen, event.timeMs);
-  const gapMs = scaleByBeat(policy.minGap, event.beatIntervalMs) - EQUAL_GAP_TOLERANCE_MS;
-  const closeNeighbors = [chosen[insertAt - 1], chosen[insertAt]].filter(
-    (neighbor): neighbor is ChartEvent =>
-      neighbor !== undefined && getDistance(neighbor.timeMs, event.timeMs) < gapMs,
-  );
-  if (closeNeighbors.length > 0) {
-    return {
-      kind: 'crowded',
-      reason: 'gap',
-      blockers: closeNeighbors,
-    };
-  }
-  const earliestStartMs = event.timeMs - DENSITY_WINDOW_MS;
-  const windowStartsMs = [
-    ...chosen
-      .slice(countBelow(chosen, earliestStartMs), insertAt)
-      .map((chosenEvent) => chosenEvent.timeMs)
-      .filter((startMs) => startMs > earliestStartMs),
-    event.timeMs,
-  ];
-  const fullStartsMs = windowStartsMs.filter(
-    (startMs) =>
-      countBelow(chosen, startMs + DENSITY_WINDOW_MS) - countBelow(chosen, startMs) + 1 >
-      policy.maxEventsPerWindow,
-  );
-  const [firstFullStartMs] = fullStartsMs;
-  const lastFullStartMs = fullStartsMs.at(-1);
-  if (firstFullStartMs === undefined || lastFullStartMs === undefined) {
-    return undefined;
+  });
+  for (const isCorePass of [true, false]) {
+    for (const { phrase, hits, phraseRhythm } of phraseHits) {
+      const { source } = phrase;
+      const slotInPhrase = (event: ChartEvent): string | undefined =>
+        describeSlot(event, phrase.firstBar);
+      const sourceReasons = new Map<string, SelectionReason>();
+      if (source !== null) {
+        for (const [event, reason] of chosen) {
+          const slot = describeSlot(event, source.firstBar);
+          if (event.bar < phrase.firstBar && slot !== undefined) {
+            sourceReasons.set(slot, reason);
+          }
+        }
+      }
+      const isInSource = ({ event }: LineHit): boolean => {
+        const slot = slotInPhrase(event);
+        return slot !== undefined && sourceReasons.has(slot);
+      };
+      const isCore = (hit: LineHit): boolean =>
+        hit.stage === 'lead' &&
+        (hit.isOpening ||
+          hit.attack.isAccent ||
+          hit.patternShare > CORE_PATTERN_SHARE ||
+          sourceReasons.get(slotInPhrase(hit.event) ?? '') === 'core');
+      const isSteppable = ({ event, patternShare, isOpening }: LineHit): boolean =>
+        event.position.kind === 'ungridded' ||
+        event.beatIntervalMs === null ||
+        patternShare > CORE_PATTERN_SHARE ||
+        isOpening ||
+        isGapAllowed(
+          event.beatIntervalMs / SLOT_DENOMINATORS[event.position.division],
+          limits.minGapMs,
+          toleranceMs,
+        );
+      const candidatesByStage = new Map<ArrangementStage, LineHit[]>();
+      for (const hit of hits.filter((candidate) => isCore(candidate) === isCorePass)) {
+        if (!policy.stages.includes(hit.stage)) {
+          exclude(hit.event, 'stage', isCore(hit));
+        } else if (!isSteppable(hit)) {
+          exclude(hit.event, 'position', isCore(hit));
+        } else if (phraseRhythm === 'model' && !matches.has(hit.event)) {
+          exclude(hit.event, 'unmatched', isCore(hit));
+        } else {
+          candidatesByStage.set(hit.stage, [...(candidatesByStage.get(hit.stage) ?? []), hit]);
+        }
+      }
+      for (const stage of policy.stages) {
+        const ordered = (candidatesByStage.get(stage) ?? []).toSorted(
+          (a, b) =>
+            Number(isCore(b)) - Number(isCore(a)) ||
+            Number(isInSource(b)) - Number(isInSource(a)) ||
+            Number(b.isOpening) - Number(a.isOpening) ||
+            Number(matches.has(b.event)) - Number(matches.has(a.event)) ||
+            b.patternScore - a.patternScore ||
+            b.score - a.score ||
+            a.event.timeMs - b.event.timeMs,
+        );
+        for (const hit of ordered) {
+          const { event } = hit;
+          const blockerMs = findBlockerMs(event);
+          if (blockerMs !== undefined) {
+            exclude(event, 'gap', isCore(hit), blockerMs);
+          } else if (
+            (countByBar.get(event.bar) ?? 0) >=
+            findBarNoteLimit(timeline, bounds, limits.maxNotesPerSecond, event.bar)
+          ) {
+            exclude(event, 'density', isCore(hit));
+          } else {
+            choose(event, isCore(hit) ? 'core' : hit.stage);
+          }
+        }
+      }
+    }
   }
   return {
-    kind: 'crowded',
-    reason: 'density',
-    blockers: chosen.slice(
-      countBelow(chosen, firstFullStartMs),
-      countBelow(chosen, lastFullStartMs + DENSITY_WINDOW_MS),
-    ),
+    chosen,
+    exclusions,
+    rhythmOf,
   };
-}
-
-function isOnCoreBeat({ position }: ChartEvent): boolean {
-  return position.kind === 'grid' && CORE_DIVISIONS.includes(position.division);
-}
-
-function decideChosen(event: ChartEvent, reason: SelectionReason): EventDecision {
-  const { position } = event;
-  return position.kind === 'grid'
-    ? {
-        kind: 'selected',
-        reason,
-      }
-    : {
-        kind: 'held',
-        reason: position.kind,
-      };
-}
-
-export interface BarLead {
-  readonly lead: LayerGroup;
-  readonly windowScores: Readonly<Record<LayerGroup, number>>;
-}
-
-interface CandidateRank {
-  readonly isLead: boolean;
-  readonly weight: number;
-  readonly isFromLower: boolean;
-}
-
-export function findLeadGroups(timeline: ChartTimeline): ReadonlyMap<number, BarLead> {
-  const sumsByBar = new Map<number, Record<LayerGroup, number>>();
-  for (const event of timeline.events) {
-    const sums = sumsByBar.get(event.bar) ?? {
-      pitched: 0,
-      drums: 0,
-      bass: 0,
-    };
-    sums[LAYER_GROUPS[event.primaryLayer]] += event.score;
-    sumsByBar.set(event.bar, sums);
-  }
-  const leads = new Map<number, BarLead>();
-  for (const bar of sumsByBar.keys()) {
-    const windowScores: Record<LayerGroup, number> = {
-      pitched: 0,
-      drums: 0,
-      bass: 0,
-    };
-    for (let near = bar - LEAD_WINDOW_BARS; near <= bar + LEAD_WINDOW_BARS; near += 1) {
-      const sums = sumsByBar.get(near);
-      LEAD_GROUP_ORDER.forEach((group) => (windowScores[group] += sums?.[group] ?? 0));
-    }
-    leads.set(bar, {
-      lead: LEAD_GROUP_ORDER.reduce((lead, group) =>
-        windowScores[group] > windowScores[lead] ? group : lead,
-      ),
-      windowScores,
-    });
-  }
-  return leads;
 }
 
 function planDifficulty(
-  timeline: ChartTimeline,
-  bounds: ChartTimeBounds,
+  song: SongRhythm,
   policy: DifficultyPolicy,
-  lower: { readonly inherited: ReadonlySet<ChartEvent>; readonly chosen: ReadonlySet<ChartEvent> },
-  leadGroups: ReadonlyMap<number, BarLead>,
+  limits: DifficultyLimits,
+  fixed: ReadonlySet<ChartEvent>,
+  rhythm: PhraseRhythm,
+  alignment: ModelAlignment | null,
 ): DifficultyPlan {
-  const { inherited } = lower;
-  const isLead = (event: ChartEvent): boolean =>
-    policy.order === 'leadFirst' &&
-    leadGroups.get(event.bar)?.lead === LAYER_GROUPS[event.primaryLayer];
-  const rankCandidate = (event: ChartEvent): CandidateRank => {
-    switch (policy.order) {
-      case 'score':
-      case 'leadFirst':
-        return {
-          isLead: isLead(event),
-          weight: event.score,
-          isFromLower: false,
-        };
-      case 'phraseWeighted': {
-        const isFromLower = lower.chosen.has(event);
-        if (isOnCoreBeat(event) || event.score === 0) {
-          return {
-            isLead: false,
-            weight: event.score,
-            isFromLower,
-          };
-        }
-        const { lead, windowScores } = requireDefined(
-          leadGroups.get(event.bar),
-          'Missing bar lead',
-          event.bar,
-        );
-        const weightedStrengths = SOUND_LAYERS.flatMap((layer) => {
-          const strength = event.layers[layer];
-          return strength === undefined
-            ? []
-            : [
-                {
-                  weightedStrength: strength * LAYER_WEIGHTS[layer],
-                  phraseShare: windowScores[LAYER_GROUPS[layer]] / windowScores[lead],
-                },
-              ];
-        });
-        const strongest = Math.max(...weightedStrengths.map((item) => item.weightedStrength));
-        const strongestInPhrase = Math.max(
-          ...weightedStrengths.map((item) => item.weightedStrength * item.phraseShare),
-        );
-        return {
-          isLead: false,
-          weight: (event.score * strongestInPhrase) / strongest,
-          isFromLower,
-        };
-      }
-    }
-  };
-  const chosen = [...inherited].toSorted((a, b) => a.timeMs - b.timeMs);
-  const added: ChartEvent[] = [];
-  const exclusions = new Map<ChartEvent, ExcludedDecision>();
-  const candidates = timeline.events
-    .filter((event) => !inherited.has(event))
-    .map((event) => ({
-      event,
-      rank: rankCandidate(event),
-    }))
-    .toSorted(
-      (a, b) =>
-        Number(b.rank.isLead) - Number(a.rank.isLead) ||
-        b.rank.weight - a.rank.weight ||
-        Number(b.rank.isFromLower) - Number(a.rank.isFromLower) ||
-        a.event.timeMs - b.event.timeMs,
-    );
-  for (const { event } of candidates) {
-    const exclusion = findExclusion(event, policy, chosen);
-    if (exclusion === undefined) {
-      chosen.splice(countBelow(chosen, event.timeMs), 0, event);
-      added.push(event);
-      continue;
-    }
-    if (exclusion.kind === 'rule' || !lower.chosen.has(event)) {
-      exclusions.set(event, {
-        kind: 'excluded',
-        reason: exclusion.reason,
-      });
-      continue;
-    }
-    const { blockers } = exclusion;
-    exclusions.set(event, {
-      kind: 'excluded',
-      reason: 'replaced',
-      crowding: exclusion.reason,
-      winners:
-        exclusion.reason === 'gap'
-          ? blockers
-          : [
-              requireDefined(
-                added.findLast((addedEvent) => blockers.includes(addedEvent)),
-                'Full window without an added event',
-                event.timeMs,
-              ),
-            ],
-    });
-  }
-
+  const { timeline, bounds, phrasePlan, lines } = song;
+  const { chosen, exclusions, rhythmOf } = arrangeRhythm(
+    song,
+    policy,
+    limits,
+    fixed,
+    rhythm,
+    alignment?.matches ?? new Set(),
+  );
   const decisions: { event: ChartEvent; decision: EventDecision }[] = [];
   const chosenEvents: ChartEvent[] = [];
   for (const event of timeline.events) {
-    const exclusion = exclusions.get(event);
-    if (exclusion !== undefined) {
+    const reason = chosen.get(event);
+    if (reason !== undefined) {
+      chosenEvents.push(event);
       decisions.push({
         event,
-        decision: exclusion,
+        decision: {
+          kind: 'selected',
+          reason,
+        },
       });
       continue;
     }
-    chosenEvents.push(event);
-    const addedReason: SelectionReason = isLead(event) ? 'lead' : 'added';
-    const reason: SelectionReason = lower.chosen.has(event) ? 'inherited' : addedReason;
+    const role = requireDefined(lines.get(event), 'Event without a rhythm role', event.timeMs);
     decisions.push({
       event,
-      decision: decideChosen(event, reason),
+      decision:
+        role.kind === 'silent'
+          ? {
+              kind: 'excluded',
+              reason: 'uncorroborated',
+              blockedByMs: null,
+              isCore: false,
+            }
+          : requireDefined(
+              exclusions.get(event),
+              'Event neither chosen nor excluded',
+              event.timeMs,
+            ),
     });
   }
+  const bars = phrasePlan.phrases.flatMap((phrase) =>
+    Array.from({ length: phrase.lastBar - phrase.firstBar + 1 }, (_, barOffset): BarSummary => {
+      const bar = phrase.firstBar + barOffset;
+      const barEvents = chosenEvents.filter((event) => event.bar === bar);
+      return {
+        bar,
+        phrase,
+        lead: phrasePlan.leadOfBar.get(bar) ?? null,
+        rhythm: requireDefined(rhythmOf.get(phrase), 'Phrase without a rhythm', phrase.index),
+        noteCount: barEvents.length,
+        coreCount: barEvents.filter((event) => chosen.get(event) === 'core').length,
+      };
+    }),
+  );
 
-  const chordEvents = new Set<ChartEvent>();
   const { chord } = policy;
-  if (chord.kind === 'allowed') {
-    const chordBars: number[] = [];
-    for (const event of chosenEvents) {
-      const strongLayerCount = CHORD_LAYERS.filter(
-        (layer) => (event.layers[layer] ?? 0) >= chord.minStrength,
-      ).length;
-      const { position } = event;
-      const positionKey = position.kind === 'grid' ? position.division : position.kind;
-      const recentChordCount = chordBars.filter((bar) => bar > event.bar - chord.barWindow).length;
-      if (
-        strongLayerCount >= CHORD_MIN_LAYER_COUNT &&
-        chord.positions.includes(positionKey) &&
-        recentChordCount < chord.maxPerWindow
-      ) {
-        chordEvents.add(event);
-        chordBars.push(event.bar);
+  const chordCandidates = chosenEvents.flatMap((event, index) => {
+    if (chord.kind === 'none' || !event.isAccent) {
+      return [];
+    }
+    const strengths = event.attacks
+      .filter((attack) => CHORD_LAYERS.includes(attack.voice) && isEligibleAttack(attack))
+      .map((attack) => attack.confidence)
+      .toSorted((a, b) => b - a);
+    const overlapStrength = strengths[CHORD_MIN_LAYER_COUNT - 1];
+    if (
+      overlapStrength === undefined ||
+      !chord.positions.includes(findPositionKey(event.position))
+    ) {
+      return [];
+    }
+    return [
+      {
+        event,
+        index,
+        overlapStrength,
+        peakStrength: Math.max(...strengths),
+      },
+    ];
+  });
+  const orderedCandidates =
+    chord.kind === 'strongestPerBeats'
+      ? chordCandidates.toSorted(
+          (a, b) =>
+            b.overlapStrength - a.overlapStrength ||
+            b.peakStrength - a.peakStrength ||
+            a.event.timeMs - b.event.timeMs,
+        )
+      : chordCandidates;
+  const hasRoom = (event: ChartEvent, chordEvents: ReadonlySet<ChartEvent>): boolean => {
+    switch (chord.kind) {
+      case 'none':
+        return false;
+      case 'firstPerBars':
+        return (
+          [...chordEvents].filter(
+            (chordEvent) => getDistance(chordEvent.bar, event.bar) < chord.barWindow,
+          ).length < chord.maxPerWindow
+        );
+      case 'strongestPerBeats': {
+        const windowIndexOf = ({ timeMs }: ChartEvent): number =>
+          Math.floor((countAtOrBefore(timeline.beatTimesMs, timeMs) - 1) / chord.beatWindow);
+        const windowIndex = windowIndexOf(event);
+        return (
+          [...chordEvents].filter((chordEvent) => windowIndexOf(chordEvent) === windowIndex)
+            .length < chord.maxPerWindow
+        );
       }
     }
-  }
+  };
 
+  const partOnsets = new Map<
+    LinePart,
+    { indexOfEvent: Map<ChartEvent, number>; onsetsMs: number[] }
+  >();
+  for (const event of timeline.events) {
+    const onsetByPart = new Map<LinePart, number>();
+    for (const attack of event.attacks) {
+      const part = PART_OF_LAYER[attack.voice];
+      if (part !== null) {
+        onsetByPart.set(part, Math.min(onsetByPart.get(part) ?? event.timeMs, attack.timeMs));
+      }
+    }
+    for (const [part, onsetMs] of onsetByPart) {
+      const onsets = partOnsets.get(part) ?? {
+        indexOfEvent: new Map<ChartEvent, number>(),
+        onsetsMs: [],
+      };
+      onsets.indexOfEvent.set(event, onsets.onsetsMs.length);
+      onsets.onsetsMs.push(onsetMs);
+      partOnsets.set(part, onsets);
+    }
+  }
+  const hitOf = (event: ChartEvent): LineHit => {
+    const role = lines.get(event);
+    if (role?.kind !== 'hit') {
+      throw new Error(`Chosen event is not a rhythm hit: ${event.timeMs}`);
+    }
+    return role;
+  };
   const latestEndMs =
     Math.floor(bounds.gameEndMs) + ROUNDING_HALF_MS - BELOW_ROUNDING_HALF_MS - bounds.maxOffsetMs;
-  const lengths: NoteLength[] = [];
-  const holds: { readonly endTimeMs: number; readonly event: ChartEvent }[] = [];
-  for (const [index, event] of chosenEvents.entries()) {
-    const minHoldMs = scaleByBeat(policy.minHold, event.beatIntervalMs);
-    if (
-      chordEvents.has(event) ||
-      !HOLD_LAYERS.includes(event.primaryLayer) ||
-      event.pitchMidi === null ||
-      event.sustainMs < minHoldMs
-    ) {
-      lengths.push({ kind: 'tap' });
-      continue;
-    }
-    const following = chosenEvents.slice(index + 1);
-    const limitMs =
-      policy.duringHold === 'none'
-        ? (following[0]?.timeMs ?? Number.POSITIVE_INFINITY) -
-          scaleByBeat(HOLD_RELEASE_GAP, event.beatIntervalMs)
-        : (following.find((next) => next.primaryLayer === event.primaryLayer)?.timeMs ??
-            Number.POSITIVE_INFINITY) - scaleByBeat(policy.minGap, event.beatIntervalMs);
-    const unboundedEndMs = Math.min(
-      snapHoldEndMs(timeline, event.timeMs, event.timeMs + event.sustainMs),
-      limitMs,
-    );
-    const endTimeMs = isWithinChartBounds(bounds, unboundedEndMs) ? unboundedEndMs : latestEndMs;
-    const activeHolds = holds.filter((hold) => event.timeMs <= hold.endTimeMs);
-    const [activeHold] = activeHolds;
-    const isHoldAllowed =
-      activeHold === undefined ||
-      (policy.holdOverlap === 'otherLayer' &&
-        activeHolds.length === 1 &&
-        activeHold.event.primaryLayer !== event.primaryLayer &&
-        (following[0]?.timeMs ?? Number.POSITIVE_INFINITY) >
-          Math.min(activeHold.endTimeMs, endTimeMs));
-    if (endTimeMs - event.timeMs < minHoldMs || !isHoldAllowed) {
-      lengths.push({ kind: 'tap' });
-      continue;
-    }
-    holds.push({
-      endTimeMs,
-      event,
-    });
-    lengths.push({
-      kind: 'hold',
-      endTimeMs,
-    });
-  }
-
-  const notes = chosenEvents.map((event, index): PlannedNote => {
-    const isInsideHold = (): boolean =>
-      chosenEvents.some((holder, holderIndex) => {
-        const holderLength = lengths[holderIndex];
-        return (
-          holderLength?.kind === 'hold' &&
-          event.timeMs > holder.timeMs &&
-          event.timeMs <= holderLength.endTimeMs
-        );
+  const planLengths = (chordEvents: ReadonlySet<ChartEvent>): NoteLength[] => {
+    const lengths: NoteLength[] = [];
+    const holds: { readonly endTimeMs: number; readonly part: LinePart }[] = [];
+    for (const [index, event] of chosenEvents.entries()) {
+      const { part, attack } = hitOf(event);
+      if (
+        chordEvents.has(event) ||
+        part === null ||
+        part !== phrasePlan.leadOfBar.get(event.bar) ||
+        attack.sustainMs < limits.minHoldMs ||
+        (attack.sustainConfidence ?? 0) < HOLD_MIN_SUSTAIN_CONFIDENCE
+      ) {
+        lengths.push({ kind: 'tap' });
+        continue;
+      }
+      const onsets = requireDefined(partOnsets.get(part), 'No attacks of part', part);
+      const ownIndex = requireDefined(
+        onsets.indexOfEvent.get(event),
+        'Held event is not an attack of its part',
+        event.timeMs,
+      );
+      const nextOwnMs = onsets.onsetsMs[ownIndex + 1] ?? Number.POSITIVE_INFINITY;
+      const nextChosenMs = chosenEvents[index + 1]?.timeMs ?? Number.POSITIVE_INFINITY;
+      const [nextHitMs, releaseGapMs] =
+        policy.duringHold === 'none'
+          ? [Math.min(nextOwnMs, nextChosenMs), limits.minReleaseGapMs]
+          : [nextOwnMs, limits.minGapMs];
+      const soundEndMs = snapHoldEndMs(timeline, attack.timeMs + attack.sustainMs);
+      const minSpanMs = scaleByBeat(
+        {
+          beats: limits.minHoldSpanBeats,
+          minMs: limits.minHoldMs,
+        },
+        event.beatIntervalMs,
+      );
+      if (Math.min(soundEndMs, nextHitMs) - event.timeMs < minSpanMs) {
+        lengths.push({ kind: 'tap' });
+        continue;
+      }
+      const unboundedEndMs = Math.min(soundEndMs, nextHitMs - releaseGapMs);
+      const endTimeMs = isWithinChartBounds(bounds, unboundedEndMs) ? unboundedEndMs : latestEndMs;
+      const activeHolds = holds.filter((hold) => event.timeMs <= hold.endTimeMs);
+      const [activeHold] = activeHolds;
+      const isHoldAllowed =
+        activeHold === undefined ||
+        (policy.holdOverlap === 'otherPart' &&
+          activeHolds.length === 1 &&
+          activeHold.part !== part &&
+          nextChosenMs > Math.min(activeHold.endTimeMs, endTimeMs));
+      if (endTimeMs - event.timeMs < limits.minHoldMs || !isHoldAllowed) {
+        lengths.push({ kind: 'tap' });
+        continue;
+      }
+      holds.push({
+        endTimeMs,
+        part,
       });
-    return {
-      event,
-      length: requireDefined(lengths[index], 'Missing note length', index),
-      isChord: chordEvents.has(event) && !isInsideHold(),
-    };
-  });
-
-  return {
-    decisions,
-    notes,
+      lengths.push({
+        kind: 'hold',
+        endTimeMs,
+      });
+    }
+    return lengths;
   };
-}
 
-export function planDifficulties(
-  timeline: ChartTimeline,
-  bounds: ChartTimeBounds,
-  leadGroups: ReadonlyMap<number, BarLead>,
-): Readonly<Record<Difficulty, DifficultyPlan>> {
-  const lowerOf = (plan: DifficultyPlan, policy: DifficultyPolicy) => {
-    const chosen = new Set(plan.notes.map((note) => note.event));
-    if (policy.inheritance === 'all') {
+  const isUnderHold = (event: ChartEvent, lengths: readonly NoteLength[]): boolean =>
+    chosenEvents.some((holder, holderIndex) => {
+      const holderLength = lengths[holderIndex];
+      return (
+        holderLength?.kind === 'hold' &&
+        event.timeMs > holder.timeMs &&
+        event.timeMs <= holderLength.endTimeMs
+      );
+    });
+  const holdStartChords = new Set<ChartEvent>();
+  for (;;) {
+    const lengths = planLengths(holdStartChords);
+    const chordEvents = new Set(holdStartChords);
+    let nextHoldStartChord: ChartEvent | undefined;
+    for (const { event, index } of orderedCandidates) {
+      if (chordEvents.has(event) || !hasRoom(event, chordEvents) || isUnderHold(event, lengths)) {
+        continue;
+      }
+      if (lengths[index]?.kind !== 'hold') {
+        chordEvents.add(event);
+        continue;
+      }
+      const tappedLengths = planLengths(new Set([...holdStartChords, event]));
+      if (![...chordEvents].some((chordEvent) => isUnderHold(chordEvent, tappedLengths))) {
+        nextHoldStartChord = event;
+        break;
+      }
+    }
+    if (nextHoldStartChord === undefined) {
       return {
-        inherited: chosen,
-        chosen,
+        decisions,
+        bars,
+        alignment,
+        notes: chosenEvents.map((event, index): PlannedNote => ({
+          event,
+          length: requireDefined(lengths[index], 'Missing note length', index),
+          isChord: chordEvents.has(event),
+          isCore: chosen.get(event) === 'core',
+          part: hitOf(event).part,
+          attack: hitOf(event).attack,
+          stage: hitOf(event).stage,
+        })),
       };
     }
-    const core = plan.decisions.flatMap(({ event, decision }) => {
-      const isCore =
-        decision.kind === 'selected' && (decision.reason === 'inherited' || isOnCoreBeat(event));
-      return isCore ? [event] : [];
-    });
+    holdStartChords.add(nextHoldStartChord);
+  }
+}
+
+export function planDifficulties(song: SongRhythm, source: RhythmSource): SongPlans {
+  const { timeline, bounds, phrasePlan, lines, limits } = song;
+  const modelCharts = source.kind === 'dsp' ? [] : source.modelCharts;
+  const toleranceMs = (source: EventSource): number =>
+    findAttackToleranceMs(timeline, [source, 'modelRecovered']);
+  const attacks = timeline.events
+    .flatMap((event) =>
+      event.attacks.filter(isEligibleAttack).map((attack) => ({
+        attack,
+        event,
+      })),
+    )
+    .toSorted((a, b) => a.attack.timeMs - b.attack.timeMs);
+  const attackTimesMs = attacks.map(({ attack }) => attack.timeMs);
+  const recoveredByMixAttack = new Map<number, ChartEvent>();
+  const recoverEvent = (mixAttackIndex: number): ChartEvent => {
+    const known = recoveredByMixAttack.get(mixAttackIndex);
+    if (known !== undefined) {
+      return known;
+    }
+    const measuredTimeMs = requireDefined(
+      timeline.mixAttackTimesMs[mixAttackIndex],
+      'Missing mix attack',
+      mixAttackIndex,
+    );
+    const { timeMs, bar, position, beatIntervalMs, snap } = placeOnTimeline(
+      timeline,
+      measuredTimeMs,
+    );
+    const event: ChartEvent = {
+      timeMs,
+      measuredTimeMs,
+      bar,
+      position,
+      beatIntervalMs,
+      layers: { [RECOVERED_VOICE]: RECOVERED_CONFIDENCE },
+      primaryLayer: RECOVERED_VOICE,
+      pitchMidi: null,
+      sustainMs: 0,
+      sustainConfidence: null,
+      score:
+        RECOVERED_CONFIDENCE *
+        LAYER_WEIGHTS[RECOVERED_VOICE] *
+        POSITION_WEIGHTS[findPositionKey(position)],
+      attacks: [
+        {
+          voice: RECOVERED_VOICE,
+          source: 'modelRecovered',
+          corroboratedBy: 'mixAttack',
+          timeMs: measuredTimeMs,
+          confidence: RECOVERED_CONFIDENCE,
+          audibilityDb: 0,
+          isAccent: false,
+          pitchMidi: null,
+          sustainMs: 0,
+          sustainConfidence: null,
+        },
+      ],
+      snap,
+      isAccent: false,
+    };
+    recoveredByMixAttack.set(mixAttackIndex, event);
+    return event;
+  };
+  const alignModelHits = (difficulty: Difficulty): ModelAlignment | null => {
+    const hitsMs = modelCharts
+      .filter((chart) => chart.difficulty === difficulty)
+      .flatMap((chart) => [
+        ...new Set(chart.notes.map((note) => note.timeMs + chart.audioToVideoOffsetMs)),
+      ]);
+    if (hitsMs.length === 0) {
+      return null;
+    }
+    const maxToleranceMs = Math.max(
+      ...attacks.map(({ attack }) => toleranceMs(attack.source)),
+      toleranceMs('modelRecovered'),
+    );
+    const matches = new Set<ChartEvent>();
+    const recovered = new Set<ChartEvent>();
+    const unsupportedMs: number[] = [];
+    for (const hitMs of hitsMs) {
+      const nearby = attacks.slice(
+        countAtOrBefore(attackTimesMs, hitMs - maxToleranceMs - EQUAL_TIME_TOLERANCE_MS),
+        countAtOrBefore(attackTimesMs, hitMs + maxToleranceMs),
+      );
+      const matched = nearby.filter(
+        ({ attack }) => getDistance(attack.timeMs, hitMs) <= toleranceMs(attack.source),
+      );
+      if (matched.length > 0) {
+        matched.forEach(({ event }) => matches.add(event));
+        continue;
+      }
+      const after = countAtOrBefore(timeline.mixAttackTimesMs, hitMs);
+      const nearest = [after - 1, after]
+        .flatMap((index) => {
+          const mixAttackMs = timeline.mixAttackTimesMs[index];
+          return mixAttackMs === undefined
+            ? []
+            : [
+                {
+                  index,
+                  distanceMs: getDistance(mixAttackMs, hitMs),
+                },
+              ];
+        })
+        .toSorted((a, b) => a.distanceMs - b.distanceMs)[0];
+      if (nearest === undefined || nearest.distanceMs > toleranceMs('modelRecovered')) {
+        unsupportedMs.push(hitMs);
+        continue;
+      }
+      const event = recoverEvent(nearest.index);
+      if (!isWithinChartBounds(bounds, event.timeMs) || !phrasePlan.phraseOfBar.has(event.bar)) {
+        unsupportedMs.push(hitMs);
+        continue;
+      }
+      matches.add(event);
+      recovered.add(event);
+    }
     return {
-      inherited: new Set(core),
-      chosen,
+      hitCount: hitsMs.length,
+      matches,
+      recovered: [...recovered],
+      unsupportedMs,
     };
   };
   const plan = (difficulty: Difficulty, lowerPlan: DifficultyPlan | null): DifficultyPlan => {
-    const policy = DIFFICULTY_POLICY[difficulty];
+    const alignment = alignModelHits(difficulty);
+    const coreOf = (plan: DifficultyPlan | null): ChartEvent[] =>
+      (plan?.notes ?? []).filter((note) => note.isCore).map((note) => note.event);
+    const fixed = new Set(
+      source.kind === 'dsp' ? coreOf(lowerPlan) : coreOf(source.dspPlans[difficulty]),
+    );
+    const recovered = (alignment?.recovered ?? []).map((event): LineHit => {
+      const attack = requireDefined(event.attacks[0], 'Recovered event without attack');
+      return {
+        kind: 'hit',
+        event,
+        phrase: requireDefined(
+          phrasePlan.phraseOfBar.get(event.bar),
+          'No phrase for bar',
+          event.bar,
+        ),
+        stage: 'detail',
+        part: null,
+        attack,
+        score: event.score,
+        patternScore: event.score,
+        patternShare: 0,
+        isOpening: false,
+      };
+    });
     return planDifficulty(
-      timeline,
-      bounds,
-      policy,
-      lowerPlan === null
-        ? {
-            inherited: new Set(),
-            chosen: new Set(),
-          }
-        : lowerOf(lowerPlan, policy),
-      leadGroups,
+      {
+        ...song,
+        timeline: {
+          ...timeline,
+          events: [...timeline.events, ...recovered.map(({ event }) => event)].toSorted(
+            (a, b) => a.timeMs - b.timeMs || a.measuredTimeMs - b.measuredTimeMs,
+          ),
+        },
+        lines: new Map([...lines, ...recovered.map((hit) => [hit.event, hit] as const)]),
+      },
+      DIFFICULTY_POLICY[difficulty],
+      limits[difficulty],
+      fixed,
+      source.kind,
+      alignment,
     );
   };
   const easy = plan('easy', null);

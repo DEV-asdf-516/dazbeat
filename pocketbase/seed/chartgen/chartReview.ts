@@ -4,7 +4,8 @@ import type { Difficulty, LaneCount, Note } from '../../../src/rhythm/types.js';
 import type { ChartTimeline } from './beatGrid.js';
 import { DIFFICULTY_POLICY, REVIEW } from './chartPolicy.js';
 import { findHand } from './laneAssignment.js';
-import type { DifficultyPlan } from './noteSelection.js';
+import type { DifficultyLimits } from './calibration.js';
+import { isGapAllowed, type DifficultyPlan } from './noteSelection.js';
 
 export type ChartWarning =
   | {
@@ -25,6 +26,20 @@ export type ChartWarning =
     }
   | { readonly kind: 'tierGap'; readonly noteCount: number; readonly lowerNoteCount: number }
   | { readonly kind: 'sparse'; readonly noteCount: number };
+
+export type NoteConflict = {
+  readonly kind: 'duplicateNote' | 'insideHold' | 'holdEndRepress' | 'sameLaneGap' | 'minGap';
+  readonly timeMs: number;
+  readonly lane: number;
+};
+
+export type ChartViolation =
+  | NoteConflict
+  | { readonly kind: 'noteDuringHold'; readonly timeMs: number; readonly lane: number }
+  | { readonly kind: 'sameHandDuringHold'; readonly timeMs: number; readonly lane: number }
+  | { readonly kind: 'overlappingHold'; readonly timeMs: number; readonly lane: number }
+  | { readonly kind: 'chordSize'; readonly timeMs: number; readonly noteCount: number }
+  | { readonly kind: 'unplannedTime'; readonly timeMs: number };
 
 export interface ChartReviewInput {
   readonly notes: readonly Note[];
@@ -137,6 +152,133 @@ function findStaircases(notes: readonly Note[], laneCount: LaneCount): ChartWarn
   }));
 }
 
+export function findNoteConflicts(
+  notes: readonly Note[],
+  difficulty: Difficulty,
+  limits: DifficultyLimits,
+  toleranceMs: number,
+): readonly NoteConflict[] {
+  const { minSameLaneGapMs } = DIFFICULTY_POLICY[difficulty];
+  const conflicts: NoteConflict[] = [];
+  const lastByLane = new Map<number, Note>();
+  const holdEndByLane = new Map<number, number>();
+  let lastTimeMs: number | undefined;
+  for (const note of notes) {
+    const { timeMs, lane } = note;
+    if (
+      lastTimeMs !== undefined &&
+      lastTimeMs !== timeMs &&
+      !isGapAllowed(timeMs - lastTimeMs, limits.minGapMs, toleranceMs)
+    ) {
+      conflicts.push({
+        kind: 'minGap',
+        timeMs,
+        lane,
+      });
+    }
+    lastTimeMs = timeMs;
+    const last = lastByLane.get(lane);
+    const holdEndMs = holdEndByLane.get(lane) ?? Number.NEGATIVE_INFINITY;
+    lastByLane.set(lane, note);
+    if (note.type === 'hold') {
+      holdEndByLane.set(lane, Math.max(holdEndMs, note.endTimeMs));
+    }
+    if (last === undefined) {
+      continue;
+    }
+    const isAfterHold = holdEndMs > last.timeMs;
+    if (last.timeMs === timeMs) {
+      conflicts.push({
+        kind: 'duplicateNote',
+        timeMs,
+        lane,
+      });
+    } else if (timeMs < holdEndMs) {
+      conflicts.push({
+        kind: 'insideHold',
+        timeMs,
+        lane,
+      });
+    } else if (
+      !isGapAllowed(timeMs - (isAfterHold ? holdEndMs : last.timeMs), minSameLaneGapMs, 0)
+    ) {
+      conflicts.push({
+        kind: isAfterHold ? 'holdEndRepress' : 'sameLaneGap',
+        timeMs,
+        lane,
+      });
+    }
+  }
+  return conflicts;
+}
+
+export function findChartViolations(
+  notes: readonly Note[],
+  plannedTimesMs: ReadonlySet<number>,
+  difficulty: Difficulty,
+  laneCount: LaneCount,
+  limits: DifficultyLimits,
+  toleranceMs: number,
+): readonly ChartViolation[] {
+  const policy = DIFFICULTY_POLICY[difficulty];
+  const violations: ChartViolation[] = [
+    ...findNoteConflicts(notes, difficulty, limits, toleranceMs),
+  ];
+  const countsByTime = new Map<number, number>();
+  for (const note of notes) {
+    countsByTime.set(note.timeMs, (countsByTime.get(note.timeMs) ?? 0) + 1);
+    if (!plannedTimesMs.has(note.timeMs)) {
+      violations.push({
+        kind: 'unplannedTime',
+        timeMs: note.timeMs,
+      });
+    }
+  }
+  for (const [timeMs, noteCount] of countsByTime) {
+    if (noteCount > 2 || (noteCount > 1 && policy.chord.kind === 'none')) {
+      violations.push({
+        kind: 'chordSize',
+        timeMs,
+        noteCount,
+      });
+    }
+  }
+  for (const hold of notes) {
+    if (hold.type !== 'hold') {
+      continue;
+    }
+    const holdHand = findHand(laneCount, hold.lane);
+    for (const note of notes) {
+      if (note.timeMs <= hold.timeMs || note.timeMs >= hold.endTimeMs) {
+        continue;
+      }
+      const noteHand = findHand(laneCount, note.lane);
+      const isSameHand = holdHand !== 'center' && noteHand === holdHand;
+      if (policy.duringHold === 'none') {
+        violations.push({
+          kind: 'noteDuringHold',
+          timeMs: note.timeMs,
+          lane: note.lane,
+        });
+      } else if (isSameHand) {
+        violations.push({
+          kind: 'sameHandDuringHold',
+          timeMs: note.timeMs,
+          lane: note.lane,
+        });
+      }
+      if (note.type === 'hold' && policy.holdOverlap === 'none') {
+        violations.push({
+          kind: 'overlappingHold',
+          timeMs: note.timeMs,
+          lane: note.lane,
+        });
+      }
+    }
+  }
+  return violations;
+}
+
 export function reviewChart(input: ChartReviewInput): readonly ChartWarning[] {
   const { notes, plan, timeline, difficulty, laneCount, lowerNoteCount } = input;
   const warnings: ChartWarning[] = [
@@ -197,17 +339,20 @@ export function reviewChart(input: ChartReviewInput): readonly ChartWarning[] {
     }
   }
 
-  const heldCount = plan.decisions.filter(({ decision }) => decision.kind === 'held').length;
-  if (heldCount > 0) {
+  const offGridCount = plan.notes.filter(({ event }) => event.position.kind !== 'grid').length;
+  if (offGridCount > 0) {
     warnings.push({
       kind: 'offGrid',
-      noteCount: heldCount,
+      noteCount: offGridCount,
     });
   }
-  if (timeline.unstableRanges.length > 0) {
+  if (timeline.freeRanges.length > 0) {
     warnings.push({
       kind: 'unstableGrid',
-      ranges: timeline.unstableRanges,
+      ranges: timeline.freeRanges.map(({ startMs, endMs }) => ({
+        startMs,
+        endMs,
+      })),
     });
   }
   if (lowerNoteCount !== null && notes.length < REVIEW.tierGapRatio * lowerNoteCount) {

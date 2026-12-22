@@ -1,6 +1,7 @@
 import type PocketBase from 'pocketbase';
 import type { SendOptions } from 'pocketbase';
 import type { z } from 'zod';
+import { parseOrThrow } from '../data/parseIssue.js';
 
 export async function sendApiRequest<T>(
   pb: PocketBase,
@@ -15,5 +16,5 @@ export async function sendApiRequest<T>(
   } catch (error) {
     throw toError(error);
   }
-  return schema.parse(response);
+  return parseOrThrow(schema, response, 'response', `response from ${path}`);
 }

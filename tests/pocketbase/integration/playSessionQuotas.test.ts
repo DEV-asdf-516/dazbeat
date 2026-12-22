@@ -1,8 +1,9 @@
+import { META } from 'pb-query';
+import { compileFilter } from 'pb-query/filter';
 import type PocketBase from 'pocketbase';
 import type { RecordModel } from 'pocketbase';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { PLAY_SESSION_QUOTAS, PLAY_SESSIONS } from '../../../src/pbCollections.js';
-import { where } from '../../../src/pbQuery.js';
+import { PLAY_SESSION_QUOTAS, PLAY_SESSIONS } from '../../../src/pbSchema.js';
 import type { Chart, InputEvent } from '../../../src/rhythm/types.js';
 import { createClient, createTempDir, removeTempDir, startPocketBase } from './pocketBaseServer.js';
 import type { PocketBaseServer } from './pocketBaseServer.js';
@@ -108,8 +109,8 @@ function expectRateLimited(request: Promise<unknown>): Promise<void> {
 }
 
 async function findQuota(userId: string): Promise<RecordModel | undefined> {
-  const filter = where(PLAY_SESSION_QUOTAS, [{ user: userId }]);
-  const quotas = await server.superuser.collection(PLAY_SESSION_QUOTAS.name).getFullList({
+  const filter = compileFilter(PLAY_SESSION_QUOTAS.user.eq(userId));
+  const quotas = await server.superuser.collection(PLAY_SESSION_QUOTAS[META].name).getFullList({
     filter: server.superuser.filter(filter.expression, filter.params),
   });
   expect(quotas.length).toBeLessThanOrEqual(1);
@@ -133,8 +134,8 @@ async function moveWindowStart(userId: string, agoMs: number): Promise<void> {
 }
 
 function findSessions(userId: string): Promise<RecordModel[]> {
-  const filter = where(PLAY_SESSIONS, [{ user: userId }]);
-  return server.superuser.collection(PLAY_SESSIONS.name).getFullList({
+  const filter = compileFilter(PLAY_SESSIONS.user.eq(userId));
+  return server.superuser.collection(PLAY_SESSIONS[META].name).getFullList({
     filter: server.superuser.filter(filter.expression, filter.params),
   });
 }

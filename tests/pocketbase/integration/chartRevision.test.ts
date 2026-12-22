@@ -1,8 +1,9 @@
+import { and, META } from 'pb-query';
+import { compileFilter } from 'pb-query/filter';
 import { createHash } from 'node:crypto';
 import type { RecordModel } from 'pocketbase';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { CHARTS } from '../../../src/pbCollections.js';
-import { where } from '../../../src/pbQuery.js';
+import { CHARTS } from '../../../src/pbSchema.js';
 import { createTempDir, removeTempDir, startPocketBase } from './pocketBaseServer.js';
 import type { PocketBaseServer } from './pocketBaseServer.js';
 import {
@@ -135,13 +136,8 @@ describe('charts laneCount', () => {
         },
       }),
     ).rejects.toMatchObject({ status: 400 });
-    const filter = where(CHARTS, [
-      {
-        song: song.id,
-        difficulty: 'expert',
-      },
-    ]);
-    const stored = await server.superuser.collection(CHARTS.name).getFullList({
+    const filter = compileFilter(and(CHARTS.song.eq(song.id), CHARTS.difficulty.eq('expert')));
+    const stored = await server.superuser.collection(CHARTS[META].name).getFullList({
       filter: server.superuser.filter(filter.expression, filter.params),
     });
     expect(stored).toEqual([]);
@@ -412,8 +408,8 @@ describe('charts full validation', () => {
         }),
       ).rejects.toMatchObject(invalidChart);
     }
-    const filter = where(CHARTS, [{ song: validationSong.id }]);
-    const stored = await server.superuser.collection(CHARTS.name).getFullList({
+    const filter = compileFilter(CHARTS.song.eq(validationSong.id));
+    const stored = await server.superuser.collection(CHARTS[META].name).getFullList({
       filter: server.superuser.filter(filter.expression, filter.params),
     });
     expect(stored).toEqual([]);

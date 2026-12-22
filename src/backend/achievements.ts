@@ -1,3 +1,5 @@
+import { META } from 'pb-query';
+import { createRecords } from 'pb-query/sdk';
 import type PocketBase from 'pocketbase';
 import { z } from 'zod';
 import {
@@ -9,19 +11,18 @@ import type {
   AchievementCatalog,
   NamedAchievementDefinition,
 } from '../data/achievements.js';
-import { toParseIssue } from '../data/parseIssue.js';
-import { ACHIEVEMENTS, ALBUMS } from '../pbCollections.js';
-import { relation, select } from '../pbQuery.js';
+import { parseOrThrow } from '../data/parseIssue.js';
+import { ACHIEVEMENTS, ALBUMS } from '../pbSchema.js';
 import { isBoolean, isFiniteNumber, isString } from '../typeGuards.js';
 import { readRecordField } from './recordField.js';
 import { requireDefined } from '../invariant.js';
 
-const ACHIEVEMENT_ALBUM = relation(ACHIEVEMENTS, 'album', ALBUMS, ['key', 'name']);
+const ACHIEVEMENTS_COLLECTION = ACHIEVEMENTS[META].name;
 
 // album 이 빈 행은 PocketBase 가 expand 를 빼고 보낸다.
 const albumExpand = z
   .object({
-    [ACHIEVEMENT_ALBUM.name]: z
+    album: z
       .object({
         key: z.string(),
         name: z.string(),
@@ -31,33 +32,31 @@ const albumExpand = z
   .optional();
 
 export async function loadAchievementCatalog(pb: PocketBase): Promise<AchievementCatalog> {
-  const records = await pb.collection(ACHIEVEMENTS.name).getFullList({
-    ...select(
-      ACHIEVEMENTS,
-      [
-        'id',
-        'key',
-        'achievementSet',
-        'category',
-        'kind',
-        'target',
-        'mark',
-        'difficulty',
-        'zodiac',
-        'album',
-        'retired',
-        'nameKo',
-        'nameJa',
-        'nameEn',
-      ],
-      [ACHIEVEMENT_ALBUM],
-    ),
-  });
+  const records = await createRecords(pb)
+    .select(
+      ACHIEVEMENTS.id,
+      ACHIEVEMENTS.key,
+      ACHIEVEMENTS.achievementSet,
+      ACHIEVEMENTS.category,
+      ACHIEVEMENTS.kind,
+      ACHIEVEMENTS.target,
+      ACHIEVEMENTS.mark,
+      ACHIEVEMENTS.difficulty,
+      ACHIEVEMENTS.zodiac,
+      ACHIEVEMENTS.album,
+      ACHIEVEMENTS.retired,
+      ACHIEVEMENTS.nameKo,
+      ACHIEVEMENTS.nameJa,
+      ACHIEVEMENTS.nameEn,
+    )
+    .from(ACHIEVEMENTS)
+    .expand(ACHIEVEMENTS.album, { select: [ALBUMS.key, ALBUMS.name] })
+    .fetchAll();
   const definitions: NamedAchievementDefinition[] = [];
   const albums = new Map<string, AchievementAlbum>();
   for (const record of records) {
     const field = <T>(name: string, guard: (value: unknown) => value is T): T =>
-      readRecordField(record, ACHIEVEMENTS.name, name, guard);
+      readRecordField(record, ACHIEVEMENTS_COLLECTION, name, guard);
     const fields = {
       key: field('key', isString),
       achievementSet: field('achievementSet', isString),
@@ -88,13 +87,14 @@ export async function loadAchievementCatalog(pb: PocketBase): Promise<Achievemen
       throw error;
     }
     if (definition.rule.kind === 'album') {
-      const expand = albumExpand.safeParse(record.expand);
-      if (!expand.success) {
-        const { path, reason } = toParseIssue(expand.error, 'expand');
-        throw new Error(`Invalid ${ACHIEVEMENTS.name} record ${record.id}: ${path} ${reason}`);
-      }
+      const expand = parseOrThrow(
+        albumExpand,
+        record.expand,
+        'expand',
+        `${ACHIEVEMENTS_COLLECTION} record ${record.id}`,
+      );
       const album = requireDefined(
-        expand.data?.album,
+        expand?.album,
         'Invalid achievements record expand.album',
         record.id,
       );

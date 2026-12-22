@@ -1,3 +1,5 @@
+import { META } from 'pb-query';
+import { compileFilter } from 'pb-query/filter';
 import { cp, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type PocketBase from 'pocketbase';
@@ -7,8 +9,8 @@ import {
   DELETED_ACCOUNT_IDENTITIES,
   PLAY_INPUTS,
   PLAY_RESULTS,
-} from '../../../src/pbCollections.js';
-import { where } from '../../../src/pbQuery.js';
+  USERS,
+} from '../../../src/pbSchema.js';
 import {
   OTHER_REJOIN_TEST_KEY,
   REJOIN_TEST_KEY,
@@ -112,19 +114,20 @@ async function expectRejected(response: Response, status: number, code: string):
 }
 
 function readBlockRows(superuser: PocketBase): Promise<RecordModel[]> {
-  return superuser.collection(DELETED_ACCOUNT_IDENTITIES.name).getFullList();
+  return superuser.collection(DELETED_ACCOUNT_IDENTITIES[META].name).getFullList();
 }
 
 async function userExists(superuser: PocketBase, userId: string): Promise<boolean> {
-  const users = await superuser.collection('users').getFullList({
-    filter: superuser.filter('id = {:userId}', { userId }),
+  const { expression, params } = compileFilter(USERS.id.eq(userId));
+  const users = await superuser.collection(USERS[META].name).getFullList({
+    filter: superuser.filter(expression, params),
   });
   return users.length > 0;
 }
 
 async function readPlayResultIds(superuser: PocketBase, userId: string): Promise<string[]> {
-  const { expression, params } = where(PLAY_RESULTS, [{ user: userId }]);
-  const results = await superuser.collection(PLAY_RESULTS.name).getFullList({
+  const { expression, params } = compileFilter(PLAY_RESULTS.user.eq(userId));
+  const results = await superuser.collection(PLAY_RESULTS[META].name).getFullList({
     filter: superuser.filter(expression, params),
     fields: 'id',
   });
@@ -134,9 +137,9 @@ async function readPlayResultIds(superuser: PocketBase, userId: string): Promise
 async function countPlayInputs(superuser: PocketBase, playResultIds: readonly string[]) {
   let count = 0;
   for (const playResultId of playResultIds) {
-    const { expression, params } = where(PLAY_INPUTS, [{ playResult: playResultId }]);
+    const { expression, params } = compileFilter(PLAY_INPUTS.playResult.eq(playResultId));
     count += (
-      await superuser.collection(PLAY_INPUTS.name).getList(1, 1, {
+      await superuser.collection(PLAY_INPUTS[META].name).getList(1, 1, {
         filter: superuser.filter(expression, params),
         fields: 'id',
       })
@@ -238,7 +241,9 @@ describe('DELETE /api/dazbeat/account', () => {
       identityDigest: rejoinDigest(REJOIN_TEST_KEY, providerId),
       keyId: rejoinKeyId(REJOIN_TEST_KEY),
     });
-    const blockCollection = await superuser.collections.getOne(DELETED_ACCOUNT_IDENTITIES.name);
+    const blockCollection = await superuser.collections.getOne(
+      DELETED_ACCOUNT_IDENTITIES[META].name,
+    );
     expect(blockCollection.fields.map((field) => field.name)).toEqual([
       'id',
       'provider',
@@ -306,8 +311,9 @@ describe('DELETE /api/dazbeat/account', () => {
       }),
     });
     expect(anonymous.status).toBe(400);
-    const signedUp = await superuser.collection('users').getFullList({
-      filter: superuser.filter('email = {:email}', { email: 'direct-signup@example.com' }),
+    const { expression, params } = compileFilter(USERS.email.eq('direct-signup@example.com'));
+    const signedUp = await superuser.collection(USERS[META].name).getFullList({
+      filter: superuser.filter(expression, params),
     });
     expect(signedUp).toEqual([]);
 
@@ -368,7 +374,7 @@ describe('DELETE /api/dazbeat/account rollback', () => {
     const { superuser } = server;
     const chart = await createTapChart(superuser, 'duplicate');
     const { user, providerId } = await createPlayer(server, chart);
-    const existing = await superuser.collection(DELETED_ACCOUNT_IDENTITIES.name).create({
+    const existing = await superuser.collection(DELETED_ACCOUNT_IDENTITIES[META].name).create({
       provider: 'google',
       identityDigest: rejoinDigest(REJOIN_TEST_KEY, providerId),
       keyId: rejoinKeyId(REJOIN_TEST_KEY),
