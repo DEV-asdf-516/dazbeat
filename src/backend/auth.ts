@@ -1,3 +1,4 @@
+import { createAuth } from 'pb-query/sdk';
 import { ClientResponseError } from 'pocketbase';
 import type PocketBase from 'pocketbase';
 import type { RecordModel } from 'pocketbase';
@@ -6,9 +7,10 @@ import { AccountDeletionError, AccountRejoinBlockedError } from '../data/account
 import type { AuthUser } from '../data/account.js';
 import { isNickname } from '../data/nickname.js';
 import { HTTP_STATUS } from '../httpStatus.js';
+import { USERS } from '../pbSchema.js';
 import { isBoolean, isString } from '../typeGuards.js';
 import { sendApiRequest } from './apiRequest.js';
-import { readRecordField } from './recordField.js';
+import { InvalidRecordError, readRecordField } from './recordField.js';
 
 // 같은 key 로 취소하고, 새 로그인이 시작되면 SDK 가 이전 로그인을 자동 취소하게 한다.
 const GOOGLE_SIGN_IN_REQUEST_KEY = 'google-sign-in';
@@ -40,12 +42,16 @@ export async function signInWithGoogle(
   pb.cancelRequest(SESSION_REFRESH_REQUEST_KEY);
   const stopWatching = cancelWhenFocusReturns(pb, focusTarget);
   try {
-    const { record } = await pb.collection('users').authWithOAuth2({
+    const { record } = await createAuth(pb).authWithOAuth2(USERS, {
       provider: 'google',
       requestKey: GOOGLE_SIGN_IN_REQUEST_KEY,
     });
     return parseAuthUserRecord(record);
   } catch (error) {
+    if (error instanceof InvalidRecordError) {
+      pb.authStore.clear();
+      throw error;
+    }
     if (!(error instanceof ClientResponseError)) {
       throw error;
     }
@@ -92,15 +98,15 @@ export function cancelSignInWithGoogle(pb: PocketBase): void {
 
 export async function refreshCurrentUser(pb: PocketBase): Promise<AuthUser | null> {
   try {
-    const { record } = await pb.collection('users').authRefresh({
+    const { record } = await createAuth(pb).authRefresh(USERS, {
       requestKey: SESSION_REFRESH_REQUEST_KEY,
     });
     return parseAuthUserRecord(record);
   } catch (error) {
-    if (
+    const isRejected =
       error instanceof ClientResponseError &&
-      (error.status === HTTP_STATUS.unauthorized || error.status === HTTP_STATUS.forbidden)
-    ) {
+      (error.status === HTTP_STATUS.unauthorized || error.status === HTTP_STATUS.forbidden);
+    if (isRejected || error instanceof InvalidRecordError) {
       pb.authStore.clear();
       return null;
     }
@@ -146,15 +152,24 @@ export async function deleteAccount(pb: PocketBase): Promise<void> {
   signOut(pb);
 }
 
+function readValidRecord(pb: PocketBase): RecordModel | null {
+  return pb.authStore.isValid ? pb.authStore.record : null;
+}
+
 export function getCurrentUser(pb: PocketBase): AuthUser | null {
-  const { record } = pb.authStore;
-  if (!pb.authStore.isValid || record === null) {
-    return null;
+  const record = readValidRecord(pb);
+  return record === null ? null : parseAuthUserRecord(record);
+}
+
+export function restoreSession(pb: PocketBase): void {
+  try {
+    getCurrentUser(pb);
+  } catch (error) {
+    console.warn('Failed to restore signed-in user', error);
+    signOut(pb);
   }
-  return parseAuthUserRecord(record);
 }
 
 export function getCurrentUserId(pb: PocketBase): string | null {
-  const { record } = pb.authStore;
-  return !pb.authStore.isValid || record === null ? null : record.id;
+  return readValidRecord(pb)?.id ?? null;
 }

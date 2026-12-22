@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+blocked=0
+
+while IFS= read -r -d '' path; do
+  case "$path" in
+    *.example) ;;
+    .env | */.env | .env.* | */.env.* | *.pem | *.key | *.p12 | *id_rsa* | *id_ed25519* | *dazbeat_vultr*)
+      echo "pre-commit: secret-like file staged: $path" >&2
+      blocked=1
+      ;;
+  esac
+done < <(git diff --cached --name-only --diff-filter=ACMR -z)
+
+patterns=(
+  'GOCSPX-[A-Za-z0-9_-]{10,}'
+  'BEGIN [A-Z ]*PRIVATE KEY'
+  'gh[pousr]_[A-Za-z0-9]{30,}'
+  'github_pat_[A-Za-z0-9_]{30,}'
+  'AKIA[0-9A-Z]{16}'
+  'AIza[0-9A-Za-z_-]{35}'
+  "(SECRET|PASSWORD|TOKEN|HMAC_KEY|API_KEY)[A-Za-z_]*['\"]?[[:space:]]*[:=][[:space:]]*['\"]?[A-Za-z0-9_+/=-]{12,}"
+)
+
+local_patterns_file="$(git rev-parse --git-path info/secret-patterns)"
+if [[ -f "$local_patterns_file" ]]; then
+  while IFS= read -r line; do
+    [[ -n "$line" && "$line" != \#* ]] && patterns+=("$line")
+  done <"$local_patterns_file"
+fi
+
+added_lines="$(git diff --cached --no-color -U0 --diff-filter=ACMR | grep -E '^\+[^+]' || true)"
+for pattern in "${patterns[@]}"; do
+  if matches="$(grep -nE -- "$pattern" <<<"$added_lines")"; then
+    echo "pre-commit: staged change matches secret pattern: $pattern" >&2
+    cut -c1-120 <<<"$matches" >&2
+    blocked=1
+  fi
+done
+
+if [[ "$blocked" -ne 0 ]]; then
+  echo "pre-commit: commit blocked. Remove the secret from the staged changes." >&2
+  exit 1
+fi

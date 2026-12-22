@@ -1,15 +1,19 @@
 import type Phaser from 'phaser';
 import { CHART_LEVELS } from '../../../data/songs.js';
-import { requireDefined } from '../../../invariant.js';
 import type { ChartLevel } from '../../../data/songs.js';
 import type { CelestialAtlasPresentation } from '../../celestial/state/celestialCatalog.js';
 import {
   addCelestialSprite,
   setCelestialLoopActive,
 } from '../../celestial/view/celestialSprites.js';
-import { createCanvasTexture } from '../../ui/view/textures/canvasTexture.js';
 import { LEVEL_LABEL } from '../../ui/view/widgets/songDetailLayout.js';
-import { fillLight, rgba } from '../../ui/view/textures/lightTextures.js';
+import {
+  STAR_RAIL_BRIGHT,
+  STAR_RAIL_DIM,
+  STAR_RAIL_PADDING_PX,
+  ensureStarRailTexture,
+} from '../../ui/view/widgets/starRail.js';
+import type { StarRailStyle } from '../../ui/view/widgets/starRail.js';
 import { CELESTIAL_COLORS, cssColor, typeStyle } from '../../ui/view/theme.js';
 import {
   LEVEL_SLIDER_LAYOUT,
@@ -45,49 +49,10 @@ const HALO = {
   scale: 0.27,
   alpha: 0.8,
 } as const;
-const LINE_WIDTH_PX = {
-  halo: 5,
-  core: 1.5,
-} as const;
-const DOT_CORE_COLOR = 0xe2f4ff;
-// 점의 번짐은 반지름의 3배까지 퍼진다.
-const DOT_GLOW_RATIO = 3;
-const DIM = {
-  line: {
-    core: 0.22,
-    halo: 0.04,
-  },
-  integerDot: {
-    radiusPx: 1.8,
-    alpha: 0.35,
-  },
-  halfDot: {
-    radiusPx: 1.1,
-    alpha: 0.22,
-  },
-} as const;
-const BRIGHT = {
-  line: {
-    core: 0.9,
-    halo: 0.16,
-  },
-  integerDot: {
-    radiusPx: 2.3,
-    alpha: 0.95,
-  },
-  halfDot: {
-    radiusPx: 1.4,
-    alpha: 0.7,
-  },
-} as const;
-// 가장 큰 점의 번짐이 잘리지 않을 만큼 레일 둘레를 둔다.
-const RAIL_PADDING_PX = Math.ceil(BRIGHT.integerDot.radiusPx * DOT_GLOW_RATIO);
 const RAIL_TEXTURE_KEYS = {
   dim: 'levelRangeSlider:dimRail',
   bright: 'levelRangeSlider:brightRail',
 } as const;
-
-type RailStyle = typeof DIM | typeof BRIGHT;
 
 interface Handle {
   readonly star: Phaser.GameObjects.Sprite;
@@ -96,57 +61,24 @@ interface Handle {
 }
 
 function getRailTextureXPx(level: ChartLevel): number {
-  return getLevelSliderXPx(level) - LEVEL_SLIDER_LAYOUT.railLeftXPx + RAIL_PADDING_PX;
+  return getLevelSliderXPx(level) - LEVEL_SLIDER_LAYOUT.railLeftXPx + STAR_RAIL_PADDING_PX;
 }
 
 function ensureRailTexture(
   scene: Phaser.Scene,
   key: string,
-  style: RailStyle,
+  style: StarRailStyle,
   getColor: (level: ChartLevel) => number,
 ): void {
   const { railLeftXPx, railRightXPx } = LEVEL_SLIDER_LAYOUT;
-  createCanvasTexture(
-    scene,
-    {
-      key,
-      widthPx: Math.ceil(railRightXPx - railLeftXPx) + RAIL_PADDING_PX * 2,
-      heightPx: RAIL_PADDING_PX * 2,
-    },
-    (context) => {
-      const centerYPx = RAIL_PADDING_PX;
-      context.lineCap = 'round';
-      for (const [index, level] of CHART_LEVELS.slice(1).entries()) {
-        const from = requireDefined(CHART_LEVELS[index], 'Missing previous rail level', index);
-        const color = getColor(level);
-        for (const [widthPx, alpha] of [
-          [LINE_WIDTH_PX.halo, style.line.halo],
-          [LINE_WIDTH_PX.core, style.line.core],
-        ] as const) {
-          context.strokeStyle = rgba(color, alpha);
-          context.lineWidth = widthPx;
-          context.beginPath();
-          context.moveTo(getRailTextureXPx(from), centerYPx);
-          context.lineTo(getRailTextureXPx(level), centerYPx);
-          context.stroke();
-        }
-      }
-      for (const level of CHART_LEVELS) {
-        const { radiusPx, alpha } = Number.isInteger(level) ? style.integerDot : style.halfDot;
-        const color = getColor(level);
-        const xPx = getRailTextureXPx(level);
-        fillLight(context, xPx, centerYPx, radiusPx * DOT_GLOW_RATIO, [
-          [0, rgba(color, alpha)],
-          [0.35, rgba(color, alpha * 0.35)],
-          [1, rgba(color, 0)],
-        ]);
-        context.fillStyle = rgba(DOT_CORE_COLOR, alpha);
-        context.beginPath();
-        context.arc(xPx, centerYPx, radiusPx, 0, Math.PI * 2);
-        context.fill();
-      }
-    },
-  );
+  ensureStarRailTexture(scene, key, style, {
+    railWidthPx: railRightXPx - railLeftXPx,
+    dots: CHART_LEVELS.map((level) => ({
+      xPx: getLevelSliderXPx(level) - railLeftXPx,
+      isInteger: Number.isInteger(level),
+      color: getColor(level),
+    })),
+  });
 }
 
 export class LevelRangeSlider {
@@ -167,9 +99,14 @@ export class LevelRangeSlider {
       .text(labelXPx, 0, 'Lv.', typeStyle(LEVEL_LABEL.type, CELESTIAL_COLORS.textNeutral))
       .setLetterSpacing(LEVEL_LABEL.letterSpacingPx);
     label.setY(labelBaselineYPx - label.getTextMetrics().ascent);
-    ensureRailTexture(scene, RAIL_TEXTURE_KEYS.dim, DIM, () => CELESTIAL_COLORS.textNeutral);
-    ensureRailTexture(scene, RAIL_TEXTURE_KEYS.bright, BRIGHT, getLevelColor);
-    const railXPx = railLeftXPx - RAIL_PADDING_PX;
+    ensureRailTexture(
+      scene,
+      RAIL_TEXTURE_KEYS.dim,
+      STAR_RAIL_DIM,
+      () => CELESTIAL_COLORS.textNeutral,
+    );
+    ensureRailTexture(scene, RAIL_TEXTURE_KEYS.bright, STAR_RAIL_BRIGHT, getLevelColor);
+    const railXPx = railLeftXPx - STAR_RAIL_PADDING_PX;
     scene.add.image(railXPx, centerYPx, RAIL_TEXTURE_KEYS.dim).setOrigin(0, 0.5);
     this.brightRail = scene.add
       .image(railXPx, centerYPx, RAIL_TEXTURE_KEYS.bright)

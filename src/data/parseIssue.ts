@@ -19,3 +19,17 @@ export function toParseIssue(error: z.ZodError, rootName: string): ParseIssue {
     reason: issue?.message ?? 'is invalid',
   };
 }
+
+export function parseOrThrow<T>(
+  schema: z.ZodType<T>,
+  input: unknown,
+  rootName: string,
+  subject: string,
+): T {
+  const result = schema.safeParse(input);
+  if (!result.success) {
+    const { path, reason } = toParseIssue(result.error, rootName);
+    throw new Error(`Invalid ${subject}: ${path} ${reason}`);
+  }
+  return result.data;
+}

@@ -1,0 +1,167 @@
+{
+  "models": [
+    {
+      "name": "beat_this",
+      "package": "beat-this",
+      "repository": "https://github.com/CPJKU/beat_this",
+      "version": "1.1.0",
+      "revision": "b95c8ab0c58c2d9fcfd40508ae8dffbc05ac4f5c",
+      "checkpoint": "final0",
+      "license": "MIT",
+      "attribution": "Beat This! (Foscarin, Schlüter, Widmer, ISMIR 2024), Institute of Computational Perception, JKU Linz",
+      "weights": {
+        "root": "torchHub",
+        "files": ["checkpoints/beat_this-final0.ckpt"]
+      }
+    },
+    {
+      "name": "demucs",
+      "package": "demucs-infer",
+      "repository": "https://github.com/facebookresearch/demucs",
+      "version": "4.4.0",
+      "revision": "htdemucs",
+      "checkpoint": "htdemucs",
+      "license": "MIT",
+      "attribution": null,
+      "weights": {
+        "root": "home",
+        "files": [".cache/demucs-infer/955717e8-8726e21a.th"]
+      }
+    },
+    {
+      "name": "basic_pitch",
+      "package": "basic-pitch",
+      "repository": "https://github.com/spotify/basic-pitch",
+      "version": "0.4.0",
+      "revision": "fa5997af0a8210982619003269994a1be25eddf3",
+      "checkpoint": "icassp_2022 nmp.mlpackage",
+      "license": "Apache-2.0",
+      "attribution": "Basic Pitch (Bittner, Bosch, Rubinstein, Meseguer-Brocal, Ewert, ICASSP 2022), Spotify",
+      "weights": {
+        "root": "package",
+        "package": "basic_pitch",
+        "files": [
+          "saved_models/icassp_2022/nmp.mlpackage/Manifest.json",
+          "saved_models/icassp_2022/nmp.mlpackage/Data/com.apple.CoreML/model.mlmodel",
+          "saved_models/icassp_2022/nmp.mlpackage/Data/com.apple.CoreML/weights/weight.bin"
+        ]
+      }
+    },
+    {
+      "name": "adtof",
+      "package": "adtof-pytorch",
+      "repository": "https://github.com/xavriley/ADTOF-pytorch",
+      "version": "0.1.0",
+      "revision": "85c192e78f716ea0b111cc8a5ee4a8f6a3a4f8a9",
+      "checkpoint": "Frame_RNN",
+      "license": "CC BY-NC-SA 4.0",
+      "attribution": "ADTOF (Zehren, Alunno, Bientinesi), https://github.com/MZehren/ADTOF at b3968fb332f69b65ee07c089fc62f436503755db, CC BY-NC-SA 4.0; PyTorch port by xavriley",
+      "unresolvedTerms": "The adtof-pytorch port states no license; the original ADTOF model license applies to its weights.",
+      "weights": {
+        "root": "package",
+        "package": "adtof_pytorch",
+        "files": ["data/adtof_frame_rnn_pytorch_weights.pth"]
+      }
+    },
+    {
+      "name": "ddc_onset",
+      "package": "ddc_onset",
+      "repository": "https://github.com/chrisdonahue/ddc_onset",
+      "version": "0.1",
+      "revision": "d02aad36297a90e00848c32f6492fad1b43b7912",
+      "checkpoint": "placement_cnn_ckpt_56000",
+      "license": "MIT",
+      "attribution": "Dance Dance Convolution (Donahue, Lipton, McAuley, ICML 2017), onset model port by Chris Donahue",
+      "weights": {
+        "root": "package",
+        "package": "ddc_onset",
+        "files": [
+          "weights/placement_cnn_ckpt_56000.bin",
+          "weights/spectrogram_extractor.bin",
+          "weights/spectrogram_normalizer.bin"
+        ]
+      }
+    },
+    {
+      "name": "mapperatorinator_v32",
+      "package": "Mapperatorinator",
+      "repository": "https://github.com/OliBomby/Mapperatorinator",
+      "version": "v32",
+      "codeRevision": "d31a634710945d74eb8efb72d54c0ea85a6d60c2",
+      "revision": "74f22583400d259bf424819e11027c17933efe54",
+      "checkpoint": "gamemode=3",
+      "license": "MIT",
+      "attribution": "Mapperatorinator (OliBomby), https://huggingface.co/OliBomby/Mapperatorinator-v32",
+      "unresolvedTerms": "The terms of the training data (osu! ranked beatmaps) and of the generated output are not stated.",
+      "weights": {
+        "root": "huggingFace",
+        "repository": "OliBomby/Mapperatorinator-v32",
+        "directory": "gamemode=3",
+        "download": ["gamemode=3/*", "*.json", "*.md"],
+        "backboneConfigs": [
+          {
+            "repository": "openai/whisper-small",
+            "revision": "973afd24965f72e36ca33b3055d56a652f456b4d",
+            "file": "config.json"
+          },
+          {
+            "repository": "openai/whisper-base",
+            "revision": "e37978b90ca9030d5170a5c07aadb050351a65bb",
+            "file": "config.json"
+          }
+        ]
+      },
+      "codeRepository": "https://github.com/OliBomby/Mapperatorinator.git"
+    },
+    {
+      "name": "mapperatorinator_v32_mini",
+      "package": "Mapperatorinator",
+      "repository": "https://github.com/OliBomby/Mapperatorinator",
+      "version": "v32-mini",
+      "codeRevision": "d31a634710945d74eb8efb72d54c0ea85a6d60c2",
+      "revision": "7807f0dc70cab671be012e1f5ddf945b0b8b7278",
+      "checkpoint": "gamemode=3",
+      "license": "MIT",
+      "attribution": "Mapperatorinator (OliBomby), https://huggingface.co/OliBomby/Mapperatorinator-v32-mini",
+      "unresolvedTerms": "The terms of the training data (osu! ranked beatmaps) and of the generated output are not stated.",
+      "weights": {
+        "root": "huggingFace",
+        "repository": "OliBomby/Mapperatorinator-v32-mini",
+        "directory": "gamemode=3",
+        "download": ["gamemode=3/*", "*.json", "*.md"],
+        "backboneConfigs": [
+          {
+            "repository": "openai/whisper-small",
+            "revision": "973afd24965f72e36ca33b3055d56a652f456b4d",
+            "file": "config.json"
+          },
+          {
+            "repository": "openai/whisper-base",
+            "revision": "e37978b90ca9030d5170a5c07aadb050351a65bb",
+            "file": "config.json"
+          }
+        ]
+      },
+      "codeRepository": "https://github.com/OliBomby/Mapperatorinator.git"
+    },
+    {
+      "name": "ensomi_r2",
+      "package": "ensomi-model",
+      "repository": "https://huggingface.co/sed-i/ensomi-r2",
+      "version": "r2",
+      "codeRevision": "3afc2d0be2fd0ab98617125e986b29d2865c9b45",
+      "revision": "2bb35c61b1a4d725e9c4c1b40c0bc85f6be2651e",
+      "checkpoint": "ensomi-r2",
+      "license": "MIT (model card) / AGPL-3.0 (README, model code)",
+      "attribution": "Ensomi R2 (sed-i), https://huggingface.co/sed-i/ensomi-r2",
+      "unresolvedTerms": "The model card states MIT while the README states AGPL-3.0 for the model code; the conflict is unresolved.",
+      "weights": {
+        "root": "huggingFace",
+        "repository": "sed-i/ensomi-r2",
+        "directory": "",
+        "download": ["*"]
+      },
+      "codeRepository": "https://github.com/ensomi-labs/ensomi-model.git"
+    }
+  ]
+}

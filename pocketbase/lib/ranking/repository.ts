@@ -1,69 +1,65 @@
-import { MY_RANK_LIMIT } from '../../../src/data/ranking.js';
+import { MY_RANK_LIMIT, TOP_RANK_LIMIT } from '../../../src/data/ranking.js';
 import type {
   ChartTopRank,
   LeaderboardEntry,
   MyChartRecord,
   RankedChart,
+  RankedChartCursor,
   RankedChartQuery,
   RankedChartSort,
 } from '../../../src/data/ranking.js';
 import { DIFFICULTIES, ZODIACS } from '../../../src/data/songs.js';
-import { CHARTS, GUEST_PLAYER_COUNTS, SCORES, SONGS, USERS } from '../../../src/pbCollections.js';
-import { asc, desc, where } from '../../../src/pbQuery.js';
-import type { FilterValue } from '../../../src/pbQuery.js';
-import {
-  aliasColumn,
-  aliasJoinOn,
-  aliasTable,
-  column,
-  columnAs,
-  columns,
-  joinOn,
-  orderTerms,
-} from '../../../src/pbSql.js';
+import { alias, and, or } from 'pb-query';
+import { getField } from 'pb-query/jsvm';
+import type { DbxSelectStep, JsvmContext, NativeRecord } from 'pb-query/jsvm';
+import { count, fn, keyset, max, scalar, select } from 'pb-query/sql';
+import type { SelectItem } from 'pb-query/sql';
+import { CHARTS, GUEST_PLAYER_COUNTS, SCORES, SONGS, USERS } from '../../../src/pbSchema.js';
 import { LANE_COUNTS } from '../../../src/rhythm/lanes.js';
 import { isShallowEqual } from '../../../src/shallowEqual.js';
-import { parseOneOf, selectRow, selectRows } from '../jsvm.js';
-import type { DbApp, JsvmApp, JsvmRecord, JsvmRuntime, RowOf, SelectQuery } from '../jsvm.js';
-
-type QueryRuntime = Pick<JsvmRuntime, 'DynamicModel' | 'arrayOf' | 'dbx'>;
+import { formatDbDate, parseDbDate, parseOneOf } from '../jsvm.js';
 
 export interface ScorePartition {
   readonly chart: string;
   readonly chartRevision: string;
 }
 
-const RANKED = 'ranked';
-const AHEAD = 'ahead';
+const RANKED = alias(SCORES, 'ranked');
+const AHEAD = alias(SCORES, 'ahead');
 
 /** 공동 순위 없이 점수, 정확도, 달성 시각, id 순으로 가른다. */
-function isAheadOf(ahead: string, ranked: string): string {
-  const of = (alias: string) => ({
-    chart: aliasColumn(alias, SCORES, 'chart'),
-    chartRevision: aliasColumn(alias, SCORES, 'chartRevision'),
-    score: aliasColumn(alias, SCORES, 'score'),
-    accuracy: aliasColumn(alias, SCORES, 'accuracy'),
-    achievedAt: aliasColumn(alias, SCORES, 'achievedAt'),
-    id: aliasColumn(alias, SCORES, 'id'),
-  });
-  const a = of(ahead);
-  const r = of(ranked);
+const IS_AHEAD = and(
+  AHEAD.chart.eq(RANKED.chart),
+  AHEAD.chartRevision.eq(RANKED.chartRevision),
   // 점수 하한을 OR 밖에 따로 두어야 인덱스에서 앞선 점수 범위만 읽는다.
-  return `${a.chart} = ${r.chart} AND ${a.chartRevision} = ${r.chartRevision} AND ${a.score} >= ${r.score} AND (
-      ${a.score} > ${r.score}
-      OR (${a.score} = ${r.score} AND ${a.accuracy} > ${r.accuracy})
-      OR (${a.score} = ${r.score} AND ${a.accuracy} = ${r.accuracy} AND ${a.achievedAt} < ${r.achievedAt})
-      OR (${a.score} = ${r.score} AND ${a.accuracy} = ${r.accuracy} AND ${a.achievedAt} = ${r.achievedAt} AND ${a.id} < ${r.id})
-    )`;
+  AHEAD.score.gte(RANKED.score),
+  or(
+    AHEAD.score.gt(RANKED.score),
+    and(AHEAD.score.eq(RANKED.score), AHEAD.accuracy.gt(RANKED.accuracy)),
+    and(
+      AHEAD.score.eq(RANKED.score),
+      AHEAD.accuracy.eq(RANKED.accuracy),
+      AHEAD.achievedAt.lt(RANKED.achievedAt),
+    ),
+    and(
+      AHEAD.score.eq(RANKED.score),
+      AHEAD.accuracy.eq(RANKED.accuracy),
+      AHEAD.achievedAt.eq(RANKED.achievedAt),
+      AHEAD.id.lt(RANKED.id),
+    ),
+  ),
+);
+
+function buildAheadCount(limit: number) {
+  const counted = select(AHEAD.id).from(AHEAD).where(IS_AHEAD).limit(limit).as('counted');
+  return fn.coalesce(scalar(select(count().as('total')).from(counted)), 0).as('aheadCount');
 }
 
-// 세는 데 LIMIT 을 거는 상관 서브쿼리는 dbx builder 로 만들 수 없어 문장으로 쓴다.
-const AHEAD_COUNT_FIELD = `(SELECT COUNT(*) FROM (SELECT 1 FROM ${aliasTable(SCORES, AHEAD)}
-  WHERE ${isAheadOf(AHEAD, RANKED)} LIMIT {:aheadCountLimit})) AS aheadCount`;
+const MY_RANK_AHEAD_COUNT = buildAheadCount(MY_RANK_LIMIT);
+const TOP_RANK_AHEAD_COUNT = buildAheadCount(TOP_RANK_LIMIT);
 
 export function readUserRank(
-  runtime: QueryRuntime,
-  app: DbApp,
+  ctx: JsvmContext,
   partition: ScorePartition,
   userId: string,
 ):
@@ -71,35 +67,26 @@ export function readUserRank(
       readonly featuredAchievement: string;
     })
   | undefined {
-  const [row] = selectRows(
-    runtime,
-    {
-      nickname: 'text',
-      featuredAchievement: 'text',
-      score: 'float',
-      accuracy: 'float',
-      aheadCount: 'int',
-    },
-    app
-      .db()
-      .select(
-        ...columns(USERS, ['nickname', 'featuredAchievement']),
-        aliasColumn(RANKED, SCORES, 'score'),
-        aliasColumn(RANKED, SCORES, 'accuracy'),
-        AHEAD_COUNT_FIELD,
-      )
-      .from(aliasTable(SCORES, RANKED))
-      .innerJoin(USERS.name, runtime.dbx.exp(aliasJoinOn(USERS, 'id', RANKED, SCORES, 'user')))
-      .where(
-        runtime.dbx.hashExp({
-          [aliasColumn(RANKED, SCORES, 'user')]: userId,
-          [aliasColumn(RANKED, SCORES, 'chart')]: partition.chart,
-          [aliasColumn(RANKED, SCORES, 'chartRevision')]: partition.chartRevision,
-        }),
-      )
-      .andBind({ aheadCountLimit: MY_RANK_LIMIT }),
-  );
-  return row === undefined
+  const row = ctx.db
+    .select(
+      USERS.nickname,
+      USERS.featuredAchievement,
+      RANKED.score,
+      RANKED.accuracy,
+      MY_RANK_AHEAD_COUNT,
+    )
+    .from(RANKED)
+    .innerJoin(USERS)
+    .on(USERS.id.eq(RANKED.user))
+    .where(
+      and(
+        RANKED.user.eq(userId),
+        RANKED.chart.eq(partition.chart),
+        RANKED.chartRevision.eq(partition.chartRevision),
+      ),
+    )
+    .fetchFirst();
+  return row === null
     ? undefined
     : {
         rank: 1 + row.aheadCount,
@@ -111,222 +98,194 @@ export function readUserRank(
 }
 
 export function readPublishedChart(
-  runtime: QueryRuntime,
-  app: DbApp,
+  ctx: JsvmContext,
   chartId: string,
 ): { readonly revision: string; readonly guestPlayers: number } | undefined {
-  const { dbx } = runtime;
-  const [chart] = selectRows(
-    runtime,
-    {
-      revision: 'text',
-      guestPlayers: 'int',
-    },
-    app
-      .db()
-      .select(
-        column(CHARTS, 'revision'),
-        `COALESCE(${column(GUEST_PLAYER_COUNTS, 'playerCount')}, 0) AS guestPlayers`,
-      )
-      .from(CHARTS.name)
-      .innerJoin(SONGS.name, dbx.exp(joinOn(SONGS, 'id', CHARTS, 'song')))
-      .leftJoin(
-        GUEST_PLAYER_COUNTS.name,
-        dbx.and(
-          dbx.exp(joinOn(GUEST_PLAYER_COUNTS, 'chart', CHARTS, 'id')),
-          dbx.exp(joinOn(GUEST_PLAYER_COUNTS, 'chartRevision', CHARTS, 'revision')),
+  return (
+    ctx.db
+      .select(CHARTS.revision, fn.coalesce(GUEST_PLAYER_COUNTS.playerCount, 0).as('guestPlayers'))
+      .from(CHARTS)
+      .innerJoin(SONGS)
+      .on(SONGS.id.eq(CHARTS.song))
+      .leftJoin(GUEST_PLAYER_COUNTS)
+      .on(
+        and(
+          GUEST_PLAYER_COUNTS.chart.eq(CHARTS.id),
+          GUEST_PLAYER_COUNTS.chartRevision.eq(CHARTS.revision),
         ),
       )
-      .where(
-        dbx.hashExp({
-          [column(CHARTS, 'id')]: chartId,
-          [column(SONGS, 'isPublished')]: true,
-        }),
-      )
-      .limit(1),
+      .where(and(CHARTS.id.eq(chartId), SONGS.isPublished.eq(true)))
+      .fetchFirst() ?? undefined
   );
-  return chart;
 }
 
 export function findGuestPlayerCountRecord(
-  tx: JsvmApp,
+  tx: JsvmContext,
   partition: ScorePartition,
-): JsvmRecord | undefined {
-  const countFilter = where(GUEST_PLAYER_COUNTS, [
-    {
-      chart: partition.chart,
-      chartRevision: partition.chartRevision,
-    },
-  ]);
-  return tx.findRecordsByFilter(
-    GUEST_PLAYER_COUNTS.name,
-    countFilter.expression,
-    '',
-    1,
-    0,
-    countFilter.params,
+): NativeRecord<typeof GUEST_PLAYER_COUNTS> | undefined {
+  return tx.records.findAll(
+    GUEST_PLAYER_COUNTS,
+    and(
+      GUEST_PLAYER_COUNTS.chart.eq(partition.chart),
+      GUEST_PLAYER_COUNTS.chartRevision.eq(partition.chartRevision),
+    ),
   )[0];
 }
 
-export function parseGuestPlayerCountRecord(record: JsvmRecord): number {
-  return record.getInt('playerCount');
+export function parseGuestPlayerCountRecord(
+  record: NativeRecord<typeof GUEST_PLAYER_COUNTS>,
+): number {
+  return getField(record, GUEST_PLAYER_COUNTS.playerCount);
 }
 
 export function saveGuestPlayerCount(
-  runtime: Pick<JsvmRuntime, 'Record'>,
-  tx: JsvmApp,
-  target: { readonly partition: ScorePartition; readonly record: JsvmRecord | undefined },
+  tx: JsvmContext,
+  target: {
+    readonly partition: ScorePartition;
+    readonly record: NativeRecord<typeof GUEST_PLAYER_COUNTS> | undefined;
+  },
   playerCount: number,
 ): void {
-  let { record } = target;
-  if (record === undefined) {
-    record = new runtime.Record(tx.findCachedCollectionByNameOrId(GUEST_PLAYER_COUNTS.name));
-    record.set('chart', target.partition.chart);
-    record.set('chartRevision', target.partition.chartRevision);
+  const fields = {
+    chart: target.partition.chart,
+    chartRevision: target.partition.chartRevision,
+    playerCount,
+  };
+  if (target.record === undefined) {
+    tx.records.create(GUEST_PLAYER_COUNTS, fields, { returning: 'none' });
+    return;
   }
-  record.set('playerCount', playerCount);
-  tx.save(record);
+  tx.records.update(GUEST_PLAYER_COUNTS, target.record, fields, { returning: 'none' });
 }
 
-function wherePartition(runtime: Pick<JsvmRuntime, 'dbx'>, partition: ScorePartition) {
-  return runtime.dbx.hashExp({
-    [column(SCORES, 'chart')]: partition.chart,
-    [column(SCORES, 'chartRevision')]: partition.chartRevision,
-  });
+function isInPartition(partition: ScorePartition) {
+  return and(SCORES.chart.eq(partition.chart), SCORES.chartRevision.eq(partition.chartRevision));
 }
 
-export function readTopScores(
-  runtime: QueryRuntime,
-  app: DbApp,
-  partition: ScorePartition,
-  limit: number,
-) {
-  return selectRows(
-    runtime,
-    {
-      user: 'text',
-      nickname: 'text',
-      featuredAchievement: 'text',
-      score: 'float',
-      accuracy: 'float',
-    },
-    app
-      .db()
-      .select(
-        ...columns(SCORES, ['user', 'score', 'accuracy']),
-        ...columns(USERS, ['nickname', 'featuredAchievement']),
-      )
-      .from(SCORES.name)
-      .innerJoin(USERS.name, runtime.dbx.exp(joinOn(USERS, 'id', SCORES, 'user')))
-      .where(wherePartition(runtime, partition))
-      .orderBy(
-        ...orderTerms(SCORES, [desc('score'), desc('accuracy'), asc('achievedAt'), asc('id')]),
-      )
-      .limit(limit),
-  );
+export function readTopScores(ctx: JsvmContext, partition: ScorePartition, limit: number) {
+  return ctx.db
+    .select(SCORES.user, SCORES.score, SCORES.accuracy, USERS.nickname, USERS.featuredAchievement)
+    .from(SCORES)
+    .innerJoin(USERS)
+    .on(USERS.id.eq(SCORES.user))
+    .where(isInPartition(partition))
+    .orderBy(SCORES.score.desc(), SCORES.accuracy.desc(), SCORES.achievedAt.asc(), SCORES.id.asc())
+    .limit(limit)
+    .fetch();
 }
 
-export function readPartitionSize(
-  runtime: QueryRuntime,
-  app: DbApp,
-  partition: ScorePartition,
-): number {
-  return selectRow(
-    runtime,
-    { total: 'int' },
-    app
-      .db()
-      .select('COUNT(*) AS total')
-      .from(SCORES.name)
-      .where(wherePartition(runtime, partition)),
-  ).total;
+export function readPartitionSize(ctx: JsvmContext, partition: ScorePartition): number {
+  return ctx.db
+    .select(count(SCORES.id).as('total'))
+    .from(SCORES)
+    .where(isInPartition(partition))
+    .fetchOne().total;
 }
 
 export function hasOtherRevisionScore(
-  runtime: QueryRuntime,
-  app: DbApp,
+  ctx: JsvmContext,
   key: { readonly chart: string; readonly revision: string; readonly userId: string },
 ): boolean {
-  const { dbx } = runtime;
-  const { total } = selectRow(
-    runtime,
-    { total: 'int' },
-    app
-      .db()
-      .select('COUNT(*) AS total')
-      .from(SCORES.name)
-      .where(
-        dbx.hashExp({
-          [column(SCORES, 'user')]: key.userId,
-          [column(SCORES, 'chart')]: key.chart,
-        }),
-      )
-      .andWhere(dbx.not(dbx.hashExp({ [column(SCORES, 'chartRevision')]: key.revision }))),
-  );
+  const { total } = ctx.db
+    .select(count(SCORES.id).as('total'))
+    .from(SCORES)
+    .where(
+      and(
+        SCORES.user.eq(key.userId),
+        SCORES.chart.eq(key.chart),
+        SCORES.chartRevision.ne(key.revision),
+      ),
+    )
+    .fetchOne();
   return total > 0;
 }
 
-const RANKED_CHART_COLUMNS = {
-  chartId: 'text',
-  songId: 'text',
-  songTitle: 'text',
-  constellation: 'text',
-  laneCount: 'int',
-  difficulty: 'text',
-  score: 'float',
-  achievedAt: 'date',
-  aheadCount: 'int',
-} as const;
-
-const RANKED_CHART_ID_FIELD = `${aliasColumn(RANKED, SCORES, 'chart')} AS chartId`;
-const RANKED_CHART_FIELDS = [
-  RANKED_CHART_ID_FIELD,
-  columnAs(SONGS, 'id', 'songId'),
-  columnAs(SONGS, 'title', 'songTitle'),
-  column(SONGS, 'constellation'),
-  aliasColumn(RANKED, SCORES, 'laneCount'),
-  aliasColumn(RANKED, SCORES, 'difficulty'),
-  aliasColumn(RANKED, SCORES, 'score'),
-  aliasColumn(RANKED, SCORES, 'achievedAt'),
-];
-
-function selectUserCharts(
-  runtime: QueryRuntime,
-  app: DbApp,
+function selectUserCharts<const S extends readonly SelectItem[]>(
+  selected: DbxSelectStep<S>,
   userId: string,
-  aheadCountLimit: number,
-  fields: readonly string[],
-): SelectQuery {
-  const { dbx } = runtime;
+) {
   return (
-    app
-      .db()
-      .select(...fields, AHEAD_COUNT_FIELD)
-      .from(aliasTable(SCORES, RANKED))
+    selected
+      .from(RANKED)
       // 통계가 있으면 플래너가 songs 전체부터 훑어 기록이 몇 개뿐인 사용자도 모든 채보를 읽는다.
       // SQLite 는 CROSS JOIN 의 순서를 바꾸지 않으므로 내 기록부터 읽게 고정한다.
       // 채보의 현재 revision 기록만 순위가 있다.
-      .join(
-        'CROSS JOIN',
-        CHARTS.name,
-        dbx.and(
-          dbx.exp(aliasJoinOn(CHARTS, 'id', RANKED, SCORES, 'chart')),
-          dbx.exp(aliasJoinOn(CHARTS, 'revision', RANKED, SCORES, 'chartRevision')),
-        ),
-      )
-      .join('CROSS JOIN', SONGS.name, dbx.exp(joinOn(SONGS, 'id', CHARTS, 'song')))
-      .where(
-        dbx.hashExp({
-          [aliasColumn(RANKED, SCORES, 'user')]: userId,
-          [column(SONGS, 'isPublished')]: true,
-        }),
-      )
-      .andBind({ aheadCountLimit })
+      .crossJoin(CHARTS)
+      .on(and(CHARTS.id.eq(RANKED.chart), CHARTS.revision.eq(RANKED.chartRevision)))
+      .crossJoin(SONGS)
+      .on(SONGS.id.eq(CHARTS.song))
+      .where(and(RANKED.user.eq(userId), SONGS.isPublished.eq(true)))
   );
 }
 
-function parseRankedChartRow(row: RowOf<typeof RANKED_CHART_COLUMNS>): RankedChart {
-  return {
+export function readUserTopRanks(ctx: JsvmContext, userId: string): readonly ChartTopRank[] {
+  return (
+    selectUserCharts(ctx.db.select(RANKED.chart.as('chartId'), TOP_RANK_AHEAD_COUNT), userId)
+      .fetch()
+      // WHERE 에서 aheadCount 별칭으로 거르면 SQLite 가 상관 서브쿼리를 채보 조인 전에 한 번 더 계산한다.
+      .filter(({ aheadCount }) => aheadCount < TOP_RANK_LIMIT)
+      .map(({ chartId, aheadCount }) => ({
+        chartId,
+        rank: 1 + aheadCount,
+      }))
+  );
+}
+
+const SCORE_ORDER = [RANKED.score.desc(), RANKED.chart.asc()] as const;
+const ACHIEVED_ORDER = [RANKED.achievedAt.desc(), RANKED.chart.asc()] as const;
+
+const RANKED_CHART_SORT_KEYS = {
+  score: {
+    order: SCORE_ORDER,
+    isAfter: ({ value, chartId }: RankedChartCursor) =>
+      keyset(SCORE_ORDER, {
+        score: value,
+        chart: chartId,
+      }),
+  },
+  achieved: {
+    order: ACHIEVED_ORDER,
+    isAfter: ({ value, chartId }: RankedChartCursor) =>
+      keyset(ACHIEVED_ORDER, {
+        achievedAt: formatDbDate(value),
+        chart: chartId,
+      }),
+  },
+} as const satisfies Record<RankedChartSort, unknown>;
+
+/** 내 기록을 인덱스 순서대로 읽다가 limit 에서 멈추고, 순위는 돌려줄 행에만 계산한다. */
+export function readUserRankedChartPage(
+  ctx: JsvmContext,
+  userId: string,
+  { sort, laneCount, difficulty, cursor }: RankedChartQuery,
+  limit: number,
+): readonly RankedChart[] {
+  const { order, isAfter } = RANKED_CHART_SORT_KEYS[sort];
+  const rows = selectUserCharts(
+    ctx.db.select(
+      RANKED.chart.as('chartId'),
+      SONGS.id.as('songId'),
+      SONGS.title.as('songTitle'),
+      SONGS.constellation,
+      RANKED.laneCount,
+      RANKED.difficulty,
+      RANKED.score,
+      RANKED.achievedAt,
+      MY_RANK_AHEAD_COUNT,
+    ),
+    userId,
+  )
+    .where(
+      and(
+        laneCount === null ? undefined : RANKED.laneCount.eq(laneCount),
+        difficulty === null ? undefined : RANKED.difficulty.eq(difficulty),
+        cursor === null ? undefined : isAfter(cursor),
+      ),
+    )
+    .orderBy(...order)
+    .limit(limit)
+    .fetch();
+  return rows.map((row): RankedChart => ({
     chartId: row.chartId,
     songId: row.songId,
     songTitle: row.songTitle,
@@ -335,165 +294,63 @@ function parseRankedChartRow(row: RowOf<typeof RANKED_CHART_COLUMNS>): RankedCha
     difficulty: parseOneOf(DIFFICULTIES, 'Unknown difficulty', row.difficulty),
     rank: 1 + row.aheadCount,
     score: row.score,
-    achievedAtMs: row.achievedAt,
-  };
+    achievedAtMs: parseDbDate(row.achievedAt),
+  }));
 }
 
-export function readUserTopRanks(
-  runtime: QueryRuntime,
-  app: DbApp,
-  userId: string,
-  maxRank: number,
-): readonly ChartTopRank[] {
+export function readScoreChartFields(ctx: JsvmContext, chartId: string) {
   return (
-    selectRows(
-      runtime,
-      {
-        chartId: 'text',
-        aheadCount: 'int',
-      },
-      // 순위 밖 기록은 버리므로 앞선 기록을 maxRank 개까지만 센다.
-      selectUserCharts(runtime, app, userId, maxRank, [RANKED_CHART_ID_FIELD]),
-    )
-      // WHERE 에서 aheadCount 별칭으로 거르면 SQLite 가 상관 서브쿼리를 채보 조인 전에 한 번 더 계산한다.
-      .filter(({ aheadCount }) => aheadCount < maxRank)
-      .map(({ chartId, aheadCount }) => ({
-        chartId,
-        rank: 1 + aheadCount,
-      }))
+    ctx.db
+      .select(CHARTS.laneCount, CHARTS.difficulty)
+      .from(CHARTS)
+      .where(CHARTS.id.eq(chartId))
+      .fetchFirst() ?? undefined
   );
 }
 
-const RANKED_CHART_SORT_KEYS = {
-  score: {
-    column: aliasColumn(RANKED, SCORES, 'score'),
-    toBound: (value: number): FilterValue => value,
-  },
-  achieved: {
-    column: aliasColumn(RANKED, SCORES, 'achievedAt'),
-    // PocketBase 는 날짜를 공백으로 가른 UTC 문자열로 저장한다.
-    toBound: (value: number): FilterValue => new Date(value).toISOString().replace('T', ' '),
-  },
-} as const satisfies Record<RankedChartSort, unknown>;
-
-/** 내 기록을 인덱스 순서대로 읽다가 limit 에서 멈추고, 순위는 돌려줄 행에만 계산한다. */
-export function readUserRankedChartPage(
-  runtime: QueryRuntime,
-  app: DbApp,
-  userId: string,
-  aheadCountLimit: number,
-  { sort, laneCount, difficulty, cursor }: RankedChartQuery,
-  limit: number,
-): readonly RankedChart[] {
-  const { dbx } = runtime;
-  const { column: sortColumn, toBound } = RANKED_CHART_SORT_KEYS[sort];
-  const chart = aliasColumn(RANKED, SCORES, 'chart');
-  const query = selectUserCharts(runtime, app, userId, aheadCountLimit, RANKED_CHART_FIELDS);
-  const filtered = query.andWhere(
-    dbx.hashExp({
-      ...(laneCount === null ? {} : { [aliasColumn(RANKED, SCORES, 'laneCount')]: laneCount }),
-      ...(difficulty === null ? {} : { [aliasColumn(RANKED, SCORES, 'difficulty')]: difficulty }),
-    }),
-  );
-  return selectRows(
-    runtime,
-    RANKED_CHART_COLUMNS,
-    (cursor === null
-      ? filtered
-      : filtered.andWhere(
-          // 경계를 OR 밖에 따로 두어야 인덱스에서 커서 뒤부터 읽는다.
-          dbx.and(
-            dbx.exp(`${sortColumn} <= {:afterValue}`, { afterValue: toBound(cursor.value) }),
-            dbx.or(
-              dbx.exp(`${sortColumn} < {:afterValue}`),
-              dbx.and(
-                dbx.exp(`${sortColumn} = {:afterValue}`),
-                dbx.exp(`${chart} > {:afterChartId}`, { afterChartId: cursor.chartId }),
-              ),
-            ),
-          ),
-        )
-    )
-      .orderBy(`${sortColumn} DESC`, chart)
-      .limit(limit),
-  ).map(parseRankedChartRow);
-}
-
-export function readScoreChartFields(runtime: QueryRuntime, app: DbApp, chartId: string) {
-  const { dbx } = runtime;
-  const [chart] = selectRows(
-    runtime,
-    {
-      laneCount: 'int',
-      difficulty: 'text',
-    },
-    app
-      .db()
-      .select(...columns(CHARTS, ['laneCount', 'difficulty']))
-      .from(CHARTS.name)
-      .where(dbx.hashExp({ [column(CHARTS, 'id')]: chartId }))
-      .limit(1),
-  );
-  return chart;
-}
-
-function readCopiedChartFields(chart: JsvmRecord) {
+function readCopiedChartFields(chart: NativeRecord<typeof CHARTS>) {
   return {
-    laneCount: chart.getInt('laneCount'),
-    difficulty: chart.getString('difficulty'),
+    laneCount: Math.trunc(getField(chart, CHARTS.laneCount)),
+    difficulty: parseOneOf(DIFFICULTIES, 'Unknown difficulty', getField(chart, CHARTS.difficulty)),
   };
 }
 
-export function hasChangedScoreChartFields(before: JsvmRecord, after: JsvmRecord): boolean {
+export function hasChangedScoreChartFields(
+  before: NativeRecord<typeof CHARTS>,
+  after: NativeRecord<typeof CHARTS>,
+): boolean {
   return !isShallowEqual(readCopiedChartFields(before), readCopiedChartFields(after));
 }
 
 /** 기록 하나하나를 저장하면 인기 채보에서 수만 번 저장하게 되고, 복제 열만 고치므로 훅과 autodate 가 필요 없다. */
-export function saveScoreChartFields(dbx: JsvmRuntime['dbx'], app: DbApp, chart: JsvmRecord): void {
-  app
-    .db()
-    .update(SCORES.name, readCopiedChartFields(chart), dbx.hashExp({ chart: chart.id }))
+export function saveScoreChartFields(ctx: JsvmContext, chart: NativeRecord<typeof CHARTS>): void {
+  ctx.db
+    .update(SCORES)
+    .set(readCopiedChartFields(chart))
+    .where(SCORES.chart.eq(chart.id))
     .execute();
 }
 
-export function readUserBestRecords(
-  runtime: QueryRuntime,
-  app: DbApp,
-  userId: string,
-): readonly MyChartRecord[] {
-  const { dbx } = runtime;
-  const rows = selectRows(
-    runtime,
-    {
-      songId: 'text',
-      laneCount: 'int',
-      difficulty: 'text',
-      score: 'float',
-      accuracy: 'float',
-      maxCombo: 'int',
-    },
-    app
-      .db()
-      .select(
-        columnAs(SONGS, 'key', 'songId'),
-        // 레인과 난이도는 행이 많은 scores 의 커버링 인덱스에 담지 않으려고 charts 인덱스에서 읽는다.
-        ...columns(CHARTS, ['laneCount', 'difficulty']),
-        // 채보를 고쳐도 내 기록은 남도록 revision 을 가리지 않고 필드별로 합친다.
-        `MAX(${column(SCORES, 'score')}) AS score`,
-        `MAX(${column(SCORES, 'accuracy')}) AS accuracy`,
-        `MAX(${column(SCORES, 'maxCombo')}) AS maxCombo`,
-      )
-      .from(SCORES.name)
-      .innerJoin(CHARTS.name, dbx.exp(joinOn(CHARTS, 'id', SCORES, 'chart')))
-      .innerJoin(SONGS.name, dbx.exp(joinOn(SONGS, 'id', CHARTS, 'song')))
-      .where(
-        dbx.hashExp({
-          [column(SCORES, 'user')]: userId,
-          [column(SONGS, 'isPublished')]: true,
-        }),
-      )
-      .groupBy(column(SCORES, 'chart')),
-  );
+export function readUserBestRecords(ctx: JsvmContext, userId: string): readonly MyChartRecord[] {
+  const rows = ctx.db
+    .select(
+      SONGS.key.as('songId'),
+      // 레인과 난이도는 행이 많은 scores 의 커버링 인덱스에 담지 않으려고 charts 인덱스에서 읽는다.
+      CHARTS.laneCount,
+      CHARTS.difficulty,
+      // 채보를 고쳐도 내 기록은 남도록 revision 을 가리지 않고 필드별로 합친다.
+      fn.coalesce(max(SCORES.score), 0).as('score'),
+      fn.coalesce(max(SCORES.accuracy), 0).as('accuracy'),
+      fn.coalesce(max(SCORES.maxCombo), 0).as('maxCombo'),
+    )
+    .from(SCORES)
+    .innerJoin(CHARTS)
+    .on(CHARTS.id.eq(SCORES.chart))
+    .innerJoin(SONGS)
+    .on(SONGS.id.eq(CHARTS.song))
+    .where(and(SCORES.user.eq(userId), SONGS.isPublished.eq(true)))
+    .groupBy(SCORES.chart)
+    .fetch();
   return rows.map((row): MyChartRecord => ({
     songId: row.songId,
     laneCount: parseOneOf(LANE_COUNTS, 'Unknown lane count', row.laneCount),

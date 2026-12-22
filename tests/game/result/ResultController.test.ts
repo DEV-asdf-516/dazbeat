@@ -4,11 +4,13 @@ import type { AuthUser } from '../../../src/data/account.js';
 import { parseNickname } from '../../../src/data/nickname.js';
 import type { AchievementId, NamedAchievementDefinition } from '../../../src/data/achievements.js';
 import type { RankingSubmission } from '../../../src/data/playSession.js';
+import type { PlaySubmission } from '../../../src/data/playSubmission.js';
 import type { PlayReview } from '../../../src/data/ranking.js';
 import { ALL_SONGS_QUERY } from '../../../src/data/songs.js';
 import type { ChartRef, Song } from '../../../src/data/songs.js';
 import { SongFeed } from '../../../src/game/app/SongFeed.js';
 import { ResultController } from '../../../src/game/result/ResultController.js';
+import { getHeldToastId } from '../../../src/game/result/state/resultState.js';
 import type { ResultState } from '../../../src/game/result/state/resultState.js';
 import type {
   PlayOrigin,
@@ -87,6 +89,7 @@ interface Harness {
   signInCount(): number;
   markShownCount(): number;
   accountRenderCount(): number;
+  guestSubmits(): readonly { sessionId: string; submission: PlaySubmission }[];
   leave(): void;
 }
 
@@ -107,6 +110,20 @@ const SHOWN_GUEST_NOTICE: GuestNoticeSetup = {
   isShown: true,
   signIn: () => Promise.resolve(null),
 };
+
+const GUEST_CLAIM = {
+  sessionId: 'guest-session',
+  submission: {
+    inputOffsetMs: 12,
+    events: [
+      {
+        lane: 0,
+        kind: 'press',
+        songTimeMs: 1000,
+      },
+    ],
+  },
+} as const satisfies { sessionId: string; submission: PlaySubmission };
 
 const UNRANKED: PlayReview = {
   kind: 'approved',
@@ -162,17 +179,29 @@ function createHarness(
   let profileOpenCount = 0;
   let isLeaving = false;
   const profileRankings: ResultRanking[] = [];
+  const guestSubmits: { sessionId: string; submission: PlaySubmission }[] = [];
   let resolve: (submission: RankingSubmission) => void = () => {};
   const submission = new Promise<RankingSubmission>((resolveSubmission) => {
     resolve = resolveSubmission;
   });
-  const ranking: ResultRanking =
-    rankingKind === 'submitted'
-      ? {
-          kind: 'submitted',
+  const rankingOf = (kind: ResultRanking['kind']): ResultRanking => {
+    switch (kind) {
+      case 'submitted':
+        return {
+          kind,
           submission,
-        }
-      : { kind: rankingKind };
+        };
+      case 'guest':
+        return {
+          kind,
+          claim: GUEST_CLAIM,
+        };
+      case 'none':
+      case 'local':
+      case 'issueFailed':
+        return { kind };
+    }
+  };
   const controller = new ResultController(
     {
       render: (previous, next) =>
@@ -193,7 +222,7 @@ function createHarness(
     },
     played,
     origin,
-    ranking,
+    rankingOf(rankingKind),
     report,
     {
       isShown: () => guestNotice.isShown,
@@ -203,6 +232,13 @@ function createHarness(
       signIn: () => {
         signInCount += 1;
         return guestNotice.signIn();
+      },
+      submit: (sessionId, submitted) => {
+        guestSubmits.push({
+          sessionId,
+          submission: submitted,
+        });
+        return submission;
       },
     },
   );
@@ -224,6 +260,7 @@ function createHarness(
     signInCount: () => signInCount,
     markShownCount: () => markShownCount,
     accountRenderCount: () => accountRenderCount,
+    guestSubmits: () => guestSubmits,
   };
 }
 
@@ -364,6 +401,45 @@ describe('ResultController', () => {
     });
   });
 
+  describe('toast hold', () => {
+    it('holds a toast while its card is hovered and releases it on unhover', async () => {
+      const harness = await withAchievements([FIRST_FINISH, FIRST_CLEAR]);
+
+      harness.controller.hoverToast(1);
+      expect(getHeldToastId(harness.last())).toBe(1);
+
+      harness.controller.unhoverToast(1);
+      expect(getHeldToastId(harness.last())).toBeNull();
+    });
+
+    it('holds a toast while its close button is hovered', async () => {
+      const harness = await withAchievements([FIRST_FINISH]);
+
+      harness.controller.hoverToastClose(0);
+
+      expect(getHeldToastId(harness.last())).toBe(0);
+    });
+
+    it('releases the hold of a toast that leaves', async () => {
+      const harness = await withAchievements([FIRST_FINISH, FIRST_CLEAR]);
+      harness.controller.hoverToast(0);
+
+      harness.controller.dismissToast(0);
+
+      expect(getHeldToastId(harness.last())).toBeNull();
+    });
+
+    it('releases the hold of a removed toast', async () => {
+      const harness = await withAchievements([FIRST_FINISH, FIRST_CLEAR]);
+      harness.controller.closeToast(1);
+      harness.controller.hoverToast(1);
+
+      harness.controller.removeToast(1);
+
+      expect(getHeldToastId(harness.last())).toBeNull();
+    });
+  });
+
   describe('ranking toasts', () => {
     async function contentsAfter(submission: RankingSubmission) {
       const harness = createHarness();
@@ -423,8 +499,10 @@ describe('ResultController', () => {
       const restore = {
         feed: new SongFeed(ALL_SONGS_QUERY, () => Promise.reject(new Error('Not used'))),
         index: 2,
+        topIndex: 0,
         songId: SONG.id,
         difficulty: 'easy',
+        tabPositions: new Map(),
       } as const;
       const origin: PlayOrigin = {
         kind: 'songSelect',
@@ -849,6 +927,7 @@ describe('ResultController ranking notice', () => {
         isShown: () => true,
         markShown: () => undefined,
         signIn: () => Promise.resolve(null),
+        submit: () => Promise.resolve({ kind: 'unknown' }),
       },
     ).start();
     await submission;
@@ -968,12 +1047,15 @@ describe('ResultController guest notice', () => {
     );
   }
 
-  it('opens once on the first local record and marks it shown', () => {
-    const harness = createGuestHarness();
+  it.each(['local', 'guest'] as const)(
+    'opens once on the first %s guest record and marks it shown',
+    (rankingKind) => {
+      const harness = createGuestHarness(undefined, rankingKind);
 
-    expect(harness.last().isGuestNoticeOpen).toBe(true);
-    expect(harness.markShownCount()).toBe(1);
-  });
+      expect(harness.last().isGuestNoticeOpen).toBe(true);
+      expect(harness.markShownCount()).toBe(1);
+    },
+  );
 
   it.each([
     ['an already shown notice', 'local', true],
@@ -1055,6 +1137,143 @@ describe('ResultController guest notice', () => {
     await flush();
 
     expect(harness.accountRenderCount()).toBe(0);
+  });
+});
+
+describe('ResultController guest transfer', () => {
+  const standardOrigin: PlayOrigin = {
+    kind: 'songSelect',
+    mode: 'standard',
+    quitKey: 'confirm',
+    start: { kind: 'whole' },
+  };
+
+  function transferHarness(
+    rankingKind: ResultRanking['kind'],
+    signIns: readonly (() => Promise<AuthUser | null>)[],
+  ): Harness {
+    let attempt = 0;
+    return createHarness(
+      standardOrigin,
+      rankingKind,
+      EASY,
+      { kind: 'graded' },
+      {
+        isShown: true,
+        signIn: () => {
+          const signIn = requireDefined(signIns[attempt], 'Missing sign-in', attempt);
+          attempt += 1;
+          return signIn();
+        },
+      },
+    );
+  }
+
+  function clickAccountSignIn(harness: Harness): void {
+    harness.controller.pointerDown('accountSignIn');
+    harness.controller.pointerUp('accountSignIn');
+  }
+
+  it('submits the guest play once when signing in from the guest notice', async () => {
+    const harness = createHarness(
+      standardOrigin,
+      'guest',
+      EASY,
+      { kind: 'graded' },
+      {
+        isShown: false,
+        signIn: () => Promise.resolve(USER),
+      },
+    );
+
+    harness.controller.confirm();
+    await flush();
+
+    expect(harness.guestSubmits()).toEqual([GUEST_CLAIM]);
+    expect(harness.last().recordStatus).toBe('checking');
+  });
+
+  it('shows the rank and achievements of a transferred play signed in from the account button', async () => {
+    const harness = transferHarness('guest', [() => Promise.resolve(USER)]);
+
+    clickAccountSignIn(harness);
+    await flush();
+    expect(harness.guestSubmits()).toEqual([GUEST_CLAIM]);
+    harness.submit(savedWith([FIRST_FINISH], rankedReview(1, true)));
+    await flush();
+
+    expect(harness.last().recordStatus).toBe('none');
+    expect(harness.last().toasts.shown.map(({ content }) => content.kind)).toEqual([
+      'ranking',
+      'achievement',
+    ]);
+  });
+
+  it('opens the rejection notice when the transferred play is rejected', async () => {
+    const harness = transferHarness('guest', [() => Promise.resolve(USER)]);
+
+    clickAccountSignIn(harness);
+    await flush();
+    harness.submit({ kind: 'rejected' });
+    await flush();
+
+    expect(harness.last().rankingNotice).toBe('rejected');
+  });
+
+  it('opens the issue failure notice without submitting for a play without a guest session', async () => {
+    const harness = transferHarness('local', [() => Promise.resolve(USER)]);
+
+    clickAccountSignIn(harness);
+    await flush();
+
+    expect(harness.guestSubmits()).toEqual([]);
+    expect(harness.last().rankingNotice).toBe('issueFailed');
+  });
+
+  it.each([
+    ['a cancelled', () => Promise.resolve(null)],
+    ['a failed', () => Promise.reject(new Error('popup closed'))],
+  ] as const)('submits after %s sign-in once signing in again', async (_label, firstSignIn) => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const harness = transferHarness('guest', [firstSignIn, () => Promise.resolve(USER)]);
+
+    clickAccountSignIn(harness);
+    await flush();
+    expect(harness.guestSubmits()).toEqual([]);
+    harness.controller.captureKey({
+      code: 'Escape',
+      repeat: false,
+    });
+    clickAccountSignIn(harness);
+    await flush();
+
+    expect(harness.guestSubmits()).toEqual([GUEST_CLAIM]);
+    consoleError.mockRestore();
+  });
+
+  it('does not submit again on another sign-in', async () => {
+    const harness = transferHarness('guest', [
+      () => Promise.resolve(USER),
+      () => Promise.resolve(USER),
+    ]);
+
+    clickAccountSignIn(harness);
+    await flush();
+    clickAccountSignIn(harness);
+    await flush();
+
+    expect(harness.guestSubmits()).toHaveLength(1);
+  });
+
+  it('passes the transfer in progress to a profile round trip', async () => {
+    const harness = transferHarness('guest', [() => Promise.resolve(USER)]);
+
+    clickAccountSignIn(harness);
+    await flush();
+    harness.controller.pointerDown('accountProfile');
+    harness.controller.pointerUp('accountProfile');
+
+    expect(harness.profileRankings().at(-1)?.kind).toBe('submitted');
   });
 });
 

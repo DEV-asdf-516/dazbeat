@@ -40,7 +40,7 @@ export interface CreditCell {
   readonly lines: readonly string[];
 }
 
-export type CreditsLink = 'contact' | 'privacy';
+export type CreditsLink = 'terms' | 'privacy';
 
 export type CreditsButton =
   'back' | CreditsLink | ControlsButton | AccountPanelButton | SignInFailureButton;
@@ -167,7 +167,7 @@ export type CreditsRegion =
   | 'scrollBar'
   | 'controls'
   | 'backButton'
-  | 'contactButton'
+  | 'termsButton'
   | 'privacyButton'
   | 'controlsEntry'
   | 'controlsClose'
@@ -181,7 +181,6 @@ type CreditsReader = StateReader<CreditsState>;
 
 const readEntries: CreditsReader = (state) => state.entries;
 const readTopRow: CreditsReader = (state) => state.topRow;
-const readControlsOpen: CreditsReader = (state) => isControlsPanelOpen(state);
 const readBackHovered: CreditsReader = (state) => isButtonHovered(state.hover, 'back');
 const readBackPressed: CreditsReader = (state) => isButtonPressed(state.hover, 'back');
 const readEntryHovered: CreditsReader = (state) => isButtonHovered(state.hover, 'controlsEntry');
@@ -191,9 +190,9 @@ const readClosePressed: CreditsReader = (state) => isButtonPressed(state.hover, 
 const REGION_SOURCES: Readonly<Record<CreditsRegion, readonly CreditsReader[]>> = {
   cells: [readEntries, readTopRow],
   scrollBar: [readEntries, readTopRow],
-  controls: [readControlsOpen],
+  controls: [isControlsPanelOpen],
   backButton: [readBackHovered, readBackPressed],
-  contactButton: [(state) => getCreditsButtonView(state, 'contact').appearance],
+  termsButton: [(state) => getCreditsButtonView(state, 'terms').appearance],
   privacyButton: [(state) => getCreditsButtonView(state, 'privacy').appearance],
   controlsEntry: [readEntryHovered],
   accountButton: [(state) => getAccountPanelPointerKey(state.hover)],

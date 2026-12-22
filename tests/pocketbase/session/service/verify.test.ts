@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { PLAY_REJECTION_RESPONSES } from '../../../../pocketbase/lib/session/dto.js';
 import type { VerificationSong } from '../../../../pocketbase/lib/session/dto.js';
 import { getSessionExpiresAtMs } from '../../../../pocketbase/lib/session/service/issue.js';
-import { verifyPlay } from '../../../../pocketbase/lib/session/service/verify.js';
+import { checkPlay } from '../../../../pocketbase/lib/session/service/verify.js';
 import type {
   PlayVerification,
   PlayVerificationInput,
@@ -23,6 +23,7 @@ const MIN_ELAPSED_MS = 8100;
 const REVISION = 'rev-1';
 // 기존 케이스의 짧은 채보는 표본이 최소 수에 못 미친다. 검사 지표는 아래 autoplay 케이스가 확인한다.
 const UNJUDGED_CHECK: unknown = expect.objectContaining({ kind: 'unjudged' });
+const ANY_INPUT_SIGNALS: unknown = expect.any(Object);
 
 function tap(lane: Lane, timeMs: number): Note {
   return {
@@ -118,14 +119,19 @@ describe('getSessionExpiresAtMs', () => {
   });
 });
 
-describe('verifyPlay', () => {
+describe('checkPlay', () => {
   it('returns the replayed result for a finished play', () => {
     const expected = replayGameplay(chart, events).result;
 
-    expect(verifyPlay(makeInput())).toEqual({
+    expect(checkPlay(makeInput())).toEqual({
       kind: 'verified',
       result: expected,
       autoplayCheck: UNJUDGED_CHECK,
+      submission: {
+        inputOffsetMs: 0,
+        events,
+      },
+      inputSignals: ANY_INPUT_SIGNALS,
     });
     expect(expected.outcome).toBe('finished');
   });
@@ -146,7 +152,7 @@ describe('verifyPlay', () => {
     );
 
     expect(
-      verifyPlay(
+      checkPlay(
         makeInput({
           submission: {
             inputOffsetMs: 0,
@@ -158,6 +164,11 @@ describe('verifyPlay', () => {
       kind: 'verified',
       result: client.result,
       autoplayCheck: UNJUDGED_CHECK,
+      submission: {
+        inputOffsetMs: 0,
+        events: client.inputs,
+      },
+      inputSignals: ANY_INPUT_SIGNALS,
     });
   });
 
@@ -190,7 +201,7 @@ describe('verifyPlay', () => {
       miss: 2,
     });
     expect(
-      verifyPlay(
+      checkPlay(
         makeInput({
           chart: {
             revision: REVISION,
@@ -206,22 +217,27 @@ describe('verifyPlay', () => {
       kind: 'verified',
       result: client.result,
       autoplayCheck: UNJUDGED_CHECK,
+      submission: {
+        inputOffsetMs: 0,
+        events: client.inputs,
+      },
+      inputSignals: ANY_INPUT_SIGNALS,
     });
   });
 
   it('accepts a submission exactly at expiresAtMs and rejects 1ms later', () => {
     const expiresAtMs = getSessionExpiresAtMs(song, ISSUED_AT_MS);
 
-    expect(verifyPlay(makeInput({ nowMs: expiresAtMs })).kind).toBe('verified');
-    expect(verifyPlay(makeInput({ nowMs: expiresAtMs + 1 }))).toEqual({
+    expect(checkPlay(makeInput({ nowMs: expiresAtMs })).kind).toBe('verified');
+    expect(checkPlay(makeInput({ nowMs: expiresAtMs + 1 }))).toEqual({
       kind: 'rejected',
       code: 'session_expired',
     });
   });
 
   it('accepts exactly the minimum elapsed time and rejects 1ms earlier', () => {
-    expect(verifyPlay(makeInput({ nowMs: ISSUED_AT_MS + MIN_ELAPSED_MS })).kind).toBe('verified');
-    expect(verifyPlay(makeInput({ nowMs: ISSUED_AT_MS + MIN_ELAPSED_MS - 1 }))).toEqual({
+    expect(checkPlay(makeInput({ nowMs: ISSUED_AT_MS + MIN_ELAPSED_MS })).kind).toBe('verified');
+    expect(checkPlay(makeInput({ nowMs: ISSUED_AT_MS + MIN_ELAPSED_MS - 1 }))).toEqual({
       kind: 'rejected',
       code: 'too_short',
     });
@@ -229,7 +245,7 @@ describe('verifyPlay', () => {
 
   it('rejects a chart revision that differs from the session', () => {
     expect(
-      verifyPlay(
+      checkPlay(
         makeInput({
           chart: {
             revision: 'rev-2',
@@ -245,7 +261,7 @@ describe('verifyPlay', () => {
 
   it('rejects a stored chart that does not parse', () => {
     expect(
-      verifyPlay(
+      checkPlay(
         makeInput({
           chart: {
             revision: REVISION,
@@ -264,7 +280,7 @@ describe('verifyPlay', () => {
 
   it('rejects a chart stored for another song', () => {
     expect(
-      verifyPlay(
+      checkPlay(
         makeInput({
           chart: {
             revision: REVISION,
@@ -283,7 +299,7 @@ describe('verifyPlay', () => {
 
   it('rejects malformed events', () => {
     expect(
-      verifyPlay(
+      checkPlay(
         makeInput({
           submission: {
             inputOffsetMs: 0,
@@ -303,7 +319,7 @@ describe('verifyPlay', () => {
     );
 
     expect(
-      verifyPlay(
+      checkPlay(
         makeInput({
           chart: {
             revision: REVISION,
@@ -336,7 +352,7 @@ describe('verifyPlay', () => {
     const expiresAtMs = getSessionExpiresAtMs(song, ISSUED_AT_MS);
 
     expect(
-      verifyPlay(
+      checkPlay(
         makeInput({
           ...broken,
           nowMs: expiresAtMs + 1,
@@ -345,9 +361,9 @@ describe('verifyPlay', () => {
     ).toMatchObject({
       code: 'session_expired',
     });
-    expect(verifyPlay(makeInput(broken))).toMatchObject({ code: 'chart_changed' });
+    expect(checkPlay(makeInput(broken))).toMatchObject({ code: 'chart_changed' });
     expect(
-      verifyPlay(
+      checkPlay(
         makeInput({
           ...broken,
           chart: {
@@ -361,7 +377,7 @@ describe('verifyPlay', () => {
       ),
     ).toMatchObject({ code: 'chart_invalid' });
     expect(
-      verifyPlay(
+      checkPlay(
         makeInput({
           ...broken,
           chart: {
@@ -372,7 +388,7 @@ describe('verifyPlay', () => {
       ),
     ).toMatchObject({ code: 'too_short' });
     expect(
-      verifyPlay(
+      checkPlay(
         makeInput({
           chart: {
             revision: REVISION,
@@ -408,7 +424,7 @@ describe('verifyPlay', () => {
       );
 
       expect(
-        verifyPlay(
+        checkPlay(
           makeInput({
             laneCount,
             chart: {
@@ -425,6 +441,11 @@ describe('verifyPlay', () => {
         kind: 'verified',
         result: client.result,
         autoplayCheck: UNJUDGED_CHECK,
+        submission: {
+          inputOffsetMs: 0,
+          events: client.inputs,
+        },
+        inputSignals: ANY_INPUT_SIGNALS,
       });
       expect(client.result.counts.miss).toBe(0);
     },
@@ -432,7 +453,7 @@ describe('verifyPlay', () => {
 
   it.each([4, 5, 6] as const)('rejects an event on a lane outside the %iK chart', (laneCount) => {
     expect(
-      verifyPlay(
+      checkPlay(
         makeInput({
           laneCount,
           chart: {
@@ -467,15 +488,15 @@ describe('verifyPlay', () => {
         },
       });
 
-    expect(verifyPlay(inputFor(4))).toEqual({
+    expect(checkPlay(inputFor(4))).toEqual({
       kind: 'rejected',
       code: 'invalid_events',
     });
-    expect(verifyPlay(inputFor(6)).kind).toBe('verified');
+    expect(checkPlay(inputFor(6)).kind).toBe('verified');
   });
 
   it('rejects a stored chart whose lane count differs from the chart record', () => {
-    expect(verifyPlay(makeInput({ laneCount: 5 }))).toEqual({
+    expect(checkPlay(makeInput({ laneCount: 5 }))).toEqual({
       kind: 'rejected',
       code: 'chart_invalid',
     });
@@ -537,7 +558,7 @@ function pressAll(notes: readonly Note[], offsetMs: (note: Note, index: number) 
 
 function verifyLongPlay(notes: Note[], playEvents: InputEvent[]): PlayVerification {
   const expiresAtMs = getSessionExpiresAtMs(longSong, ISSUED_AT_MS);
-  return verifyPlay(
+  return checkPlay(
     makeInput({
       song: longSong,
       chart: {
@@ -570,7 +591,7 @@ function autoplayCheckOf(verification: PlayVerification) {
   };
 }
 
-describe('verifyPlay autoplay check', () => {
+describe('checkPlay autoplay check', () => {
   it('flags presses exactly on every note, chords included, for all three reasons', () => {
     const notes = chordsThenTaps(10, 30);
 
@@ -683,7 +704,7 @@ describe('verifyPlay autoplay check', () => {
 
     expect(
       autoplayCheckOf(
-        verifyPlay(
+        checkPlay(
           makeInput({
             chart: {
               revision: REVISION,
@@ -740,6 +761,123 @@ describe('verifyPlay autoplay check', () => {
         nearZeroRatio: 0,
         syncedChordRatio: 1,
       },
+    });
+  });
+});
+
+function inputSignalsOf(verification: PlayVerification) {
+  if (verification.kind !== 'verified') {
+    throw new Error(`Expected a verified play but got ${verification.code}`);
+  }
+  return verification.inputSignals;
+}
+
+function verifyShortPlay(playEvents: InputEvent[]): PlayVerification {
+  return checkPlay(
+    makeInput({
+      submission: {
+        inputOffsetMs: 0,
+        events: playEvents,
+      },
+    }),
+  );
+}
+
+function normalTailBeyond(meanMs: number, stdDevMs: number, limitMs: number): number {
+  const stepCount = 20_000;
+  const stepMs = (2 * limitMs) / stepCount;
+  const density = (xMs: number) =>
+    Math.exp(-(((xMs - meanMs) / stdDevMs) ** 2) / 2) / (stdDevMs * Math.sqrt(2 * Math.PI));
+  let weightedSum = density(-limitMs) + density(limitMs);
+  for (let step = 1; step < stepCount; step++) {
+    weightedSum += (step % 2 === 1 ? 4 : 2) * density(-limitMs + step * stepMs);
+  }
+  return 1 - (weightedSum * stepMs) / 3;
+}
+
+describe('checkPlay input signals', () => {
+  it('records the parsed submission and steady tap holds and exact hold releases', () => {
+    const steadyEvents = [
+      press(0, 3000),
+      release(0, 3080),
+      press(1, 3500),
+      press(2, 4000),
+      release(2, 4080),
+      release(1, 4500),
+      press(3, 5000),
+      release(3, 5080),
+    ];
+    const verification = verifyShortPlay(steadyEvents);
+
+    expect(verification).toMatchObject({
+      submission: {
+        inputOffsetMs: 0,
+        events: steadyEvents,
+      },
+    });
+    expect(inputSignalsOf(verification)).toEqual({
+      pressCount: 4,
+      unmatchedPressRatio: 0,
+      tapHoldCount: 3,
+      tapHoldMeanMs: 80,
+      tapHoldStdDevMs: 0,
+      holdReleaseCount: 1,
+      holdReleaseMeanOffsetMs: 0,
+      holdReleaseStdDevMs: 0,
+      nonPerfectRatio: 0,
+      expectedNonPerfectRatio: 0,
+    });
+  });
+
+  it('counts presses that judge no note', () => {
+    const signals = inputSignalsOf(
+      verifyShortPlay([
+        press(0, 3000),
+        press(2, 3300),
+        press(1, 3500),
+        press(2, 4000),
+        release(1, 4500),
+        press(0, 4600),
+        press(3, 5000),
+      ]),
+    );
+
+    expect(signals.pressCount).toBe(6);
+    expect(signals.unmatchedPressRatio).toBeCloseTo(2 / 6, 9);
+  });
+
+  it('expects the normal tail beyond PERFECT from the offset mean and spread', () => {
+    const notes = Array.from({ length: 50 }, (_, slot) => tap(slot % 4, slotTimeMs(slot)));
+    const verification = verifyLongPlay(
+      notes,
+      pressAll(notes, (_, index) => scatteredOffsetMs(index)),
+    );
+    const { meanOffsetMs, stdDevMs } = autoplayCheckOf(verification).stats;
+    const signals = inputSignalsOf(verification);
+    if (meanOffsetMs === null || stdDevMs === null) {
+      throw new Error('Expected offset stats');
+    }
+
+    expect(signals.nonPerfectRatio).toBe(0);
+    expect(signals.expectedNonPerfectRatio).toBeCloseTo(
+      normalTailBeyond(meanOffsetMs, stdDevMs, 40),
+      6,
+    );
+    expect(signals.expectedNonPerfectRatio).toBeGreaterThan(0.01);
+  });
+
+  it('leaves the measures without samples empty', () => {
+    expect(inputSignalsOf(verifyShortPlay([]))).toEqual({
+      pressCount: 0,
+      unmatchedPressRatio: null,
+      tapHoldCount: 0,
+      tapHoldMeanMs: null,
+      tapHoldStdDevMs: null,
+      holdReleaseCount: 0,
+      holdReleaseMeanOffsetMs: null,
+      holdReleaseStdDevMs: null,
+      nonPerfectRatio: null,
+      expectedNonPerfectRatio: null,
     });
   });
 });

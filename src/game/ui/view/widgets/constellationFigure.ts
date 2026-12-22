@@ -331,7 +331,7 @@ export function addConstellationFigure(
     duration: ENTRY_FADE_MS,
     ease: 'Sine.easeOut',
   });
-  for (const targets of twinklers) {
+  twinklers.forEach((targets) =>
     scene.tweens.add({
       targets,
       alpha: {
@@ -343,8 +343,8 @@ export function addConstellationFigure(
       ease: 'Sine.easeInOut',
       yoyo: true,
       repeat: -1,
-    });
-  }
+    }),
+  );
 
   // 지나간 자리만 밝히도록 금빛 선화 사본을 진행 방향에 수직인 빛 띠로 가린다.
   const glint = scene.add
@@ -419,7 +419,7 @@ export function addConstellationFigure(
     });
     for (const { star, images } of starEntries) {
       const delayMs = easeInOutSineInverse(projectOnPath(star.x, star.y)) * PASS_DURATION_MS;
-      for (const image of images) {
+      images.forEach((image) =>
         scene.tweens.add({
           targets: image,
           scale: image.scaleX * STAR_FLARE_SCALE,
@@ -427,8 +427,8 @@ export function addConstellationFigure(
           delay: delayMs,
           ease: 'Quad.easeOut',
           yoyo: true,
-        });
-      }
+        }),
+      );
     }
   };
   scene.time.delayedCall(FIRST_PASS_DELAY_MS, () => {

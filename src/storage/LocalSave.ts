@@ -4,7 +4,8 @@ import type { ChartRecord, ChartRecords } from './chartRecords.js';
 import { DEFAULT_SETTINGS, SETTINGS_PARSERS } from './settings.js';
 import type { Settings } from './settings.js';
 import { parseJson } from '../json.js';
-import { isRecord, isString } from '../typeGuards.js';
+import type { MaintenanceWindow } from '../maintenance.js';
+import { isFiniteNumber, isRecord, isString } from '../typeGuards.js';
 
 const SETTINGS_KEY = 'dazbeat:settings:v1';
 const RECORDS_KEY = 'dazbeat:records:v2';
@@ -13,6 +14,7 @@ const ACCELERATION_NOTICE_KEY = 'dazbeat:accelerationNotice:v1';
 const GUEST_NOTICE_KEY = 'dazbeat:guestNotice:v1';
 const GUEST_PLAYER_REPORTS_KEY = 'dazbeat:guestPlayerReports:v1';
 const DISMISSED_NOTICES_KEY = 'dazbeat:dismissedNotices:v1';
+const MAINTENANCE_WINDOW_KEY = 'dazbeat:maintenanceWindow:v1';
 
 export class LocalSave {
   constructor(private readonly storage: Storage) {}
@@ -38,6 +40,7 @@ export class LocalSave {
       mutedVolumes: read('mutedVolumes'),
       inputOffsetMs: read('inputOffsetMs'),
       scrollSpeedPxPerSecond: read('scrollSpeedPxPerSecond'),
+      scrollSpeedUnit: read('scrollSpeedUnit'),
       laneMode: read('laneMode'),
       keyBindings: read('keyBindings'),
       mvMode: read('mvMode'),
@@ -127,6 +130,36 @@ export class LocalSave {
   dismissNotices(ids: readonly string[]): void {
     const dismissed = new Set([...this.loadDismissedNoticeIds(), ...ids]);
     this.storage.setItem(DISMISSED_NOTICES_KEY, JSON.stringify([...dismissed]));
+  }
+
+  loadMaintenanceWindow(): MaintenanceWindow | null {
+    const saved = this.readObject(MAINTENANCE_WINDOW_KEY, 'maintenance window', 'ignoring it');
+    if (saved === undefined) {
+      return null;
+    }
+    const { startsAtMs, endsAtMs } = saved;
+    if (!isFiniteNumber(startsAtMs) || !isFiniteNumber(endsAtMs)) {
+      console.warn('Saved maintenance window has invalid times; ignoring it');
+      return null;
+    }
+    return {
+      startsAtMs,
+      endsAtMs,
+    };
+  }
+
+  saveMaintenanceWindow(maintenance: MaintenanceWindow | null): void {
+    if (maintenance === null) {
+      this.storage.removeItem(MAINTENANCE_WINDOW_KEY);
+      return;
+    }
+    this.storage.setItem(
+      MAINTENANCE_WINDOW_KEY,
+      JSON.stringify({
+        startsAtMs: maintenance.startsAtMs,
+        endsAtMs: maintenance.endsAtMs,
+      }),
+    );
   }
 
   private readRevisionNotices(): Record<string, string> {

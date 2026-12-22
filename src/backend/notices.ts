@@ -1,49 +1,62 @@
+import { META } from 'pb-query';
 import type PocketBase from 'pocketbase';
-import type { RecordModel } from 'pocketbase';
-import type { Notice } from '../data/notices.js';
-import { NOTICES } from '../pbCollections.js';
-import { desc, select, sortBy } from '../pbQuery.js';
+import { z } from 'zod';
+import type { Notice, NoticeCursor, NoticePage } from '../data/notices.js';
+import { NOTICES } from '../pbSchema.js';
 import { isString } from '../typeGuards.js';
-import { readRecordField } from './recordField.js';
+import { sendApiRequest } from './apiRequest.js';
+import { readRecordDateMs, readRecordField } from './recordField.js';
+import type { RecordFields } from './recordField.js';
 
-const NOTICE_LIMIT = 10;
+const NOTICE_LIST_PATH = '/api/dazbeat/notices';
 
-export async function loadNotices(pb: PocketBase): Promise<readonly Notice[]> {
-  const { items: records } = await pb.collection(NOTICES.name).getList(1, NOTICE_LIMIT, {
-    ...select(NOTICES, [
-      'id',
-      'created',
-      'titleKo',
-      'titleEn',
-      'titleJa',
-      'bodyKo',
-      'bodyEn',
-      'bodyJa',
-    ]),
-    sort: sortBy(NOTICES, [desc('created')]),
-    skipTotal: true,
-  });
+const noticeListResponse = z.object({
+  items: z.array(z.looseObject({ id: z.string() })),
+  next: z
+    .object({
+      created: z.string(),
+      recordId: z.string(),
+    })
+    .nullable(),
+});
+
+export async function loadNoticePage(
+  pb: PocketBase,
+  cursor: NoticeCursor | null,
+): Promise<NoticePage> {
+  const response = await sendApiRequest(
+    pb,
+    NOTICE_LIST_PATH,
+    {
+      method: 'GET',
+      query: {
+        afterCreated: cursor?.created,
+        afterId: cursor?.recordId,
+      },
+    },
+    noticeListResponse,
+    (error) => error,
+  );
   const notices: Notice[] = [];
-  for (const record of records) {
+  for (const record of response.items) {
     try {
       notices.push(parseNoticeRecord(record));
     } catch (error) {
       console.warn('Skipping invalid notice', record.id, error);
     }
   }
-  return notices;
+  return {
+    notices,
+    next: response.next,
+  };
 }
 
-function parseNoticeRecord(record: RecordModel): Notice {
-  const field = (name: string): string => readRecordField(record, NOTICES.name, name, isString);
-  // PocketBase 는 날짜와 시각 사이를 공백으로 보내는데, 이 형식의 Date 해석은 브라우저마다 다르다.
-  const createdAtMs = Date.parse(field('created').replace(' ', 'T'));
-  if (Number.isNaN(createdAtMs)) {
-    throw new Error(`Invalid ${NOTICES.name} record ${record.id}: created`);
-  }
+function parseNoticeRecord(record: RecordFields): Notice {
+  const collection = NOTICES[META].name;
+  const field = (name: string): string => readRecordField(record, collection, name, isString);
   return {
     id: field('id'),
-    createdAtMs,
+    createdAtMs: readRecordDateMs(record, collection, 'created'),
     title: {
       ko: field('titleKo'),
       ja: field('titleJa'),

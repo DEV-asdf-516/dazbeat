@@ -52,6 +52,8 @@ import {
 import type { ControlsButton, ControlsPanel } from '../../app/controlsGuide.js';
 import type { MenuAction } from '../../ui/state/menuAction.js';
 import type { ScrollBarScroll } from '../../ui/state/scrollBarScroll.js';
+import { failLoadingMore, startLoadingMore, toPageMore } from '../../ui/state/pageMore.js';
+import type { LoadingPageMore, PageMore } from '../../ui/state/pageMore.js';
 import type { TabAppearance } from '../../ui/state/tabAppearance.js';
 
 type ProfilePage = 'summary' | 'collection';
@@ -79,15 +81,17 @@ const RANKING_DIFFICULTY_FILTERS: readonly RankingDifficultyFilter[] = ['all', .
 
 export type RankingLaneFilter = LaneCount | 'all';
 
-export type RankingsMore =
-  | { readonly kind: 'end' }
-  | { readonly kind: 'ready' | 'loading'; readonly cursor: RankedChartCursor };
-
 export interface LoadedRankings {
   readonly kind: 'loaded';
   readonly items: readonly RankedChart[];
-  readonly more: RankingsMore;
+  readonly more: PageMore<RankedChartCursor>;
   readonly topRow: number;
+}
+
+function isLoadingMoreRankings(
+  rankings: RankingsLoad,
+): rankings is LoadedRankings & { readonly more: LoadingPageMore<RankedChartCursor> } {
+  return rankings.kind === 'loaded' && rankings.more.kind === 'loading';
 }
 
 // 다시 받는 동안 직전 목록을 그대로 두어 줄이 비었다 채워지며 깜박이지 않게 하고,
@@ -186,6 +190,27 @@ export type ProfileState =
 
 export type FocusDirection = 'up' | 'down' | 'left' | 'right';
 
+const FOCUS_MOVES: Readonly<
+  Record<FocusDirection, { readonly axis: 'row' | 'column'; readonly step: ListDirection }>
+> = {
+  left: {
+    axis: 'row',
+    step: 'previous',
+  },
+  right: {
+    axis: 'row',
+    step: 'next',
+  },
+  up: {
+    axis: 'column',
+    step: 'previous',
+  },
+  down: {
+    axis: 'column',
+    step: 'next',
+  },
+};
+
 export type ProfileSelection =
   | { readonly kind: 'none' }
   | { readonly kind: 'state'; readonly state: LoadedProfileState; readonly hasMovedFocus: boolean }
@@ -276,7 +301,6 @@ export type CollectionRegion =
   | 'equipButton'
   | 'unequipButton';
 
-const readPage: StateReader<ProfileState> = (state) => getProfilePage(state);
 // 입력 중 글자는 입력란이 먼저 갖고 있어, 입력란은 편집 단계가 바뀔 때만 상태의 글자로 맞춘다.
 const readEditKind: StateReader<ProfileState> = (state) => getNicknameEdit(state).kind;
 const readLoadedSummaryTab: StateReader<ProfileState> = (state) =>
@@ -285,9 +309,9 @@ const readLoadedSummaryTab: StateReader<ProfileState> = (state) =>
 const PROFILE_REGION_SOURCES: Readonly<
   Record<Exclude<ProfileRegion, ScreenRegion>, readonly StateReader<ProfileState>[]>
 > = {
-  pages: [readPage, readLoadedSummaryTab],
-  title: [readPage],
-  notice: [readPage],
+  pages: [getProfilePage, readLoadedSummaryTab],
+  title: [getProfilePage],
+  notice: [getProfilePage],
   nicknameInput: [readEditKind],
 };
 
@@ -517,15 +541,12 @@ function moveCollectionFocus(
     state.collection.focusedId,
   );
   const columnIndex = row.findIndex(({ id }) => id === state.collection.focusedId);
-  if (direction === 'left' || direction === 'right') {
-    const next = stepItem(
-      row,
-      requireDefined(row[columnIndex], 'Focused column is missing'),
-      direction === 'left' ? 'previous' : 'next',
-    );
+  const { axis, step } = FOCUS_MOVES[direction];
+  if (axis === 'row') {
+    const next = stepItem(row, requireDefined(row[columnIndex], 'Focused column is missing'), step);
     return withCollection(state, state.collection.set, next.id);
   }
-  const nextRow = cycleItem(rows, row, direction === 'up' ? 'previous' : 'next');
+  const nextRow = cycleItem(rows, row, step);
   const next = requireDefined(
     nextRow[clamp(columnIndex, 0, nextRow.length - 1)],
     'Collection row is empty',
@@ -544,21 +565,15 @@ export function moveFocus(
   if (state.view === 'collection') {
     return moveCollectionFocus(state, direction);
   }
-  if (direction === 'left' || direction === 'right') {
-    return selectSummaryTab(
-      state,
-      stepItem(SUMMARY_TABS, state.summaryTab, direction === 'left' ? 'previous' : 'next'),
-    );
+  const { axis, step } = FOCUS_MOVES[direction];
+  if (axis === 'row') {
+    return selectSummaryTab(state, stepItem(SUMMARY_TABS, state.summaryTab, step));
   }
   // RANKING 탭은 포커스할 항목이 닉네임뿐이라 위아래는 목록을 넘긴다.
   if (state.summaryTab === 'ranking') {
     return scrollRankings(state, direction === 'up' ? -1 : 1);
   }
-  const summaryFocus = cycleItem(
-    SUMMARY_FOCUS_ORDER[state.summaryTab],
-    state.summaryFocus,
-    direction === 'up' ? 'previous' : 'next',
-  );
+  const summaryFocus = cycleItem(SUMMARY_FOCUS_ORDER[state.summaryTab], state.summaryFocus, step);
   return summaryFocus === state.summaryFocus
     ? state
     : {
@@ -605,13 +620,7 @@ export function applyRankings(
     rankings: {
       kind: 'loaded',
       items: isAppending ? [...rankings.items, ...page.items] : page.items,
-      more:
-        page.next === null
-          ? { kind: 'end' }
-          : {
-              kind: 'ready',
-              cursor: page.next,
-            },
+      more: toPageMore(page.next),
       topRow: isAppending ? rankings.topRow : 0,
     },
   };
@@ -622,10 +631,7 @@ export function getRankingsQuery(state: LoadedProfileState): RankedChartQuery {
     sort: state.rankingSort,
     laneCount: state.rankingLane === 'all' ? null : state.rankingLane,
     difficulty: state.rankingDifficulty === 'all' ? null : state.rankingDifficulty,
-    cursor:
-      state.rankings.kind === 'loaded' && state.rankings.more.kind === 'loading'
-        ? state.rankings.more.cursor
-        : null,
+    cursor: isLoadingMoreRankings(state.rankings) ? state.rankings.more.cursor : null,
   };
 }
 
@@ -705,16 +711,12 @@ export function failRankings(state: LoadedProfileState, error: unknown): Profile
   // 이어 받기만 실패하면 받아 둔 목록을 지우지 않고, 다음 스크롤이 다시 요청한다.
   return {
     ...state,
-    rankings:
-      rankings.kind === 'loaded' && rankings.more.kind === 'loading'
-        ? {
-            ...rankings,
-            more: {
-              kind: 'ready',
-              cursor: rankings.more.cursor,
-            },
-          }
-        : { kind: 'failed' },
+    rankings: isLoadingMoreRankings(rankings)
+      ? {
+          ...rankings,
+          more: failLoadingMore(rankings.more),
+        }
+      : { kind: 'failed' },
   };
 }
 
@@ -787,22 +789,18 @@ export function scrollRankings(state: LoadedProfileState, rows: number): LoadedP
   const maxTopRow = Math.max(0, chartCount - PROFILE_RANKING_VISIBLE_ROWS);
   const topRow = clamp(rankings.topRow + rows, 0, maxTopRow);
   const { more } = rankings;
-  const isMoreNeeded =
-    more.kind === 'ready' &&
-    topRow + PROFILE_RANKING_VISIBLE_ROWS + RANKING_PREFETCH_ROWS >= chartCount;
-  if (topRow === rankings.topRow && !isMoreNeeded) {
+  const nextMore =
+    topRow + PROFILE_RANKING_VISIBLE_ROWS + RANKING_PREFETCH_ROWS >= chartCount
+      ? startLoadingMore(more)
+      : more;
+  if (topRow === rankings.topRow && nextMore === more) {
     return state;
   }
   return {
     ...state,
     rankings: {
       ...rankings,
-      more: isMoreNeeded
-        ? {
-            kind: 'loading',
-            cursor: more.cursor,
-          }
-        : more,
+      more: nextMore,
       topRow,
     },
   };
@@ -1496,7 +1494,7 @@ function getPendingRankings({ rankings }: LoadedProfileState): object | null {
   if (rankings.kind === 'loading') {
     return rankings;
   }
-  return rankings.kind === 'loaded' && rankings.more.kind === 'loading' ? rankings.more : null;
+  return isLoadingMoreRankings(rankings) ? rankings.more : null;
 }
 
 /** 목록을 넘기기만 해서는 요청하지 않고, 처음 받기나 이어 받기가 새로 시작됐을 때만 요청한다. */
@@ -1521,7 +1519,6 @@ export interface ProfileRegions {
 
 type ScreenReader = StateReader<ProfileScreenState>;
 
-const readControlsOpen: ScreenReader = (screen) => isControlsPanelOpen(screen);
 const readHovered =
   (button: ProfileButton): ScreenReader =>
   (screen) =>
@@ -1532,7 +1529,7 @@ const readPressed =
     isButtonPressed(screen.hover, button);
 
 const SCREEN_REGION_SOURCES: Readonly<Record<ScreenRegion, readonly ScreenReader[]>> = {
-  controls: [readControlsOpen],
+  controls: [isControlsPanelOpen],
   backButton: [readHovered('back'), readPressed('back')],
   retryButton: [readHovered('retry'), readPressed('retry')],
   controlsEntry: [readHovered('controlsEntry')],

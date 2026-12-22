@@ -10,6 +10,7 @@ import {
   getHoldRibbonSpanBottomYPx,
   getHoldRibbonSpanTopYPx,
   getNoteEmphasis,
+  getSettlingHeadYPx,
 } from '../state/noteAppearance.js';
 import type { HoldRibbonSpan } from '../state/noteAppearance.js';
 import {
@@ -86,7 +87,16 @@ type NoteView =
       note: HoldNote;
       plateBand: LaneBand;
       head: Phaser.GameObjects.Mesh2D;
+      headMotion: HoldHeadMotion;
       hold: HoldView;
+    };
+
+type HoldHeadMotion =
+  | { kind: 'falling' }
+  | {
+      kind: 'settling';
+      fromYPx: number;
+      startedAtMs: number;
     };
 
 export interface NoteLayerOptions {
@@ -163,52 +173,85 @@ export class NoteLayer {
     for (const noteIndex of this.views.keys()) {
       const view = requireDefined(this.views.get(noteIndex), 'Unknown note view', noteIndex);
       const status = session.getNoteStatus(noteIndex);
-      if (status === 'hit') {
-        this.release(noteIndex, view);
-        this.placeCap(view.head, view.plateBand, judgeLineYPx);
-        this.flashHit(view);
-        continue;
-      }
-      if (status === 'missed') {
-        this.release(noteIndex, view);
-        // 머리·꼬리 캡은 지금 놓인 자리에 남으므로 리본도 그 두 위치로 고정한다.
-        if (view.kind === 'hold') {
-          this.placeRibbon(view.hold.ribbon, view.hold.ribbonBand, view.head.y, view.hold.tail.y);
-        }
-        this.drain(view);
-        continue;
-      }
-      const { head } = view;
-      const { plateBand } = view;
-      const { timeMs } = view.note;
-      const isHolding = status === 'holding';
-      const headY = isHolding ? judgeLineYPx : this.getY(timeMs, songTimeMs);
-      const headTopYPx = this.placeCap(head, plateBand, headY);
-      // 누르는 동안 머리는 판정선에 멈춰 움직임이 없으므로 잔상을 끈다.
-      // 잔상 띠의 겹 alpha 는 텍스처에 구워 있어 메시 alpha 가 머리와 잔상에 같은 강조를 곱한다.
-      if (isHolding) {
-        head.setAlpha(1);
-        this.collapseTrail(head);
-      } else {
-        head.setAlpha(getNoteEmphasis(headY, judgeLineYPx));
-        this.placeTrail(head, plateBand, timeMs, songTimeMs, trailMs);
-      }
       if (view.kind === 'tap') {
+        const { head, plateBand, note } = view;
+        if (status === 'hit') {
+          this.release(noteIndex, view);
+          head.destroy();
+          continue;
+        }
+        if (status === 'missed') {
+          this.release(noteIndex, view);
+          this.drain([head.setTexture(this.capTextures.drainedAtlasKey)]);
+          continue;
+        }
+        const headY = this.getY(note.timeMs, songTimeMs);
+        const headTopYPx = this.placeCap(head, plateBand, headY);
+        // 잔상 띠의 겹 alpha 는 텍스처에 구워 있어 메시 alpha 가 머리와 잔상에 같은 강조를 곱한다.
+        head.setAlpha(getNoteEmphasis(headY, judgeLineYPx));
+        this.placeTrail(head, plateBand, note.timeMs, songTimeMs, trailMs);
         if (headTopYPx > GAME_HEIGHT) {
           this.release(noteIndex, view);
           head.destroy();
         }
         continue;
       }
-      const { hold } = view;
-      const { endTimeMs } = view.note;
-      const tailY = this.getY(endTimeMs, songTimeMs);
+      const { head, hold, plateBand, note } = view;
+      if (status === 'hit') {
+        this.release(noteIndex, view);
+        this.placeCap(head, plateBand, judgeLineYPx);
+        // HOLD 완료는 tail 이 판정선에 닿은 순간이므로 리본을 바로 지우고 더 작은 flash 로 끝낸다.
+        this.destroyHold(hold);
+        this.squash(head, HIT_SQUASH.holdScaleX);
+        continue;
+      }
+      if (status === 'missed') {
+        this.release(noteIndex, view);
+        // 머리·꼬리 캡은 지금 놓인 자리에 남으므로 리본도 그 두 위치로 고정한다.
+        this.placeRibbon(hold.ribbon, hold.ribbonBand, head.y, hold.tail.y);
+        hold.contact.destroy();
+        this.collapseTrail(hold.tail);
+        const { drainedAtlasKey } = this.capTextures;
+        this.drain([
+          head.setTexture(drainedAtlasKey),
+          hold.ribbon.setTexture(this.ribbonTextures.drainedKey),
+          hold.tail.setTexture(drainedAtlasKey),
+        ]);
+        continue;
+      }
+      const isHolding = status === 'holding';
+      const trajectoryYPx = this.getY(note.timeMs, songTimeMs);
+      if (isHolding && view.headMotion.kind === 'falling' && trajectoryYPx > judgeLineYPx) {
+        view.headMotion = {
+          kind: 'settling',
+          fromYPx: trajectoryYPx,
+          startedAtMs: songTimeMs,
+        };
+      }
+      const headY =
+        view.headMotion.kind === 'settling'
+          ? getSettlingHeadYPx(
+              view.headMotion.fromYPx,
+              judgeLineYPx,
+              songTimeMs - view.headMotion.startedAtMs,
+            )
+          : trajectoryYPx;
+      this.placeCap(head, plateBand, headY);
+      // 누르는 동안 머리는 판정선에 멈춰 움직임이 없으므로 잔상을 끈다.
+      if (isHolding) {
+        head.setAlpha(1);
+        this.collapseTrail(head);
+      } else {
+        head.setAlpha(getNoteEmphasis(headY, judgeLineYPx));
+        this.placeTrail(head, plateBand, note.timeMs, songTimeMs, trailMs);
+      }
+      const tailY = this.getY(note.endTimeMs, songTimeMs);
       // 누르기 전 배율은 면·가장자리·glow 에 똑같이 곱해지므로 메시 alpha 로 건다.
       hold.ribbon.setAlpha(isHolding ? 1 : HOLD_RIBBON_PENDING_ALPHA);
       this.placeRibbon(hold.ribbon, hold.ribbonBand, headY, tailY);
       const tailTopYPx = this.placeCap(hold.tail, plateBand, tailY);
       hold.tail.setAlpha(getNoteEmphasis(tailY, judgeLineYPx));
-      this.placeTrail(hold.tail, plateBand, endTimeMs, songTimeMs, trailMs);
+      this.placeTrail(hold.tail, plateBand, note.endTimeMs, songTimeMs, trailMs);
       hold.contact.setVisible(isHolding);
       if (tailTopYPx > GAME_HEIGHT) {
         this.release(noteIndex, view);
@@ -312,14 +355,14 @@ export class NoteLayer {
     songTimeMs: number,
     trailMs: number,
   ): void {
-    for (const trailStrip of this.trailStrips) {
+    this.trailStrips.forEach((trailStrip) =>
       this.placeCapStrip(
         cap,
         trailStrip,
         band,
         this.getY(noteTimeMs, songTimeMs - trailMs * trailStrip.trailRatio),
-      );
-    }
+      ),
+    );
   }
 
   // 텍스처 본체가 판 사다리꼴에 오도록 판 가운데 기준으로 halo 여백 비율만큼 넓힌 점을 꼭짓점으로 쓴다.
@@ -406,6 +449,7 @@ export class NoteLayer {
       note,
       plateBand,
       head,
+      headMotion: { kind: 'falling' },
       hold,
     };
   }
@@ -418,35 +462,19 @@ export class NoteLayer {
       .setDepth(depth);
   }
 
-  // HOLD 완료는 tail 이 판정선에 닿은 순간이므로 리본을 바로 지우고 더 작은 flash 로 끝낸다.
-  private flashHit(view: NoteView): void {
-    if (view.kind === 'hold') {
-      this.destroyHold(view.hold);
-    }
-    const { head } = view;
-    head.setAlpha(1);
+  private squash(cap: Phaser.GameObjects.Mesh2D, scaleX: number): void {
+    cap.setAlpha(1);
     this.scene.tweens.add({
-      targets: head,
-      scaleX: view.kind === 'tap' ? HIT_SQUASH.tapScaleX : HIT_SQUASH.holdScaleX,
+      targets: cap,
+      scaleX,
       scaleY: HIT_SQUASH.scaleY,
       alpha: 0,
       duration: MOTION.fastMs,
-      onComplete: () => head.destroy(),
+      onComplete: () => cap.destroy(),
     });
   }
 
-  private drain(view: NoteView): void {
-    const { drainedAtlasKey } = this.capTextures;
-    const parts: Phaser.GameObjects.Mesh2D[] = [view.head.setTexture(drainedAtlasKey)];
-    if (view.kind === 'hold') {
-      const { ribbon, contact, tail } = view.hold;
-      contact.destroy();
-      this.collapseTrail(tail);
-      parts.push(
-        ribbon.setTexture(this.ribbonTextures.drainedKey),
-        tail.setTexture(drainedAtlasKey),
-      );
-    }
+  private drain(parts: readonly Phaser.GameObjects.Mesh2D[]): void {
     this.scene.tweens.add({
       targets: parts,
       alpha: 0,

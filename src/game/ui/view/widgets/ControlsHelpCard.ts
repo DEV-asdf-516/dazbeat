@@ -17,6 +17,7 @@ import {
 } from '../../state/noteLook.js';
 import { getBrushRectTexture } from '../textures/brushRect.js';
 import { createCanvasTexture } from '../textures/canvasTexture.js';
+import { ensurePanelTailTexture } from '../textures/panelTail.js';
 import {
   addLight,
   ensureLightTextures,
@@ -34,8 +35,6 @@ import {
   CELESTIAL_COLORS,
   COLORS,
   JUDGMENT_COLORS,
-  MODAL,
-  cssColor,
   isReducedMotionPreferred,
   setTextColor,
   typeStyle,
@@ -145,12 +144,7 @@ const PROMPT = {
 const TAP_WORD = 'TAP';
 const HOLD_WORD = 'HOLD';
 const RELEASE_WORD = 'RELEASE';
-const TAIL = {
-  widthPx: 18,
-  halfHeightPx: 14,
-} as const;
 const LANE_FOG_TEXTURE_KEY = 'controlsHelp:laneFog';
-const TAIL_TEXTURE_KEY = 'controlsHelp:tail';
 const RIBBON_FRAME_PREFIX = 'controlsHelp:';
 // TAP 2.0초·HOLD 3.2초 주기가 함께 처음으로 돌아오는 시간으로 한 번에 반복한다.
 const LOOP_MS = 16_000;
@@ -278,7 +272,7 @@ export class ControlsHelpCard {
     ensureLightTextures(scene);
     ensureHelpTextures(scene);
     this.panel = new ModalPanel(scene);
-    const tail = scene.add.image(0, tailYPx, TAIL_TEXTURE_KEY).setOrigin(1, 0.5);
+    const tail = scene.add.image(0, tailYPx, ensurePanelTailTexture(scene)).setOrigin(1, 0.5);
     this.notes = ensureStarButtonTextures(scene);
     this.noteHeightPx = NOTE_WIDTH_PX * this.notes.plateAspect;
     const ribbonTextures = ensureHoldRibbonTextures(scene);
@@ -400,7 +394,7 @@ export class ControlsHelpCard {
   private renderLooks({ tap, hold }: FrameLooks): void {
     const tapGeometry = getLaneGeometry(this.tap);
     const holdGeometry = getLaneGeometry(this.hold);
-    this.renderNote(this.tapNote, tapGeometry, tap.note, HIT_SQUASH.tapScaleX);
+    this.renderNote(this.tapNote, tapGeometry, tap.note, 1);
     const headYPx = this.renderNote(this.holdHead, holdGeometry, hold.head, HIT_SQUASH.holdScaleX);
     if (hold.tail === null) {
       [this.holdTail, ...getRibbonObjects(this.ribbon)].forEach((image) => image.setVisible(false));
@@ -677,7 +671,7 @@ function getTapLook(timeMs: number): TapLook {
   return {
     note: {
       untilJudgeMs: 0,
-      squash: getProgress(sinceHitMs, 0, MOTION.fastMs),
+      squash: 1,
     },
     bloomMs: sinceHitMs,
     perfectMs: sinceHitMs,
@@ -821,25 +815,5 @@ function ensureHelpTextures(scene: Phaser.Scene): void {
         4,
         LANE.emergePx,
       ),
-  );
-  // 꼬리를 판 쪽 가장자리에 붙여 (?) 를 가리킨다. 맨 판 색이면 입자 결을 얹은 판보다 어두워 배경에 묻히므로 결 밝기를 한 번 더 칠한다.
-  createCanvasTexture(
-    scene,
-    {
-      key: TAIL_TEXTURE_KEY,
-      widthPx: TAIL.widthPx,
-      heightPx: TAIL.halfHeightPx * 2,
-    },
-    (context) => {
-      context.beginPath();
-      context.moveTo(TAIL.widthPx, 0);
-      context.lineTo(0, TAIL.halfHeightPx);
-      context.lineTo(TAIL.widthPx, TAIL.halfHeightPx * 2);
-      context.closePath();
-      context.fillStyle = cssColor(MODAL.panelColor);
-      context.fill();
-      context.fillStyle = rgba(CELESTIAL_COLORS.highlight, PANEL_GRAIN_ALPHA);
-      context.fill();
-    },
   );
 }

@@ -23,20 +23,18 @@ function makeSongRecord(id: string, overrides: Record<string, unknown> = {}) {
     previewStartMs: 0,
     credit: null,
     releasedOn: '2026-01-01',
-    expand: {},
+    charts: [],
     ...overrides,
   };
 }
 
 function searchResponse(
   items: readonly unknown[],
-  totalItems: number | null = items.length,
   next: { releasedOn: string; recordId: string } | null = null,
 ): Response {
   return new Response(
     JSON.stringify({
       items,
-      totalItems,
       next,
     }),
   );
@@ -98,11 +96,10 @@ afterEach(() => {
 
 describe('loadSongBatch', () => {
   it('requests the first batch of published songs in one request without parameters', async () => {
-    const fetchMock = stubFetch(searchResponse([makeSongRecord('s1')], 235));
+    const fetchMock = stubFetch(searchResponse([makeSongRecord('s1')]));
 
-    const batch = await loadSongBatch(pb(), 'published', ALL_SONGS_QUERY, null);
+    await loadSongBatch(pb(), 'published', ALL_SONGS_QUERY, null);
 
-    expect(batch.totalCount).toBe(235);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(requestParams(fetchMock)).toEqual({});
   });
@@ -189,7 +186,6 @@ describe('loadSongBatch', () => {
     await expect(loadSongBatch(pb(), 'published', ALL_SONGS_QUERY, null)).resolves.toEqual({
       songs: [],
       next: null,
-      totalCount: 0,
     });
   });
 
@@ -200,46 +196,42 @@ describe('loadSongBatch', () => {
           category: 'cover',
           previewStartMs: 45000,
           credit: ['Song by someone', 'YouTube: channel'],
-          expand: {
-            charts_via_song: [
-              {
-                id: 'c2',
-                difficulty: 'easy',
-                laneCount: 4,
-                level: 3.5,
-              },
-            ],
-          },
+          charts: [
+            {
+              id: 'c2',
+              difficulty: 'easy',
+              laneCount: 4,
+              level: 3.5,
+            },
+          ],
         }),
         makeSongRecord('s1', {
-          expand: {
-            charts_via_song: [
-              {
-                id: 'c1',
-                difficulty: 'hard',
-                laneCount: 4,
-                level: 1,
-              },
-              {
-                id: 'c3',
-                difficulty: 'easy',
-                laneCount: 4,
-                level: 1,
-              },
-              {
-                id: 'c4',
-                difficulty: 'hard',
-                laneCount: 5,
-                level: 5,
-              },
-              {
-                id: 'c5',
-                difficulty: 'easy',
-                laneCount: 6,
-                level: 1,
-              },
-            ],
-          },
+          charts: [
+            {
+              id: 'c1',
+              difficulty: 'hard',
+              laneCount: 4,
+              level: 1,
+            },
+            {
+              id: 'c3',
+              difficulty: 'easy',
+              laneCount: 4,
+              level: 1,
+            },
+            {
+              id: 'c4',
+              difficulty: 'hard',
+              laneCount: 5,
+              level: 5,
+            },
+            {
+              id: 'c5',
+              difficulty: 'easy',
+              laneCount: 6,
+              level: 1,
+            },
+          ],
         }),
         makeSongRecord('s3'),
       ]),
@@ -339,102 +331,86 @@ describe('loadSongBatch', () => {
   });
 
   it.each([
-    ['expand is not an object', { expand: 'charts' }, 'Invalid songs record s1: expand'],
+    ['charts is missing', { charts: undefined }, 'Invalid songs record s1: charts'],
     [
-      'charts_via_song is not an array',
+      'charts is not an array',
       {
-        expand: {
-          charts_via_song: {
-            id: 'c1',
-            difficulty: 'easy',
-          },
+        charts: {
+          id: 'c1',
+          difficulty: 'easy',
         },
       },
-      'Invalid songs record s1: expand.charts_via_song',
+      'Invalid songs record s1: charts',
     ],
-    [
-      'a chart is not an object',
-      { expand: { charts_via_song: ['c1'] } },
-      'Invalid songs record s1: expand.charts_via_song',
-    ],
+    ['a chart is not an object', { charts: ['c1'] }, 'Invalid songs record s1: charts'],
     [
       'a chart id is missing',
-      { expand: { charts_via_song: [{ difficulty: 'easy' }] } },
-      'Invalid songs record s1: expand.charts_via_song[0].id',
+      { charts: [{ difficulty: 'easy' }] },
+      'Invalid songs record s1: charts[0].id',
     ],
     [
       'a chart difficulty is outside the list',
       {
-        expand: {
-          charts_via_song: [
-            {
-              id: 'c1',
-              difficulty: 'master',
-            },
-          ],
-        },
+        charts: [
+          {
+            id: 'c1',
+            difficulty: 'master',
+          },
+        ],
       },
-      'Invalid songs record s1: expand.charts_via_song[0].difficulty',
+      'Invalid songs record s1: charts[0].difficulty',
     ],
     [
       'a chart lane count is not supported',
       {
-        expand: {
-          charts_via_song: [
-            {
-              id: 'c1',
-              difficulty: 'easy',
-              laneCount: 7,
-            },
-          ],
-        },
+        charts: [
+          {
+            id: 'c1',
+            difficulty: 'easy',
+            laneCount: 7,
+          },
+        ],
       },
-      'Invalid songs record s1: expand.charts_via_song[0].laneCount',
+      'Invalid songs record s1: charts[0].laneCount',
     ],
     [
       'a chart lane count is missing',
       {
-        expand: {
-          charts_via_song: [
-            {
-              id: 'c1',
-              difficulty: 'easy',
-            },
-          ],
-        },
+        charts: [
+          {
+            id: 'c1',
+            difficulty: 'easy',
+          },
+        ],
       },
-      'Invalid songs record s1: expand.charts_via_song[0].laneCount',
+      'Invalid songs record s1: charts[0].laneCount',
     ],
     [
       'a chart level is not a half step from 1 to 5',
       {
-        expand: {
-          charts_via_song: [
-            {
-              id: 'c1',
-              difficulty: 'easy',
-              laneCount: 4,
-              level: 2.3,
-            },
-          ],
-        },
+        charts: [
+          {
+            id: 'c1',
+            difficulty: 'easy',
+            laneCount: 4,
+            level: 2.3,
+          },
+        ],
       },
-      'Invalid songs record s1: expand.charts_via_song[0].level',
+      'Invalid songs record s1: charts[0].level',
     ],
     [
       'a chart level is missing',
       {
-        expand: {
-          charts_via_song: [
-            {
-              id: 'c1',
-              difficulty: 'easy',
-              laneCount: 4,
-            },
-          ],
-        },
+        charts: [
+          {
+            id: 'c1',
+            difficulty: 'easy',
+            laneCount: 4,
+          },
+        ],
       },
-      'Invalid songs record s1: expand.charts_via_song[0].level',
+      'Invalid songs record s1: charts[0].level',
     ],
   ])('rejects when %s', async (_name, overrides, message) => {
     stubFetch(searchResponse([makeSongRecord('s1', overrides)]));
@@ -464,24 +440,22 @@ describe('loadSongBatch', () => {
       searchResponse([
         makeSongRecord('s1', {
           previewStartMs: 45000,
-          expand: {
-            charts_via_song: [
-              {
-                id: 'c1',
-                difficulty: 'hard',
-                laneCount: 4,
-                level: 1,
-              },
-              {
-                id: 'c2',
-                difficulty: 'hard',
-                laneCount: 6,
-                level: 1,
-              },
-            ],
-          },
+          charts: [
+            {
+              id: 'c1',
+              difficulty: 'hard',
+              laneCount: 4,
+              level: 1,
+            },
+            {
+              id: 'c2',
+              difficulty: 'hard',
+              laneCount: 6,
+              level: 1,
+            },
+          ],
         }),
-        makeSongRecord('s2', { expand: undefined }),
+        makeSongRecord('s2'),
       ]),
     );
 
@@ -524,7 +498,7 @@ describe('loadSongBatch', () => {
   });
 
   it('marks a batch whose response next is null as the last one', async () => {
-    stubFetch(searchResponse(makeSongRecords(100), 100, null));
+    stubFetch(searchResponse(makeSongRecords(100), null));
 
     const batch = await loadSongBatch(
       pb(),
@@ -545,7 +519,7 @@ describe('loadSongBatch', () => {
       releasedOn: '2026-01-03',
       recordId: 'r7',
     };
-    stubFetch(searchResponse(makeSongRecords(3), 250, next));
+    stubFetch(searchResponse(makeSongRecords(3), next));
     const query = {
       ...ALL_SONGS_QUERY,
       title: 'Title',
@@ -554,12 +528,10 @@ describe('loadSongBatch', () => {
     const batch = await loadSongBatch(pb(), 'published', query, null);
 
     expect(batch.songs).toHaveLength(3);
-    expect(batch.totalCount).toBe(250);
     expect(batch.next).toEqual(next);
 
-    const fetchMock = stubFetch(searchResponse([], null));
-    const nextBatch = await loadSongBatch(pb(), 'published', query, batch.next);
-    expect(nextBatch.totalCount).toBeNull();
+    const fetchMock = stubFetch(searchResponse([]));
+    await loadSongBatch(pb(), 'published', query, batch.next);
     expect(requestParams(fetchMock)).toMatchObject({
       afterReleasedOn: '2026-01-03',
       afterId: 'r7',
@@ -567,40 +539,29 @@ describe('loadSongBatch', () => {
   });
 
   it.each([
-    ['the body is not an object', [], 'Invalid songs search response: response'],
+    ['the body is not an object', [], 'Invalid response from /api/dazbeat/songs/search: response'],
     [
       'items is not an array',
       {
         items: 'songs',
-        totalItems: 0,
         next: null,
       },
-      'Invalid songs search response: response.items',
-    ],
-    [
-      'totalItems is missing',
-      {
-        items: [],
-        next: null,
-      },
-      'Invalid songs search response: response.totalItems',
+      'Invalid response from /api/dazbeat/songs/search: response.items',
     ],
     [
       'next is missing',
       {
         items: [],
-        totalItems: 0,
       },
-      'Invalid songs search response: response.next',
+      'Invalid response from /api/dazbeat/songs/search: response.next',
     ],
     [
       'next has no recordId',
       {
         items: [],
-        totalItems: 0,
         next: { releasedOn: '2026-01-01' },
       },
-      'Invalid songs search response: response.next.recordId',
+      'Invalid response from /api/dazbeat/songs/search: response.next.recordId',
     ],
     [
       'an item has no collectionId',
@@ -611,10 +572,9 @@ describe('loadSongBatch', () => {
             collectionId: undefined,
           },
         ],
-        totalItems: 1,
         next: null,
       },
-      'Invalid songs search response: response.items[0].collectionId',
+      'Invalid response from /api/dazbeat/songs/search: response.items[0].collectionId',
     ],
   ])('rejects a response where %s', async (_name, body, message) => {
     stubFetch(new Response(JSON.stringify(body)));

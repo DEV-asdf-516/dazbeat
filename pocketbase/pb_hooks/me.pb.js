@@ -5,18 +5,18 @@ routerAdd(
   '/api/dazbeat/me/profile',
   (e) => {
     const { loadProfileAchievements } = require(`${__hooks}/lib/achievement/service/grant.cjs`);
-    const { HTTP_STATUS } = require(`${__hooks}/lib/pbQuery.cjs`);
+    const { parseUserProfileRecord } = require(`${__hooks}/lib/profile/repository.cjs`);
+    const { HTTP_STATUS } = require(`${__hooks}/lib/httpStatus.cjs`);
     const toDefinition = ({ fields, names }) => ({ ...fields, names });
 
-    const user = e.app.findRecordById('users', e.auth.id);
+    const profile = parseUserProfileRecord(e.auth);
     const { stats, newAchievements, progress, retired, featured, albums } = loadProfileAchievements(
-      { Record, DynamicModel, arrayOf, dbx: $dbx },
       e.app,
-      user.id,
-      user.getString('featuredAchievement'),
+      e.auth.id,
+      profile.featuredAchievement,
     );
     return e.json(HTTP_STATUS.ok, {
-      nickname: user.getString('nickname'),
+      nickname: profile.nickname,
       featuredAchievement: featured === null ? null : toDefinition(featured),
       stats,
       achievements: progress.map(({ achievement, earnedAtMs, current, target }) => ({
@@ -45,8 +45,9 @@ routerAdd(
       InvalidProfileFieldError,
       PROFILE_REJECTIONS,
     } = require(`${__hooks}/lib/profile/dto.cjs`);
+    const { createContext } = require(`${__hooks}/lib/context.cjs`);
     const { isNicknameTaken } = require(`${__hooks}/lib/profile/repository.cjs`);
-    const { HTTP_STATUS } = require(`${__hooks}/lib/pbQuery.cjs`);
+    const { HTTP_STATUS } = require(`${__hooks}/lib/httpStatus.cjs`);
     const fail = (status, code, message) => e.json(status, { status, code, message });
 
     let nickname;
@@ -61,12 +62,7 @@ routerAdd(
       }
       throw error;
     }
-    const available = !isNicknameTaken(
-      { Record, DynamicModel, arrayOf, dbx: $dbx },
-      e.app,
-      nickname,
-      e.auth.id,
-    );
+    const available = !isNicknameTaken(createContext(e.app), nickname, e.auth.id);
     return e.json(HTTP_STATUS.ok, { available });
   },
   $apis.requireAuth('users'),
@@ -85,8 +81,10 @@ routerAdd(
       parseRankedChartLaneCount,
       parseRankedChartSort,
     } = require(`${__hooks}/lib/ranking/dto.cjs`);
+    const { createContext } = require(`${__hooks}/lib/context.cjs`);
     const { loadMyRankings } = require(`${__hooks}/lib/ranking/service.cjs`);
-    const { HTTP_STATUS } = require(`${__hooks}/lib/pbQuery.cjs`);
+    const { HTTP_STATUS } = require(`${__hooks}/lib/httpStatus.cjs`);
+    const fail = (status, code, message) => e.json(status, { status, code, message });
 
     const {
       sort: rawSort,
@@ -95,33 +93,29 @@ routerAdd(
       afterValue,
       afterChartId,
     } = e.requestInfo().query;
+    let query;
     try {
       const sort = parseRankedChartSort(rawSort);
-      const { items, next } = loadMyRankings(
-        { DynamicModel, arrayOf, dbx: $dbx },
-        e.app,
-        e.auth.id,
-        {
-          sort,
-          laneCount: parseRankedChartLaneCount(laneCount),
-          difficulty: parseRankedChartDifficulty(difficulty),
-          cursor: parseRankedChartCursor(sort, afterValue, afterChartId),
-        },
-      );
-      return e.json(HTTP_STATUS.ok, {
-        items: items.map(({ achievedAtMs, ...chart }) => ({
-          ...chart,
-          achievedAt: new Date(achievedAtMs).toISOString(),
-        })),
-        next,
-      });
+      query = {
+        sort,
+        laneCount: parseRankedChartLaneCount(laneCount),
+        difficulty: parseRankedChartDifficulty(difficulty),
+        cursor: parseRankedChartCursor(sort, afterValue, afterChartId),
+      };
     } catch (error) {
       if (error instanceof InvalidRankingRequestError) {
-        const { status } = RANKING_REJECTIONS[error.code];
-        return e.json(status, { status, code: error.code, message: error.message });
+        return fail(RANKING_REJECTIONS[error.code].status, error.code, error.message);
       }
       throw error;
     }
+    const { items, next } = loadMyRankings(createContext(e.app), e.auth.id, query);
+    return e.json(HTTP_STATUS.ok, {
+      items: items.map(({ achievedAtMs, ...chart }) => ({
+        ...chart,
+        achievedAt: new Date(achievedAtMs).toISOString(),
+      })),
+      next,
+    });
   },
   $apis.requireAuth('users'),
   $apis.bodyLimit(4096),
@@ -131,11 +125,12 @@ routerAdd(
   'GET',
   '/api/dazbeat/me/top-ranks',
   (e) => {
-    const { loadMyTopRanks } = require(`${__hooks}/lib/ranking/service.cjs`);
-    const { HTTP_STATUS } = require(`${__hooks}/lib/pbQuery.cjs`);
+    const { createContext } = require(`${__hooks}/lib/context.cjs`);
+    const { readUserTopRanks } = require(`${__hooks}/lib/ranking/repository.cjs`);
+    const { HTTP_STATUS } = require(`${__hooks}/lib/httpStatus.cjs`);
 
     return e.json(HTTP_STATUS.ok, {
-      items: loadMyTopRanks({ DynamicModel, arrayOf, dbx: $dbx }, e.app, e.auth.id),
+      items: readUserTopRanks(createContext(e.app), e.auth.id),
     });
   },
   $apis.requireAuth('users'),
@@ -146,11 +141,12 @@ routerAdd(
   'GET',
   '/api/dazbeat/me/records',
   (e) => {
+    const { createContext } = require(`${__hooks}/lib/context.cjs`);
     const { readUserBestRecords } = require(`${__hooks}/lib/ranking/repository.cjs`);
-    const { HTTP_STATUS } = require(`${__hooks}/lib/pbQuery.cjs`);
+    const { HTTP_STATUS } = require(`${__hooks}/lib/httpStatus.cjs`);
 
     return e.json(HTTP_STATUS.ok, {
-      items: readUserBestRecords({ DynamicModel, arrayOf, dbx: $dbx }, e.app, e.auth.id),
+      items: readUserBestRecords(createContext(e.app), e.auth.id),
     });
   },
   $apis.requireAuth('users'),

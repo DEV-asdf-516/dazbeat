@@ -816,8 +816,10 @@ describe('GameplayController origin', () => {
     const restore = {
       feed: EDITOR_LIST,
       index: 2,
+      topIndex: 0,
       songId: song.id,
       difficulty: 'easy',
+      tabPositions: new Map(),
     } as const;
     const origin: PlayOrigin = {
       kind: 'songSelect',
@@ -1976,6 +1978,32 @@ describe('GameplayController run end', () => {
     expect(harness.reportedPlayers).toEqual([['chart_normal', 'rev-1']]);
     await Promise.resolve();
     expect(harness.guestPlayerReports).toEqual(new Map([['chart_normal', 'rev-1']]));
+  });
+
+  it('passes a claimable guest ranking of a guest session run and reports the guest player', async () => {
+    const harness = createHarness();
+    harness.ranking = {
+      kind: 'guest',
+      sessionId: 'guest-1',
+      chartRevision: 'rev-1',
+    };
+    await startVideo(harness);
+    moveClock(harness, 10);
+    harness.controller.tick();
+    runEffectDone(harness);
+
+    expect(harness.submissions).toEqual([]);
+    expect(getShownRanking(harness)).toEqual({
+      kind: 'guest',
+      claim: {
+        sessionId: 'guest-1',
+        submission: {
+          inputOffsetMs: SETTINGS.inputOffsetMs,
+          events: [],
+        },
+      },
+    });
+    expect(harness.reportedPlayers).toEqual([['chart_normal', 'rev-1']]);
   });
 
   it('passes the ranking of a failed session issue without submitting or reporting', async () => {

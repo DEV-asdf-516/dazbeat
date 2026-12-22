@@ -7,6 +7,7 @@ export type RankingSession =
   // 기록이 서버에 남지 않는 판은 순위표 플레이어 수에만 더하도록 채보 revision 을 들고 간다.
   | { readonly kind: 'signedOut'; readonly chartRevision: string }
   | { readonly kind: 'issued'; readonly sessionId: string }
+  | { readonly kind: 'guest'; readonly sessionId: string; readonly chartRevision: string }
   | { readonly kind: 'issueFailed'; readonly chartRevision: string };
 
 export interface PreparedChart {

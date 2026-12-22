@@ -11,7 +11,7 @@ import {
 import { SCENE_KEYS, exitScene } from '../app/sceneRoutes.js';
 import type { SceneRequest, SettingsReturn, SettingsSceneData } from '../app/sceneRoutes.js';
 import type { CelestialCatalog } from '../celestial/state/celestialCatalog.js';
-import { parseLanguage } from '../../i18n/language.js';
+import { getLanguage } from '../../i18n/language.js';
 import type { LocalSave } from '../../storage/LocalSave.js';
 import type { MenuMusic } from '../ui/view/MenuMusic.js';
 import type { SettingsRow } from './state/settingsAdjust.js';
@@ -30,12 +30,14 @@ import {
   getResetDialogButtonViews,
   getRowAppearance,
   getRowValue,
+  getShownSettings,
   getStepButton,
   getStepView,
   getVolumeMeterView,
   getWaitingLane,
   isResetEntryHovered,
   isRowShownAt,
+  isSpeedSliderShown,
 } from './state/settingsEditorState.js';
 import type { MuteToggleTone } from './state/settingsEditorState.js';
 import { Button, SURFACE_BUTTON_COLORS } from '../ui/view/widgets/Button.js';
@@ -45,7 +47,7 @@ import {
   addSignInFailureDialog,
   getSignInFailureDialog,
 } from '../ui/view/widgets/SignInFailureDialog.js';
-import { HOVER_CURSOR } from '../ui/view/input/cursor.js';
+import { DRAG_CURSOR, HOVER_CURSOR } from '../ui/view/input/cursor.js';
 import { bindHoverTarget, bindPointer, pointButton } from '../ui/view/input/hoverTarget.js';
 import {
   MENU_KEY_HINT_STYLE,
@@ -60,6 +62,7 @@ import {
   ensureSpeakerTexture,
   ensureVolumeMeterTexture,
 } from './view/settingsTextures.js';
+import { SpeedSlider } from './view/SpeedSlider.js';
 import {
   AUXILIARY_LABEL_TYPE,
   FOOTER_AUXILIARY_ENTRY_GAP_PX,
@@ -95,6 +98,7 @@ import {
   typeStyle,
 } from '../ui/view/theme.js';
 import { requireDefined } from '../../invariant.js';
+import { getProgress } from '../../range.js';
 import type { ListDirection } from '../../range.js';
 
 type SettingsGroup = 'audio' | 'input' | 'general';
@@ -126,19 +130,24 @@ const ROWS: readonly (SettingsRow & RowLayout)[] = [
     yPx: 372,
   },
   {
-    kind: 'scrollSpeed',
+    kind: 'scrollSpeedUnit',
     column: 'left',
     yPx: 536,
   },
   {
-    kind: 'mvMode',
+    kind: 'scrollSpeed',
     column: 'left',
     yPx: 608,
   },
   {
-    kind: 'language',
+    kind: 'mvMode',
     column: 'left',
     yPx: 680,
+  },
+  {
+    kind: 'language',
+    column: 'left',
+    yPx: 752,
   },
   {
     kind: 'inputOffset',
@@ -228,6 +237,12 @@ const VALUE_WIDTH_PX = 160;
 const INCREASE_OFFSET_X_PX = COLUMN_WIDTH_PX - CONTROL_INSET_RIGHT_PX - STEP_SIZE_PX;
 const VALUE_OFFSET_X_PX = INCREASE_OFFSET_X_PX - STEP_GAP_PX - VALUE_WIDTH_PX / 2;
 const DECREASE_OFFSET_X_PX = VALUE_OFFSET_X_PX - VALUE_WIDTH_PX / 2 - STEP_GAP_PX - STEP_SIZE_PX;
+const SPEED_RAIL_LEFT_OFFSET_X_PX = DECREASE_OFFSET_X_PX + STEP_SIZE_PX / 2;
+const SPEED_RAIL_RIGHT_OFFSET_X_PX = INCREASE_OFFSET_X_PX + STEP_SIZE_PX / 2;
+const SPEED_SLIDER_HIT = {
+  paddingXPx: 16,
+  heightPx: 56,
+} as const;
 const KEY_BOX_WIDTH_PX = 120;
 // 키 이름이 위아래 행의 값과 같은 세로선에 오게 한다.
 const KEY_BOX_OFFSET_X_PX = VALUE_OFFSET_X_PX - KEY_BOX_WIDTH_PX / 2;
@@ -264,6 +279,13 @@ interface StepControl {
 type RowControl =
   | { kind: 'key'; keyBox: Button }
   | { kind: 'step'; value: Phaser.GameObjects.Text; steps: readonly StepControl[] }
+  | {
+      kind: 'speed';
+      value: Phaser.GameObjects.Text;
+      steps: readonly StepControl[];
+      slider: SpeedSlider;
+      sliderZone: Phaser.GameObjects.Zone;
+    }
   | {
       kind: 'volume';
       meter: Phaser.GameObjects.Image;
@@ -377,7 +399,7 @@ export class SettingsScene extends Phaser.Scene {
               }
               break;
             case 'rowControls':
-              for (const { index, control } of view.rows) {
+              for (const { row, index, control } of view.rows) {
                 switch (control.kind) {
                   case 'key': {
                     const isShown = isRowShownAt(next, index);
@@ -391,8 +413,29 @@ export class SettingsScene extends Phaser.Scene {
                     break;
                   }
                   case 'step':
-                    control.value.setText(getRowValue(next, index));
+                    control.value.setText(
+                      row.kind === 'scrollSpeedUnit'
+                        ? this.i18n.t(`settings.speedUnits.${next.settings.scrollSpeedUnit}`)
+                        : getRowValue(next, index),
+                    );
                     break;
+                  case 'speed': {
+                    const isSliderShown = isSpeedSliderShown(next.settings);
+                    const valueText = getRowValue(next, index);
+                    control.value.setVisible(!isSliderShown);
+                    control.steps.forEach(({ button }) => button.setVisible(!isSliderShown));
+                    control.slider.setVisible(isSliderShown);
+                    control.sliderZone.setVisible(isSliderShown);
+                    if (isSliderShown) {
+                      control.slider.render(
+                        getShownSettings(next).scrollSpeedPxPerSecond,
+                        valueText,
+                      );
+                    } else {
+                      control.value.setText(valueText);
+                    }
+                    break;
+                  }
                   case 'volume':
                     control.meter.setTexture(
                       ensureVolumeMeterTexture(this, getVolumeMeterView(next, index)),
@@ -438,7 +481,7 @@ export class SettingsScene extends Phaser.Scene {
               view.chrome.controls.renderHelpButton(getControlsHelpButtonView(next));
               break;
             case 'inputOffsetHelp':
-              for (const { help } of view.rows) {
+              view.rows.forEach(({ help }) =>
                 help?.render(
                   {
                     kind: 'lines',
@@ -449,8 +492,8 @@ export class SettingsScene extends Phaser.Scene {
                     ],
                   },
                   isButtonHovered(next.hover, 'inputOffsetHelp'),
-                );
-              }
+                ),
+              );
               break;
             case 'systemHelp':
               view.systemHelp.render(
@@ -510,6 +553,14 @@ export class SettingsScene extends Phaser.Scene {
                 switch (control.kind) {
                   case 'key':
                     control.keyBox.render(getKeyBoxView(next, index));
+                    continue;
+                  case 'speed':
+                    if (isSpeedSliderShown(next.settings)) {
+                      continue;
+                    }
+                    control.steps.forEach(({ button, direction }) =>
+                      button.render(getStepView(next, index, direction)),
+                    );
                     continue;
                   case 'step':
                     control.steps.forEach(({ button, direction }) =>
@@ -602,11 +653,7 @@ export class SettingsScene extends Phaser.Scene {
       screen,
       ROWS,
       this.save.loadSettings(),
-      requireDefined(
-        parseLanguage(this.i18n.language),
-        'Unsupported i18n language',
-        this.i18n.language,
-      ),
+      getLanguage(this.i18n),
     );
     const chrome = new MenuSceneChrome(
       this,
@@ -858,6 +905,54 @@ export class SettingsScene extends Phaser.Scene {
         textStyle('secondary', COLORS.textPrimary, ROW_EMPHASIS_WEIGHT),
       )
       .setOrigin(0.5);
+    if (row.kind === 'scrollSpeed') {
+      const railLeftXPx = leftXPx + SPEED_RAIL_LEFT_OFFSET_X_PX;
+      const railRightXPx = leftXPx + SPEED_RAIL_RIGHT_OFFSET_X_PX;
+      const slider = new SpeedSlider(
+        this,
+        this.celestial.atlasPresentations[ROW_NODE_IDS.selected],
+        {
+          leftXPx: railLeftXPx,
+          rightXPx: railRightXPx,
+          centerYPx,
+        },
+      );
+      const sliderZone = this.add
+        .zone(
+          railLeftXPx - SPEED_SLIDER_HIT.paddingXPx,
+          centerYPx,
+          railRightXPx - railLeftXPx + SPEED_SLIDER_HIT.paddingXPx * 2,
+          SPEED_SLIDER_HIT.heightPx,
+        )
+        .setOrigin(0, 0.5)
+        .setInteractive({ cursor: DRAG_CURSOR });
+      this.input.setDraggable(sliderZone);
+      const getRailProgress = (xPx: number): number => getProgress(xPx, railLeftXPx, railRightXPx);
+      sliderZone.on(
+        Phaser.Input.Events.GAMEOBJECT_POINTER_DOWN,
+        ({ x: xPx }: Phaser.Input.Pointer) =>
+          controller.pressSpeedSlider(index, getRailProgress(xPx)),
+      );
+      sliderZone.on(Phaser.Input.Events.GAMEOBJECT_DRAG, ({ x: xPx }: Phaser.Input.Pointer) =>
+        controller.dragSpeedSlider(getRailProgress(xPx)),
+      );
+      sliderZone.on(Phaser.Input.Events.GAMEOBJECT_DRAG_END, () => controller.releaseSpeedSlider());
+      return {
+        row,
+        index,
+        hitArea,
+        marker,
+        label,
+        help,
+        control: {
+          kind: 'speed',
+          value,
+          steps,
+          slider,
+          sliderZone,
+        },
+      };
+    }
     return {
       row,
       index,
@@ -882,6 +977,8 @@ export class SettingsScene extends Phaser.Scene {
       case 'mvMode':
       case 'language':
         return this.i18n.t(`settings.rows.${row.kind}`);
+      case 'scrollSpeedUnit':
+        return this.i18n.t('settings.rows.speedUnit');
       case 'scrollSpeed':
         return this.i18n.t('settings.rows.noteSpeed');
       case 'key':

@@ -188,7 +188,7 @@ describe('getChangedRegions', () => {
       'scrollBar',
       'controls',
       'backButton',
-      'contactButton',
+      'termsButton',
       'privacyButton',
       'controlsEntry',
       'accountButton',
@@ -200,10 +200,8 @@ describe('getChangedRegions', () => {
     ]);
   });
 
-  it('redraws only the contact button when the pointer moves onto it', () => {
-    expect(getChangedRegions(state, hoverCreditsButton(state, 'contact'))).toEqual([
-      'contactButton',
-    ]);
+  it('redraws only the terms button when the pointer moves onto it', () => {
+    expect(getChangedRegions(state, hoverCreditsButton(state, 'terms'))).toEqual(['termsButton']);
   });
 
   it('redraws only the account buttons when the pointer moves onto them', () => {

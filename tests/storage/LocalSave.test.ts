@@ -15,6 +15,7 @@ const GUEST_PLAYER_REPORTS_KEY = 'dazbeat:guestPlayerReports:v1';
 const ACCELERATION_NOTICE_KEY = 'dazbeat:accelerationNotice:v1';
 const GUEST_NOTICE_KEY = 'dazbeat:guestNotice:v1';
 const DISMISSED_NOTICES_KEY = 'dazbeat:dismissedNotices:v1';
+const MAINTENANCE_WINDOW_KEY = 'dazbeat:maintenanceWindow:v1';
 const CUSTOM_KEY_BINDINGS: KeyBindings = {
   4: ['KeyQ', 'KeyW', 'KeyO', 'KeyP'],
   5: ['KeyQ', 'KeyW', 'Space', 'KeyO', 'KeyP'],
@@ -115,6 +116,7 @@ describe('LocalSave settings', () => {
       mutedVolumes: [],
       inputOffsetMs: DEFAULT_SETTINGS.inputOffsetMs,
       scrollSpeedPxPerSecond: DEFAULT_SETTINGS.scrollSpeedPxPerSecond,
+      scrollSpeedUnit: 'multiplier',
       laneMode: 6,
       keyBindings: CUSTOM_KEY_BINDINGS,
       mvMode: DEFAULT_SETTINGS.mvMode,
@@ -257,6 +259,7 @@ describe('LocalSave settings', () => {
       mutedVolumes: ['musicVolume', 'backgroundVolume'],
       inputOffsetMs: -45,
       scrollSpeedPxPerSecond: 1250,
+      scrollSpeedUnit: 'multiplier',
       laneMode: 5,
       keyBindings: CUSTOM_KEY_BINDINGS,
       mvMode: 'blur',
@@ -296,6 +299,7 @@ describe('LocalSave settings', () => {
     expect(save.loadSettings()).toEqual({
       ...saved,
       mutedVolumes: [],
+      scrollSpeedUnit: 'multiplier',
       mvMode: 'dim',
       language: null,
     });
@@ -312,6 +316,37 @@ describe('LocalSave settings', () => {
     );
     expect(save.loadSettings()).toEqual(DEFAULT_SETTINGS);
     expect(warnSpy).not.toHaveBeenCalled();
+  });
+
+  it('treats a missing speed unit as the multiplier without warning', () => {
+    storage.setItem(
+      SETTINGS_KEY,
+      JSON.stringify({
+        ...DEFAULT_SETTINGS,
+        scrollSpeedUnit: undefined,
+      }),
+    );
+    expect(save.loadSettings()).toEqual(DEFAULT_SETTINGS);
+    expect(warnSpy).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['an unknown speed unit', 'percent'],
+    ['a non-string speed unit', 2],
+  ])('replaces %s with the multiplier, warning once', (_label, scrollSpeedUnit) => {
+    storage.setItem(
+      SETTINGS_KEY,
+      JSON.stringify({
+        ...DEFAULT_SETTINGS,
+        scrollSpeedPxPerSecond: 1250,
+        scrollSpeedUnit,
+      }),
+    );
+    expect(save.loadSettings()).toEqual({
+      ...DEFAULT_SETTINGS,
+      scrollSpeedPxPerSecond: 1250,
+    });
+    expect(warnSpy).toHaveBeenCalledTimes(1);
   });
 
   it.each([
@@ -675,5 +710,48 @@ describe('LocalSave dismissed notices', () => {
       throw new Error('quota');
     });
     expect(() => save.dismissNotices(['notice-a'])).toThrow('quota');
+  });
+});
+
+describe('LocalSave maintenance window', () => {
+  const maintenance = {
+    startsAtMs: Date.UTC(2026, 11, 3, 2, 0),
+    endsAtMs: Date.UTC(2026, 11, 3, 2, 30),
+  };
+
+  it('has none when nothing is saved', () => {
+    expect(save.loadMaintenanceWindow()).toBeNull();
+  });
+
+  it('round-trips a saved window for a new save on the same storage', () => {
+    save.saveMaintenanceWindow(maintenance);
+
+    expect(new LocalSave(storage).loadMaintenanceWindow()).toEqual(maintenance);
+  });
+
+  it('has none after saving none', () => {
+    save.saveMaintenanceWindow(maintenance);
+
+    save.saveMaintenanceWindow(null);
+
+    expect(save.loadMaintenanceWindow()).toBeNull();
+    expect(storage.getItem(MAINTENANCE_WINDOW_KEY)).toBeNull();
+  });
+
+  it.each([
+    ['broken JSON', '{'],
+    ['a missing end', JSON.stringify({ startsAtMs: 1 })],
+    [
+      'a non-numeric start',
+      JSON.stringify({
+        startsAtMs: '1',
+        endsAtMs: 2,
+      }),
+    ],
+  ])('warns and has none for %s', (_label, raw) => {
+    storage.setItem(MAINTENANCE_WINDOW_KEY, raw);
+
+    expect(save.loadMaintenanceWindow()).toBeNull();
+    expect(warnSpy).toHaveBeenCalledTimes(1);
   });
 });

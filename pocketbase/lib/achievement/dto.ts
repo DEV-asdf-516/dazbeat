@@ -9,11 +9,31 @@ import type {
   AchievementId,
   AchievementMark,
 } from '../../../src/data/achievements.js';
+import { getField } from 'pb-query/jsvm';
+import type { NativeRecord } from 'pb-query/jsvm';
 import type { Zodiac } from '../../../src/data/songs.js';
+import { ACHIEVEMENTS } from '../../../src/pbSchema.js';
 import type { Language } from '../../../src/i18n/language.js';
 import type { Difficulty } from '../../../src/rhythm/types.js';
 
-export { InvalidAchievementDefinitionError, parseAchievementDefinition };
+export { InvalidAchievementDefinitionError };
+
+export function parseAchievementDefinitionRecord(
+  record: NativeRecord<typeof ACHIEVEMENTS>,
+): AchievementDefinition {
+  return parseAchievementDefinition({
+    key: getField(record, ACHIEVEMENTS.key),
+    achievementSet: getField(record, ACHIEVEMENTS.achievementSet),
+    category: getField(record, ACHIEVEMENTS.category),
+    kind: getField(record, ACHIEVEMENTS.kind),
+    target: Math.trunc(getField(record, ACHIEVEMENTS.target)),
+    mark: getField(record, ACHIEVEMENTS.mark),
+    difficulty: getField(record, ACHIEVEMENTS.difficulty),
+    zodiac: getField(record, ACHIEVEMENTS.zodiac),
+    album: getField(record, ACHIEVEMENTS.album),
+    retired: getField(record, ACHIEVEMENTS.retired),
+  });
+}
 
 export interface AchievementMarkRecord {
   readonly kind: AchievementMark;

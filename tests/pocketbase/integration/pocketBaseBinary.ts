@@ -43,7 +43,7 @@ export async function getPocketBaseBinaryPath(): Promise<string> {
   return join(CACHE_ROOT, await readPocketBaseVersion(), 'pocketbase');
 }
 
-async function download(url: string): Promise<Buffer> {
+export async function download(url: string): Promise<Buffer> {
   const response = await fetch(url);
   if (!response.ok) {
     throw new Error(`GET ${url} failed: ${response.status}`);
@@ -51,7 +51,7 @@ async function download(url: string): Promise<Buffer> {
   return Buffer.from(await response.arrayBuffer());
 }
 
-function findChecksum(checksums: string, assetName: string): string {
+export function findChecksum(checksums: string, assetName: string): string {
   const line = checksums.split('\n').find((entry) => entry.trim().endsWith(` ${assetName}`));
   return requireDefined(line?.trim().split(/\s+/)[0], 'checksums.txt has no entry', assetName);
 }

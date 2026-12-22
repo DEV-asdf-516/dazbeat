@@ -2,6 +2,7 @@ import { DEFAULT_RANKED_CHART_SORT, RANKED_CHART_SORTS } from '../../../src/data
 import type { RankedChartCursor, RankedChartSort } from '../../../src/data/ranking.js';
 import { DIFFICULTIES } from '../../../src/data/songs.js';
 import { HTTP_STATUS } from '../../../src/httpStatus.js';
+import { isInRange } from '../../../src/range.js';
 import { LANE_COUNTS } from '../../../src/rhythm/lanes.js';
 import type { Difficulty, LaneCount } from '../../../src/rhythm/types.js';
 import { isOneOf, isRecord, isString } from '../../../src/typeGuards.js';
@@ -105,8 +106,7 @@ export function parseRankedChartCursor(
     value === '' ||
     !Number.isFinite(bound) ||
     !isString(chartId) ||
-    chartId.length === 0 ||
-    chartId.length > MAX_CURSOR_CHART_ID_LENGTH
+    !isInRange(chartId.length, 1, MAX_CURSOR_CHART_ID_LENGTH)
   ) {
     throw new InvalidRankingRequestError('invalid_cursor');
   }

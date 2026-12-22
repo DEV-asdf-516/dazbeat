@@ -1,4 +1,4 @@
-import type { FilterValue } from '../../../src/pbQuery.js';
+import type { Scalar } from 'pb-query';
 import { copyFile, cp, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type PocketBase from 'pocketbase';
@@ -16,6 +16,8 @@ import {
   startPocketBase,
 } from './pocketBaseServer.js';
 import type { PocketBaseServer } from './pocketBaseServer.js';
+import { EXPLAIN_STATEMENTS_SOURCE, writeStatistics } from './queryPlans.js';
+import type { IndexStatistics } from './queryPlans.js';
 import {
   createChart,
   createSong,
@@ -51,24 +53,11 @@ routerAdd(
   '${PLANS_ROUTE}',
   (e) => {
     const { parseSongSearchInput } = require(\`\${__hooks}/lib/song/dto.cjs\`);
-    const { buildSongSearchQuery } = require(\`\${__hooks}/lib/song/repository.cjs\`);
-    const search = buildSongSearchQuery($dbx, parseSongSearchInput(e.requestInfo().body));
-    const matches = (columns) => {
-      const query = $app.db().select(columns).from('songs');
-      const joined =
-        search.join === null ? query : query.innerJoin(search.join.table, $dbx.exp(search.join.on));
-      return search.condition === null ? joined : joined.andWhere(search.condition);
-    };
-    const explain = (query) => {
-      const built = query.build();
-      const rows = arrayOf(new DynamicModel({ detail: '' }));
-      $app.db().newQuery('EXPLAIN QUERY PLAN ' + built.sql()).bind(built.params()).all(rows);
-      return rows.map((row) => row.detail);
-    };
-    return e.json(200, {
-      list: explain(matches('songs.*').orderBy(...search.orderBy).limit(search.limit)),
-      count: search.isCountNeeded ? explain(matches('COUNT(*) AS total')) : null,
-    });
+    const { readSongSearchPage } = require(\`\${__hooks}/lib/song/repository.cjs\`);
+    ${EXPLAIN_STATEMENTS_SOURCE}
+    const request = parseSongSearchInput(e.requestInfo().body);
+    const [list, charts] = explainStatements((app) => readSongSearchPage(app, request));
+    return e.json(200, { list, charts });
   },
   $apis.requireSuperuserAuth(),
 );
@@ -133,7 +122,7 @@ async function createMigrationsDirWithoutSearch(): Promise<string> {
 function querySql(
   superuser: PocketBase,
   sql: string,
-  params: Record<string, FilterValue>,
+  params: Record<string, Scalar>,
   columns: readonly string[],
 ): Promise<Record<string, string>[]> {
   return superuser.send<Record<string, string>[]>(SQL_ROUTE, {
@@ -281,7 +270,7 @@ interface ChartSummary {
 
 interface SearchItem extends RecordModel {
   readonly releasedOn: string;
-  readonly expand?: { readonly charts_via_song?: readonly ChartSummary[] };
+  readonly charts: readonly ChartSummary[];
 }
 
 async function startSearchServer(): Promise<PocketBaseServer> {
@@ -299,7 +288,6 @@ async function startSearchServer(): Promise<PocketBaseServer> {
 
 interface SearchResponse {
   items: SearchItem[];
-  totalItems: number | null;
   next: { releasedOn: string; recordId: string } | null;
 }
 
@@ -316,24 +304,21 @@ async function searchTitles(client: PocketBase, title: string): Promise<string[]
 async function searchAll(
   client: PocketBase,
   params: SearchParams,
-): Promise<{ ids: string[]; batchSizes: number[]; totals: (number | null)[] }> {
+): Promise<{ ids: string[]; batchSizes: number[] }> {
   const ids: string[] = [];
   const batchSizes: number[] = [];
-  const totals: (number | null)[] = [];
   let cursor: SearchParams = {};
   for (;;) {
-    const { items, totalItems, next } = await search(client, {
+    const { items, next } = await search(client, {
       ...params,
       ...cursor,
     });
     ids.push(...items.map((item) => item.id));
     batchSizes.push(items.length);
-    totals.push(totalItems);
     if (next === null) {
       return {
         ids,
         batchSizes,
-        totals,
       };
     }
     cursor = {
@@ -364,15 +349,37 @@ async function expectInvalidRequest(request: Promise<unknown>): Promise<void> {
   });
 }
 
-/** The hook builds the list and count queries from the same search parts and returns their plans. */
 function searchPlans(
   superuser: PocketBase,
   input: Parameters<typeof parseSongSearchInput>[0],
-): Promise<{ list: string[]; count: string[] | null }> {
+): Promise<{ list: string[]; charts?: string[] }> {
   return superuser.send(PLANS_ROUTE, {
     method: 'POST',
     body: input,
   });
+}
+
+async function startPlanServer(): Promise<PocketBaseServer> {
+  const dataDir = await tempDir('song-search-plans');
+  const hooksDir = await createHooksDirWithSqlRoute();
+  const startOnData = () =>
+    start({
+      dataDir,
+      hooksDir,
+    });
+  const seeded = await startOnData();
+  const song = await createSong(seeded.superuser, 'planned', undefined, {
+    category: 'cover',
+    releasedOn: '2025-12-01',
+  });
+  await createLeveledChart(seeded.superuser, song, 'easy', 4, 3);
+  await seeded.stop();
+  writeStatistics(dataDir, PRODUCTION_STATS);
+  const server = await startOnData();
+  expect(
+    await querySql(server.superuser, 'SELECT COUNT(*) AS count FROM sqlite_stat1', {}, ['count']),
+  ).toEqual([{ count: String(PRODUCTION_STATS.length) }]);
+  return server;
 }
 
 describe('song title search API', () => {
@@ -483,7 +490,6 @@ describe('song title search API', () => {
     }
     await expect(search(guest, { title: '𝄞'.repeat(100) })).resolves.toEqual({
       items: [],
-      totalItems: 0,
       next: null,
     });
   });
@@ -531,7 +537,7 @@ describe('song title search API', () => {
       previewStartMs: 2_000,
     });
     expect(items[0]?.['jacket']).toBe(original['jacket']);
-    const charts = [...(items[0]?.expand?.charts_via_song ?? [])].sort((a, b) =>
+    const charts = [...(items[0]?.charts ?? [])].sort((a, b) =>
       a.difficulty === b.difficulty
         ? a.laneCount - b.laneCount
         : a.difficulty.localeCompare(b.difficulty),
@@ -556,7 +562,7 @@ describe('song title search API', () => {
         level: 1,
       },
     ]);
-    expect(items[1]).not.toHaveProperty('expand');
+    expect(items[1]?.charts).toEqual([]);
 
     const covers = await search(guest, {
       title: 'Nova',
@@ -568,6 +574,67 @@ describe('song title search API', () => {
       category: 'original',
     });
     expect(originals.items.map((item) => item.id)).toEqual([original.id]);
+  });
+
+  it('answers exactly the listed fields, with credit as a list or null and charts always as a list', async () => {
+    const { url, superuser } = await startSearchServer();
+    const created = await createSong(superuser, 'credited', undefined, {
+      title: 'Credited Song',
+      category: 'cover',
+      releasedOn: '2026-02-01',
+      previewStartMs: 2_000,
+    });
+    const credited = await superuser
+      .collection('songs')
+      .update(created.id, { credit: ['Composer', 'Arranger "A"'] });
+    const chart = await createChart(
+      superuser,
+      credited.id,
+      'easy',
+      fakeChartData('credited', 'easy'),
+    );
+    const uncredited = await createSong(superuser, 'uncredited', undefined, {
+      title: 'Uncredited Song',
+    });
+    const listedFields = (song: RecordModel) => ({
+      id: song.id,
+      collectionId: song.collectionId,
+      collectionName: 'songs',
+      key: song['key'] as unknown,
+      title: song['title'] as unknown,
+      category: song['category'] as unknown,
+      releasedOn: song['releasedOn'] as unknown,
+      youtubeVideoId: song['youtubeVideoId'] as unknown,
+      jacket: song['jacket'] as unknown,
+      accentColor: 0x123456,
+      constellation: 'gemini',
+      gameStartMs: 0,
+      gameEndMs: 5_000,
+      previewStartMs: song['previewStartMs'] as unknown,
+    });
+
+    await expect(search(createClient(url), {})).resolves.toEqual({
+      items: [
+        {
+          ...listedFields(credited),
+          credit: ['Composer', 'Arranger "A"'],
+          charts: [
+            {
+              id: chart.id,
+              difficulty: 'easy',
+              laneCount: 4,
+              level: 1,
+            },
+          ],
+        },
+        {
+          ...listedFields(uncredited),
+          credit: null,
+          charts: [],
+        },
+      ],
+      next: null,
+    });
   });
 
   it('pages 99, 100, 101, 200 and 300 matches by cursor with or without a title, counting them first', async () => {
@@ -596,12 +663,10 @@ describe('song title search API', () => {
     ).resolves.toEqual({
       ids: newestFirst(pageOriginals),
       batchSizes: [99],
-      totals: [99],
     });
     await expect(searchAll(guest, { title: 'Hundred' })).resolves.toEqual({
       ids: newestFirst(hundred),
       batchSizes: [100],
-      totals: [100],
     });
     await expect(
       searchAll(guest, {
@@ -611,28 +676,23 @@ describe('song title search API', () => {
     ).resolves.toEqual({
       ids: newestFirst(pageCovers),
       batchSizes: [100, 1],
-      totals: [101, null],
     });
     const everyPage = newestFirst([...pageCovers, ...pageOriginals]);
     await expect(searchAll(guest, { title: 'Paging' })).resolves.toEqual({
       ids: everyPage,
       batchSizes: [100, 100],
-      totals: [200, null],
     });
     await expect(searchAll(guest, { title: 'Pa' })).resolves.toEqual({
       ids: everyPage,
       batchSizes: [100, 100],
-      totals: [200, null],
     });
     await expect(searchAll(guest, {})).resolves.toEqual({
       ids: newestFirst([...pageCovers, ...pageOriginals, ...hundred]),
       batchSizes: [100, 100, 100],
-      totals: [300, null, null],
     });
     await expect(searchAll(guest, { category: 'original' })).resolves.toEqual({
       ids: newestFirst([...pageOriginals, ...hundred]),
       batchSizes: [100, 99],
-      totals: [199, null],
     });
   });
 
@@ -662,23 +722,20 @@ describe('song title search API', () => {
     const player = await createUser(server, 'player@example.com');
     const editor = await createUser(server, 'editor@example.com', true);
     const guest = createClient(url);
-    const summary = (chart: RecordModel) => ({
-      charts_via_song: [
-        {
-          id: chart.id,
-          difficulty: 'easy',
-          laneCount: 4,
-          level: 1,
-        },
-      ],
-    });
+    const summary = (chart: RecordModel) => [
+      {
+        id: chart.id,
+        difficulty: 'easy',
+        laneCount: 4,
+        level: 1,
+      },
+    ];
 
     for (const client of [guest, player.client, editor.client]) {
       for (const params of [{ title: 'Guarded' }, {}]) {
         const found = await search(client, params);
         expect(found.items.map((item) => item.id)).toEqual([published.id]);
-        expect(found.totalItems).toBe(1);
-        expect(found.items[0]?.expand).toEqual(summary(publishedChart));
+        expect(found.items[0]?.charts).toEqual(summary(publishedChart));
       }
     }
 
@@ -689,8 +746,7 @@ describe('song title search API', () => {
           scope: 'all',
         });
         expect(found.items.map((item) => item.id)).toEqual([hidden.id, published.id]);
-        expect(found.totalItems).toBe(2);
-        expect(found.items.map((item) => item.expand)).toEqual([
+        expect(found.items.map((item) => item.charts)).toEqual([
           summary(hiddenChart),
           summary(publishedChart),
         ]);
@@ -716,7 +772,7 @@ describe('song title search API', () => {
     const { url, superuser } = await startSearchServer();
     await createSong(superuser, 'visible', undefined, { title: 'Visible Song' });
     const guest = createClient(url);
-    await expect(search(guest, {})).resolves.toMatchObject({ totalItems: 1 });
+    await expect(search(guest, {})).resolves.toMatchObject({ items: [expect.anything()] });
 
     await superuser.collections.update('charts', { viewRule: '' });
 
@@ -725,8 +781,8 @@ describe('song title search API', () => {
     expect(error).toMatchObject({ status: 400 });
   });
 
-  it('plans prefixes on the NOCASE index and longer titles on the FTS index, counts included', async () => {
-    const { superuser } = await startSearchServer();
+  it('plans prefixes on the NOCASE index and longer titles on the FTS index', async () => {
+    const { superuser } = await startPlanServer();
     const cursor = {
       afterReleasedOn: '2026-01-01',
       afterId: 'abc',
@@ -761,18 +817,13 @@ describe('song title search API', () => {
           maxLevel: undefined,
           canListUnpublished: true,
         });
-        for (const plan of [plans.list, ...(plans.count === null ? [] : [plans.count])]) {
-          expect(
-            plan.some((detail) => detail.includes(expected)),
-            plan.join('\n'),
-          ).toBe(true);
-        }
+        expect(plans.list[0], plans.list.join('\n')).toContain(expected);
       }
     }
   });
 
-  it('lists without a title on the list order indexes, counts included', async () => {
-    const { superuser } = await startSearchServer();
+  it('lists without a title on the list order indexes', async () => {
+    const { superuser } = await startPlanServer();
     const cursor = {
       afterReleasedOn: '2026-01-01',
       afterId: 'abc',
@@ -808,12 +859,8 @@ describe('song title search API', () => {
           listPlan.join('\n'),
         ).toBe(true);
         expect(listPlan.join('\n')).not.toContain('TEMP B-TREE');
-        const countPlan = plans.count;
-        if (countPlan !== null && 'category' in params) {
-          expect(
-            countPlan.some((detail) => detail.includes(expected)),
-            countPlan.join('\n'),
-          ).toBe(true);
+        if ('afterId' in params) {
+          expect(listPlan.join('\n')).toMatch(/SEARCH songs .*releasedOn<\?/);
         }
       }
     }
@@ -821,18 +868,58 @@ describe('song title search API', () => {
 });
 
 // Production-sized statistics, so the planner picks indexes as it would on the real database.
-const PRODUCTION_STATS = [
-  ['songs', 'idx_songs_category_released_on_id', '238 119 1 1'],
-  ['songs', 'idx_songs_released_on_id', '238 1 1'],
-  ['songs', 'idx_songs_title_nocase', '238 1'],
-  ['songs', 'idx_songs_key', '238 1'],
-  ['songs', 'sqlite_autoindex_songs_1', '238 1'],
-  ['charts', 'idx_charts_song_lane_count_level', '2856 12 4 1'],
-  ['charts', 'idx_charts_song_difficulty_lane_count', '2856 12 3 1'],
-  ['charts', 'idx_charts_song_difficulty_lane_count_id', '2856 12 3 1 1'],
-  ['charts', 'idx_charts_id_revision_song_lane_difficulty', '2856 1 1 1 1 1'],
-  ['charts', 'sqlite_autoindex_charts_1', '2856 1'],
-] as const;
+const PRODUCTION_STATS: readonly IndexStatistics[] = [
+  {
+    table: 'songs',
+    index: 'idx_songs_category_released_on_id',
+    stat: '238 119 1 1',
+  },
+  {
+    table: 'songs',
+    index: 'idx_songs_released_on_id',
+    stat: '238 1 1',
+  },
+  {
+    table: 'songs',
+    index: 'idx_songs_title_nocase',
+    stat: '238 1',
+  },
+  {
+    table: 'songs',
+    index: 'idx_songs_key',
+    stat: '238 1',
+  },
+  {
+    table: 'songs',
+    index: 'sqlite_autoindex_songs_1',
+    stat: '238 1',
+  },
+  {
+    table: 'charts',
+    index: 'idx_charts_song_lane_count_level',
+    stat: '2856 12 4 1',
+  },
+  {
+    table: 'charts',
+    index: 'idx_charts_song_difficulty_lane_count',
+    stat: '2856 12 3 1',
+  },
+  {
+    table: 'charts',
+    index: 'idx_charts_song_difficulty_lane_count_id',
+    stat: '2856 12 3 1 1',
+  },
+  {
+    table: 'charts',
+    index: 'idx_charts_id_revision_song_lane_difficulty',
+    stat: '2856 1 1 1 1 1',
+  },
+  {
+    table: 'charts',
+    index: 'sqlite_autoindex_charts_1',
+    stat: '2856 1',
+  },
+];
 
 async function createLeveledChart(
   superuser: PocketBase,
@@ -869,33 +956,23 @@ describe('song level search API', () => {
     await createSong(superuser, 'chartless', undefined, { releasedOn: '2026-01-07' });
     const guest = createClient(url);
     const searchLevels = async (laneCount: string, minLevel: string, maxLevel: string) => {
-      const { items, totalItems } = await search(guest, {
+      const { items } = await search(guest, {
         laneCount,
         minLevel,
         maxLevel,
       });
-      return {
-        ids: items.map((item) => item.id),
-        totalItems,
-      };
+      return items.map((item) => item.id);
     };
 
-    await expect(searchLevels('4', '2', '3')).resolves.toEqual({
-      ids: [atMin.id, atMax.id],
-      totalItems: 2,
-    });
-    await expect(searchLevels('4', '3', '3')).resolves.toEqual({
-      ids: [atMax.id],
-      totalItems: 1,
-    });
-    await expect(searchLevels('6', '2', '3')).resolves.toEqual({
-      ids: [otherLanes.id],
-      totalItems: 1,
-    });
-    await expect(searchLevels('4', '1', '5')).resolves.toEqual({
-      ids: [below.id, otherLanes.id, atMin.id, atMax.id],
-      totalItems: 4,
-    });
+    await expect(searchLevels('4', '2', '3')).resolves.toEqual([atMin.id, atMax.id]);
+    await expect(searchLevels('4', '3', '3')).resolves.toEqual([atMax.id]);
+    await expect(searchLevels('6', '2', '3')).resolves.toEqual([otherLanes.id]);
+    await expect(searchLevels('4', '1', '5')).resolves.toEqual([
+      below.id,
+      otherLanes.id,
+      atMin.id,
+      atMax.id,
+    ]);
   });
 
   it('combines the level range with the category and pages every match by cursor', async () => {
@@ -930,7 +1007,6 @@ describe('song level search API', () => {
     ).resolves.toEqual({
       ids: newestFirst(matchingCovers),
       batchSizes: [100, 1],
-      totals: [101, null],
     });
     await expect(
       searchAll(guest, {
@@ -940,7 +1016,6 @@ describe('song level search API', () => {
     ).resolves.toEqual({
       ids: newestFirst(matchingOriginals),
       batchSizes: [2],
-      totals: [2],
     });
   });
 
@@ -1000,40 +1075,7 @@ describe('song level search API', () => {
   });
 
   it('plans the level range on the list order indexes and the level index with production statistics', async () => {
-    const dataDir = await tempDir('song-level-search-plan');
-    const migrationsDir = await tempDir('migrations-level-search-plan');
-    await cp(REPO_MIGRATIONS_DIR, migrationsDir, { recursive: true });
-    const hooksDir = await createHooksDirWithSqlRoute();
-    const startPlanServer = () =>
-      start({
-        dataDir,
-        migrationsDir,
-        hooksDir,
-      });
-    const seeded = await startPlanServer();
-    // The route needs a column to scan into even when the statement returns no rows.
-    const execute = (sql: string, params: Record<string, FilterValue> = {}) =>
-      querySql(seeded.superuser, sql, params, ['unused']);
-    await execute('ANALYZE');
-    await execute('DELETE FROM sqlite_stat1');
-    await execute(
-      `INSERT INTO sqlite_stat1 (tbl, idx, stat) VALUES ${PRODUCTION_STATS.map(
-        (_, index) => `({:tbl${index}}, {:idx${index}}, {:stat${index}})`,
-      ).join(', ')}`,
-      Object.fromEntries(
-        PRODUCTION_STATS.flatMap(([tbl, idx, stat], index) => [
-          [`tbl${index}`, tbl],
-          [`idx${index}`, idx],
-          [`stat${index}`, stat],
-        ]),
-      ),
-    );
-    await seeded.stop();
-    // SQLite reads the statistics when a connection opens, so a restarted server plans with them.
     const { superuser } = await startPlanServer();
-    expect(
-      await querySql(superuser, 'SELECT COUNT(*) AS count FROM sqlite_stat1', {}, ['count']),
-    ).toEqual([{ count: String(PRODUCTION_STATS.length) }]);
     const cursor = {
       afterReleasedOn: '2026-01-01',
       afterId: 'abc',
@@ -1067,8 +1109,11 @@ describe('song level search API', () => {
         expect(listPlan).toContain(expected);
         expect(listPlan).toContain('COVERING INDEX idx_charts_song_lane_count_level');
         expect(listPlan).not.toContain('TEMP B-TREE');
-        if (plans.count !== null) {
-          expect(plans.count.join('\n')).toContain('idx_charts_song_lane_count_level');
+        expect(plans.charts).toEqual([
+          expect.stringContaining('INDEX idx_charts_song_lane_count_level (song=?)'),
+        ]);
+        if ('afterId' in params) {
+          expect(listPlan).toMatch(/SEARCH songs .*releasedOn<\?/);
         }
       }
     }

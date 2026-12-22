@@ -85,3 +85,51 @@ html {
     transform: translateX(-400px);
   }
 }
+:root[data-boot-screen='mobile-notice'] #loading-stage {
+  display: none;
+}
+#mobile-notice {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 20px;
+  padding: 24px;
+  box-sizing: border-box;
+  text-align: center;
+}
+#mobile-notice img {
+  width: 120px;
+  height: auto;
+}
+#mobile-notice p {
+  margin: 0;
+  color: #f2f0eb;
+  font:
+    500 18px/1.55 'Mobile Notice Pretendard',
+    'Mobile Notice Noto Sans JP',
+    sans-serif;
+  text-wrap: balance;
+  max-width: 18em;
+}
+@media (orientation: landscape) and (max-height: 599px) {
+  #mobile-notice {
+    gap: 14px;
+  }
+  #mobile-notice img {
+    width: 104px;
+  }
+  #mobile-notice p {
+    max-width: none;
+  }
+}
+@media (min-width: 600px) and (min-height: 600px) {
+  #mobile-notice img {
+    width: 144px;
+  }
+  #mobile-notice p {
+    font-size: 22px;
+  }
+}

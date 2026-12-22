@@ -26,7 +26,10 @@ import {
   readControlsKey,
   withControlsOpen,
 } from '../../app/controlsGuide.js';
-import { getAccountPanelPointerKey } from '../../ui/state/accountIdentity.js';
+import {
+  completeAccountSignIn,
+  getAccountPanelPointerKey,
+} from '../../ui/state/accountIdentity.js';
 import type { AccountPanelButton, SignInFailureButton } from '../../ui/state/accountIdentity.js';
 import type { SignInFailure } from '../../app/accountState.js';
 import type { ControlsButton, ControlsKeyAction, ControlsPanel } from '../../app/controlsGuide.js';
@@ -57,8 +60,11 @@ export type RankingNotice = 'issueFailed' | 'rejected' | 'unknown';
 
 export type RecordStatus = 'checking' | 'none';
 
+export type GuestPlay = 'claimable' | 'unclaimable' | 'transferring' | 'none';
+
 export type ResultHover =
   | { readonly kind: 'difficulty'; readonly difficulty: Difficulty }
+  | { readonly kind: 'toast'; readonly toastId: number }
   | { readonly kind: 'toastClose'; readonly toastId: number }
   | ButtonHover<ResultButton>;
 
@@ -89,6 +95,7 @@ export interface ResultState {
   readonly rankingNotice: RankingNotice | null;
   readonly isGuestNoticeOpen: boolean;
   readonly recordStatus: RecordStatus;
+  readonly guestPlay: GuestPlay;
   readonly isRetryChartFixed: boolean;
   /** 순위 알림·게스트 안내와 따로 두고, 함께 열리면 실패 팝업이 위다. */
   readonly signInFailure: SignInFailure | 'none';
@@ -110,8 +117,10 @@ export function createResultState(
     controls: 'closed',
     rankingNotice: ranking.kind === 'issueFailed' ? 'issueFailed' : null,
     // 게스트 기록이 이 브라우저에 처음 저장된 판에서 한 번만 로그인을 권한다.
-    isGuestNoticeOpen: ranking.kind === 'local' && !isGuestNoticeShown,
+    isGuestNoticeOpen:
+      (ranking.kind === 'local' || ranking.kind === 'guest') && !isGuestNoticeShown,
     recordStatus: getInitialRecordStatus(ranking),
+    guestPlay: getInitialGuestPlay(ranking),
     isRetryChartFixed: report.kind === 'section',
     signInFailure: 'none',
     toasts: {
@@ -122,10 +131,24 @@ export function createResultState(
   };
 }
 
+function getInitialGuestPlay(ranking: ResultRanking): GuestPlay {
+  switch (ranking.kind) {
+    case 'guest':
+      return 'claimable';
+    case 'local':
+      return 'unclaimable';
+    case 'none':
+    case 'issueFailed':
+    case 'submitted':
+      return 'none';
+  }
+}
+
 function getInitialRecordStatus(ranking: ResultRanking): RecordStatus {
   switch (ranking.kind) {
     case 'submitted':
       return 'checking';
+    case 'guest':
     case 'local':
     case 'none':
     case 'issueFailed':
@@ -140,6 +163,7 @@ export function getProfileReturnRanking(state: ResultState, ranking: ResultRanki
       return ranking;
     case 'submitted':
       return state.recordStatus === 'checking' ? ranking : { kind: 'none' };
+    case 'guest':
     case 'none':
     case 'issueFailed':
       return { kind: 'none' };
@@ -218,6 +242,36 @@ export function unhoverToastClose(state: ResultState, toastId: number): ResultSt
 
 export function getHoveredToastId(state: ResultState): number | null {
   return state.hover?.kind === 'toastClose' ? state.hover.toastId : null;
+}
+
+function isToastHovered(state: ResultState, toastId: number): boolean {
+  return state.hover?.kind === 'toast' && state.hover.toastId === toastId;
+}
+
+export function hoverToast(state: ResultState, toastId: number): ResultState {
+  return isToastHovered(state, toastId)
+    ? state
+    : {
+        ...state,
+        hover: {
+          kind: 'toast',
+          toastId,
+        },
+      };
+}
+
+export function unhoverToast(state: ResultState, toastId: number): ResultState {
+  return isToastHovered(state, toastId)
+    ? {
+        ...state,
+        hover: null,
+      }
+    : state;
+}
+
+export function getHeldToastId(state: ResultState): number | null {
+  const { hover } = state;
+  return hover?.kind === 'toast' || hover?.kind === 'toastClose' ? hover.toastId : null;
 }
 
 export function getRetryTabAppearance(state: ResultState, difficulty: Difficulty): TabAppearance {
@@ -408,6 +462,27 @@ export function applyRankingSubmission(
   }
 }
 
+export function completeResultSignIn(state: ResultState): ResultState {
+  const signedIn = completeAccountSignIn(state);
+  switch (state.guestPlay) {
+    case 'claimable':
+      return {
+        ...signedIn,
+        guestPlay: 'transferring',
+        recordStatus: 'checking',
+      };
+    case 'unclaimable':
+      return {
+        ...withControlsOpen(signedIn, false),
+        guestPlay: 'none',
+        rankingNotice: 'issueFailed',
+      };
+    case 'transferring':
+    case 'none':
+      return signedIn;
+  }
+}
+
 export function closeGuestNotice(state: ResultState): ResultState {
   return {
     ...state,
@@ -434,6 +509,7 @@ export function dismissToast(state: ResultState, toastId: number): ResultState {
   }
   return {
     ...state,
+    hover: getHeldToastId(state) === toastId ? null : state.hover,
     toasts: {
       ...state.toasts,
       shown: shown.map((toast) =>
@@ -452,7 +528,7 @@ export function removeToast(state: ResultState, toastId: number): ResultState {
   return {
     ...state,
     // 사라진 알림은 POINTER_OUT 을 보내지 못하므로 그 닫기 hover 를 여기서 푼다.
-    hover: getHoveredToastId(state) === toastId ? null : state.hover,
+    hover: getHeldToastId(state) === toastId ? null : state.hover,
     toasts: admitWaiting({
       ...state.toasts,
       shown: state.toasts.shown.filter((toast) => toast.id !== toastId),
@@ -538,11 +614,8 @@ export type ResultRegion =
 type ResultReader = StateReader<ResultState>;
 
 const readRetryChart: ResultReader = (state) => state.retryChart;
-const readHoveredDifficulty: ResultReader = (state) => getHoveredDifficulty(state);
-const readHoveredToastId: ResultReader = (state) => getHoveredToastId(state);
 const readFocus: ResultReader = (state) => state.focus;
 const readShownToasts: ResultReader = (state) => state.toasts.shown;
-const readControlsOpen: ResultReader = (state) => isControlsPanelOpen(state);
 const readRetryHovered: ResultReader = (state) => isButtonHovered(state.hover, 'retry');
 const readRetryPressed: ResultReader = (state) => isButtonPressed(state.hover, 'retry');
 const readSongSelectHovered: ResultReader = (state) => isButtonHovered(state.hover, 'songSelect');
@@ -557,12 +630,12 @@ const readNoticeClosePressed: ResultReader = (state) => isButtonPressed(state.ho
 const REGION_SOURCES: Readonly<
   Record<Exclude<ResultRegion, 'menuFocusMotion'>, readonly ResultReader[]>
 > = {
-  tabs: [readRetryChart, readHoveredDifficulty],
+  tabs: [readRetryChart, getHoveredDifficulty],
   retryButton: [readRetryHovered, readRetryPressed, readFocus],
   songSelectButton: [readSongSelectHovered, readSongSelectPressed, readFocus],
   toasts: [readShownToasts],
-  toastClose: [readHoveredToastId, readShownToasts],
-  controls: [readControlsOpen],
+  toastClose: [getHoveredToastId, getHeldToastId, readShownToasts],
+  controls: [isControlsPanelOpen],
   controlsEntry: [readEntryHovered],
   accountButton: [(state) => getAccountPanelPointerKey(state.hover)],
   controlsClose: [readCloseHovered, readClosePressed],

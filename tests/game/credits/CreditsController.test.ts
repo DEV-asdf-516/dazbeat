@@ -309,7 +309,7 @@ describe('CreditsController button pointer', () => {
     expect(harness.leaveCount()).toBe(1);
   });
 
-  it.each(['contact', 'privacy'] as const)(
+  it.each(['terms', 'privacy'] as const)(
     'opens the %s link once with a click sound for over, down and up on it',
     (link) => {
       const harness = createHarness([]);
@@ -325,7 +325,7 @@ describe('CreditsController button pointer', () => {
     },
   );
 
-  it.each(['contact', 'privacy'] as const)(
+  it.each(['terms', 'privacy'] as const)(
     'does not open the %s link for an up that was pressed elsewhere',
     (link) => {
       const harness = createHarness([]);

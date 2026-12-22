@@ -3,10 +3,13 @@ import { AccountRejoinBlockedError } from '../../../src/data/account.js';
 import type { AuthUser } from '../../../src/data/account.js';
 import { parseNickname } from '../../../src/data/nickname.js';
 import type { Nickname } from '../../../src/data/nickname.js';
-import type { Notice } from '../../../src/data/notices.js';
+import type { MaintenanceWindow } from '../../../src/maintenance.js';
+import type { Notice, NoticeCursor, NoticePage } from '../../../src/data/notices.js';
+import type { FeedbackKind } from '../../../src/data/feedback.js';
 import type { AccountState } from '../../../src/game/app/accountState.js';
 import { isControlsHelpShown } from '../../../src/game/app/controlsGuide.js';
 import { MainController } from '../../../src/game/main/MainController.js';
+import { getChangedRegions } from '../../../src/game/main/state/mainMenu.js';
 import type { MainFocus, MainState } from '../../../src/game/main/state/mainMenu.js';
 import type { BrowserIdentity } from '../../../src/game/main/state/accelerationNotice.js';
 import {
@@ -69,9 +72,20 @@ interface Harness {
   dismissCount(): number;
   cancelSignInCount(): number;
   signOutCount(): number;
-  readonly published: Pending<readonly Notice[]>;
+  readonly published: Pending<NoticePage>;
+  readonly noticeLoads: { readonly after: NoticeCursor; readonly page: Pending<NoticePage> }[];
   readonly dismissedNoticeIds: (readonly string[])[];
   takeAutoOpenCount(): number;
+  readonly copiedTexts: string[];
+  readonly waits: Pending<void>[];
+  readonly maintenanceLoads: Pending<MaintenanceWindow | null>[];
+  readonly feedbackSends: FeedbackSend[];
+}
+
+interface FeedbackSend {
+  readonly kind: FeedbackKind;
+  readonly body: string;
+  readonly response: Pending<void>;
 }
 
 interface NoticeOptions {
@@ -85,7 +99,9 @@ interface NoticeBoardOptions {
   readonly dismissedIds?: ReadonlySet<string>;
   readonly isAutoOpenAvailable?: boolean;
   readonly contentHeightPx?: number;
+  readonly links?: readonly string[];
   readonly dismiss?: () => void;
+  readonly copyText?: (text: string) => Promise<void>;
 }
 
 const NOTICE_CONTENT_HEIGHT_PX = 1000;
@@ -113,9 +129,14 @@ function createHarness(
   let cancelSignInCount = 0;
   let signOutCount = 0;
   let dismissCount = 0;
-  const published = pending<readonly Notice[]>();
+  const published = pending<NoticePage>();
+  const noticeLoads: Harness['noticeLoads'][number][] = [];
   const dismissedNoticeIds: (readonly string[])[] = [];
   let takeAutoOpenCount = 0;
+  const copiedTexts: string[] = [];
+  const waits: Pending<void>[] = [];
+  const maintenanceLoads: Pending<MaintenanceWindow | null>[] = [];
+  const feedbackSends: FeedbackSend[] = [];
   const controller = new MainController(
     {
       getCurrentUser: restore,
@@ -147,7 +168,10 @@ function createHarness(
       playSound: (sound) => sounds.push(sound),
       activate: (item) => activated.push(item),
       isLeaving: () => isLeaving,
-      layoutNotices: () => board.contentHeightPx ?? NOTICE_CONTENT_HEIGHT_PX,
+      layoutNotices: () => ({
+        contentHeightPx: board.contentHeightPx ?? NOTICE_CONTENT_HEIGHT_PX,
+        links: board.links ?? [],
+      }),
     },
     {
       takeBootSoftwareRendering: () => notice.isSoftwareRendering ?? false,
@@ -160,6 +184,14 @@ function createHarness(
     },
     {
       published: published.promise,
+      loadMore: (after) => {
+        const page = pending<NoticePage>();
+        noticeLoads.push({
+          after,
+          page,
+        });
+        return page.promise;
+      },
       takeAutoOpen: () => {
         takeAutoOpenCount += 1;
         return board.isAutoOpenAvailable ?? true;
@@ -168,6 +200,31 @@ function createHarness(
       dismiss: (ids) => {
         dismissedNoticeIds.push(ids);
         board.dismiss?.();
+      },
+      copyText: (text) => {
+        copiedTexts.push(text);
+        return board.copyText?.(text) ?? Promise.resolve();
+      },
+      wait: () => {
+        const waited = pending<void>();
+        waits.push(waited);
+        return waited.promise;
+      },
+      loadMaintenanceWindow: () => {
+        const loaded = pending<MaintenanceWindow | null>();
+        maintenanceLoads.push(loaded);
+        return loaded.promise;
+      },
+    },
+    {
+      send: (kind, body) => {
+        const response = pending<void>();
+        feedbackSends.push({
+          kind,
+          body,
+          response,
+        });
+        return response.promise;
       },
     },
   );
@@ -192,8 +249,13 @@ function createHarness(
     cancelSignInCount: () => cancelSignInCount,
     signOutCount: () => signOutCount,
     published,
+    noticeLoads,
     dismissedNoticeIds,
     takeAutoOpenCount: () => takeAutoOpenCount,
+    copiedTexts,
+    waits,
+    maintenanceLoads,
+    feedbackSends,
   };
 }
 
@@ -269,18 +331,6 @@ describe('MainController', () => {
 
       expect(harness.shown).toEqual([GUEST]);
       expect(harness.refreshes).toHaveLength(0);
-    });
-
-    it('signs out and shows a guest without refreshing when restoring fails', () => {
-      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-      const harness = createHarness(() => {
-        throw new Error('Invalid users record user1: nickname');
-      });
-
-      expect(harness.signOutCount()).toBe(1);
-      expect(harness.shown).toEqual([GUEST]);
-      expect(harness.refreshes).toHaveLength(0);
-      error.mockRestore();
     });
 
     it('does not draw a late refresh result after closing', async () => {
@@ -400,18 +450,26 @@ describe('MainController', () => {
     it('cycles the guest focus order with one sound per move', () => {
       const harness = createHarness(() => null);
 
-      expect(cycle(harness, 5)).toEqual(['practice', 'settings', 'credits', 'youtube', 'play']);
-      expect(harness.focusSoundCount()).toBe(5);
+      expect(cycle(harness, 6)).toEqual([
+        'practice',
+        'settings',
+        'credits',
+        'feedback',
+        'youtube',
+        'play',
+      ]);
+      expect(harness.focusSoundCount()).toBe(6);
     });
 
     it('adds the profile before YouTube when signed in', () => {
       const harness = createHarness(() => USER);
 
-      expect(cycle(harness, 6)).toEqual([
+      expect(cycle(harness, 7)).toEqual([
         'practice',
         'settings',
         'credits',
         'profile',
+        'feedback',
         'youtube',
         'play',
       ]);
@@ -472,14 +530,20 @@ describe('MainController', () => {
 const H_KEY = {
   code: 'KeyH',
   repeat: false,
+  isComposing: false,
+  keyCode: 0,
 };
 const ESCAPE_KEY = {
   code: 'Escape',
   repeat: false,
+  isComposing: false,
+  keyCode: 0,
 };
 const DOWN_KEY = {
   code: 'ArrowDown',
   repeat: false,
+  isComposing: false,
+  keyCode: 0,
 };
 
 describe('MainController confirm', () => {
@@ -650,6 +714,8 @@ describe('MainController button pointer', () => {
 const ENTER_KEY = {
   code: 'Enter',
   repeat: false,
+  isComposing: false,
+  keyCode: 0,
 };
 
 describe('MainController acceleration notice', () => {
@@ -792,6 +858,8 @@ describe('MainController acceleration notice', () => {
 const UP_KEY = {
   code: 'ArrowUp',
   repeat: false,
+  isComposing: false,
+  keyCode: 0,
 };
 
 function latest(harness: Harness): MainState {
@@ -816,9 +884,20 @@ function makeNotice(id: string): Notice {
 }
 
 const NOTICES = [makeNotice('notice-b'), makeNotice('notice-a')];
+const NEXT_CURSOR: NoticeCursor = {
+  created: '2026-11-25 08:00:00.000Z',
+  recordId: 'notice-a',
+};
 
-async function arrive(harness: Harness, items: readonly Notice[] = NOTICES): Promise<void> {
-  harness.published.resolve(items);
+async function arrive(
+  harness: Harness,
+  items: readonly Notice[] = NOTICES,
+  next: NoticeCursor | null = null,
+): Promise<void> {
+  harness.published.resolve({
+    notices: items,
+    next,
+  });
   await flush();
 }
 
@@ -888,6 +967,7 @@ describe('MainController sign-in failure popup', () => {
     expect(failed.noticeBoard).toEqual({
       kind: 'open',
       scrollPx: 0,
+      copied: null,
     });
 
     expect(harness.controller.captureKey(DOWN_KEY)).toBe(true);
@@ -908,10 +988,13 @@ describe('MainController notices', () => {
       kind: 'ready',
       items: NOTICES,
       contentHeightPx: NOTICE_CONTENT_HEIGHT_PX,
+      links: [],
+      more: { kind: 'end' },
     });
     expect(latest(harness).noticeBoard).toEqual({
       kind: 'open',
       scrollPx: 0,
+      copied: null,
     });
     expect(harness.takeAutoOpenCount()).toBe(1);
   });
@@ -952,6 +1035,7 @@ describe('MainController notices', () => {
     expect(latest(harness).noticeBoard).toEqual({
       kind: 'open',
       scrollPx: 0,
+      copied: null,
     });
   });
 
@@ -995,6 +1079,7 @@ describe('MainController notices', () => {
     expect(latest(harness).noticeBoard).toEqual({
       kind: 'open',
       scrollPx: 0,
+      copied: null,
     });
     expect(harness.clickSoundCount()).toBe(clickSounds + 1);
 
@@ -1007,6 +1092,7 @@ describe('MainController notices', () => {
     expect(latest(harness).noticeBoard).toEqual({
       kind: 'open',
       scrollPx: 0,
+      copied: null,
     });
     expect(harness.activated).toEqual([]);
   });
@@ -1015,12 +1101,20 @@ describe('MainController notices', () => {
     const harness = createHarness(() => null, {}, { isAutoOpenAvailable: false });
     await arrive(harness);
 
-    const focuses = Array.from({ length: 6 }, () => {
+    const focuses = Array.from({ length: 7 }, () => {
       harness.controller.moveFocus('next');
       return latest(harness).focus;
     });
 
-    expect(focuses).toEqual(['practice', 'settings', 'credits', 'notice', 'youtube', 'play']);
+    expect(focuses).toEqual([
+      'practice',
+      'settings',
+      'credits',
+      'feedback',
+      'notice',
+      'youtube',
+      'play',
+    ]);
   });
 
   it.each([
@@ -1081,24 +1175,28 @@ describe('MainController notices', () => {
     expect(latest(harness).noticeBoard).toEqual({
       kind: 'open',
       scrollPx: 0,
+      copied: null,
     });
 
     expect(harness.controller.captureKey(DOWN_KEY)).toBe(true);
     expect(latest(harness).noticeBoard).toEqual({
       kind: 'open',
       scrollPx: NOTICE_SCROLL_STEP_PX,
+      copied: null,
     });
 
     harness.controller.scrollNoticeBoard(maxScrollPx * 2);
     expect(latest(harness).noticeBoard).toEqual({
       kind: 'open',
       scrollPx: maxScrollPx,
+      copied: null,
     });
 
     harness.controller.captureKey(UP_KEY);
     expect(latest(harness).noticeBoard).toEqual({
       kind: 'open',
       scrollPx: maxScrollPx - NOTICE_SCROLL_STEP_PX,
+      copied: null,
     });
   });
 
@@ -1111,5 +1209,459 @@ describe('MainController notices', () => {
     harness.controller.scrollNoticeBoard(NOTICE_SCROLL_STEP_PX);
 
     expect(latest(harness)).toBe(opened);
+  });
+
+  const maxScrollPx = NOTICE_CONTENT_HEIGHT_PX - NOTICE_VIEWPORT_HEIGHT_PX;
+
+  it('loads the next page once the board reaches the end and appends it in place', async () => {
+    const harness = createHarness(() => null);
+    await arrive(harness, NOTICES, NEXT_CURSOR);
+
+    harness.controller.scrollNoticeBoard(NOTICE_SCROLL_STEP_PX);
+    expect(harness.noticeLoads).toHaveLength(0);
+
+    harness.controller.scrollNoticeBoard(maxScrollPx);
+    harness.controller.scrollNoticeBoard(NOTICE_SCROLL_STEP_PX);
+    expect(harness.noticeLoads.map(({ after }) => after)).toEqual([NEXT_CURSOR]);
+
+    const older = makeNotice('notice-0');
+    requireDefined(harness.noticeLoads[0], 'Missing notice load', 0).page.resolve({
+      notices: [older],
+      next: null,
+    });
+    await flush();
+
+    expect(latest(harness).notices).toMatchObject({
+      kind: 'ready',
+      items: [...NOTICES, older],
+      more: { kind: 'end' },
+    });
+    expect(latest(harness).noticeBoard).toMatchObject({ scrollPx: maxScrollPx });
+    harness.controller.scrollNoticeBoard(NOTICE_SCROLL_STEP_PX);
+    expect(harness.noticeLoads).toHaveLength(1);
+  });
+
+  it('keeps the notices after a failed page and asks again on the next scroll', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const harness = createHarness(() => null);
+    await arrive(harness, NOTICES, NEXT_CURSOR);
+    harness.controller.scrollNoticeBoard(maxScrollPx);
+
+    requireDefined(harness.noticeLoads[0], 'Missing notice load', 0).page.reject(
+      new Error('offline'),
+    );
+    await flush();
+
+    expect(latest(harness).notices).toMatchObject({
+      items: NOTICES,
+      more: {
+        kind: 'ready',
+        cursor: NEXT_CURSOR,
+      },
+    });
+    harness.controller.scrollNoticeBoard(NOTICE_SCROLL_STEP_PX);
+    expect(harness.noticeLoads).toHaveLength(2);
+    expect(warn).toHaveBeenCalledOnce();
+    warn.mockRestore();
+  });
+});
+
+const ISSUES_URL = 'github.com/DEV-asdf-516/dazbeat/issues';
+const CONTACT_EMAIL = 'contact@example.com';
+const NOTICE_LINKS = [ISSUES_URL, CONTACT_EMAIL];
+
+describe('MainController maintenance', () => {
+  const maintenance: MaintenanceWindow = {
+    startsAtMs: Date.UTC(2026, 11, 3, 2, 0),
+    endsAtMs: Date.UTC(2026, 11, 3, 2, 30),
+  };
+
+  async function loadMaintenance(harness: Harness, loaded: MaintenanceWindow | null) {
+    requireDefined(harness.maintenanceLoads[0], 'Missing maintenance load').resolve(loaded);
+    await flush();
+  }
+
+  it('loads the maintenance window once on entry and keeps it in the state', async () => {
+    const harness = createHarness(() => null);
+
+    expect(harness.maintenanceLoads).toHaveLength(1);
+    expect(latest(harness).maintenance).toBeNull();
+    await loadMaintenance(harness, maintenance);
+
+    expect(harness.maintenanceLoads).toHaveLength(1);
+    expect(latest(harness).maintenance).toEqual(maintenance);
+  });
+
+  it('keeps no maintenance when none is loaded', async () => {
+    const harness = createHarness(() => null);
+    const renderCount = harness.states.length;
+
+    await loadMaintenance(harness, null);
+
+    expect(harness.states).toHaveLength(renderCount);
+    expect(latest(harness).maintenance).toBeNull();
+  });
+
+  it('ignores a maintenance window loaded after close', async () => {
+    const harness = createHarness(() => null);
+    const renderCount = harness.states.length;
+
+    harness.controller.close();
+    await loadMaintenance(harness, maintenance);
+
+    expect(harness.states).toHaveLength(renderCount);
+  });
+});
+
+describe('MainController notice links', () => {
+  it('copies the clicked link and shows the copied mark until the wait ends', async () => {
+    const harness = createHarness(() => null, {}, { links: NOTICE_LINKS });
+    await arrive(harness);
+    const clickSounds = harness.clickSoundCount();
+
+    click(harness, 'noticeLink:1');
+    await flush();
+
+    expect(harness.copiedTexts).toEqual([CONTACT_EMAIL]);
+    expect(harness.clickSoundCount()).toBe(clickSounds + 1);
+    expect(latest(harness).noticeBoard).toEqual({
+      kind: 'open',
+      scrollPx: 0,
+      copied: { link: 'noticeLink:1' },
+    });
+
+    requireDefined(harness.waits.at(-1), 'Missing wait', harness.waits.length).resolve();
+    await flush();
+
+    expect(latest(harness).noticeBoard).toEqual({
+      kind: 'open',
+      scrollPx: 0,
+      copied: null,
+    });
+  });
+
+  it('keeps the newer copied mark when an earlier wait ends', async () => {
+    const harness = createHarness(() => null, {}, { links: NOTICE_LINKS });
+    await arrive(harness);
+
+    click(harness, 'noticeLink:0');
+    await flush();
+    click(harness, 'noticeLink:1');
+    await flush();
+    requireDefined(harness.waits[0], 'Missing first wait', harness.waits.length).resolve();
+    await flush();
+
+    expect(latest(harness).noticeBoard).toEqual({
+      kind: 'open',
+      scrollPx: 0,
+      copied: { link: 'noticeLink:1' },
+    });
+  });
+
+  it('shows no copied mark when copying fails', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const harness = createHarness(
+      () => null,
+      {},
+      {
+        links: NOTICE_LINKS,
+        copyText: () => Promise.reject(new Error('NotAllowedError')),
+      },
+    );
+    await arrive(harness);
+
+    click(harness, 'noticeLink:0');
+    await flush();
+
+    expect(harness.copiedTexts).toEqual([ISSUES_URL]);
+    expect(latest(harness).noticeBoard).toEqual({
+      kind: 'open',
+      scrollPx: 0,
+      copied: null,
+    });
+    expect(warn).toHaveBeenCalledOnce();
+    warn.mockRestore();
+  });
+
+  it('releases the link hover and the copied mark when the board closes', async () => {
+    const harness = createHarness(() => null, {}, { links: NOTICE_LINKS });
+    await arrive(harness);
+
+    click(harness, 'noticeLink:0');
+    await flush();
+    harness.controller.captureKey(ESCAPE_KEY);
+
+    expect(latest(harness).noticeBoard).toEqual({ kind: 'closed' });
+    expect(latest(harness).hover).toBeNull();
+  });
+});
+
+function openFeedback(harness: Harness): void {
+  click(harness, 'feedback');
+}
+
+function sendCount(harness: Harness): number {
+  return harness.feedbackSends.length;
+}
+
+function lastSend(harness: Harness): FeedbackSend {
+  return requireDefined(harness.feedbackSends.at(-1), 'Missing feedback send', sendCount(harness));
+}
+
+describe('MainController feedback', () => {
+  it('opens an empty panel with the icon and plays the click sound', () => {
+    const harness = createHarness(() => null);
+
+    openFeedback(harness);
+
+    expect(latest(harness).feedbackPanel).toEqual({
+      kind: 'open',
+      selectedKind: null,
+      body: '',
+      phase: 'editing',
+    });
+    expect(harness.clickSoundCount()).toBe(1);
+    expect(harness.activated).toEqual([]);
+  });
+
+  it('opens the panel with Enter on the focused icon', () => {
+    const harness = createHarness(() => null);
+    harness.controller.moveFocus('previous');
+    harness.controller.moveFocus('previous');
+    expect(latest(harness).focus).toBe('feedback');
+
+    harness.controller.confirm();
+
+    expect(latest(harness).feedbackPanel.kind).toBe('open');
+    expect(harness.activated).toEqual([]);
+  });
+
+  it('does not send a blank body', () => {
+    const harness = createHarness(() => null);
+    openFeedback(harness);
+    harness.controller.changeFeedbackBody('  \n ');
+
+    click(harness, 'feedbackSend');
+
+    expect(sendCount(harness)).toBe(0);
+    expect(latest(harness).feedbackPanel).toMatchObject({ phase: 'editing' });
+  });
+
+  it('sends other when no kind is picked and passes the body as typed', () => {
+    const harness = createHarness(() => null);
+    openFeedback(harness);
+    harness.controller.changeFeedbackBody(' 롱노트가 끊겨요 ');
+
+    click(harness, 'feedbackSend');
+
+    expect(
+      harness.feedbackSends.map(({ kind, body }) => ({
+        kind,
+        body,
+      })),
+    ).toEqual([
+      {
+        kind: 'other',
+        body: ' 롱노트가 끊겨요 ',
+      },
+    ]);
+    expect(latest(harness).feedbackPanel).toMatchObject({ phase: 'sending' });
+  });
+
+  it('sends the picked kind and clears the pick when the same pill is pressed again', () => {
+    const harness = createHarness(() => null);
+    openFeedback(harness);
+    harness.controller.changeFeedbackBody('버그');
+
+    click(harness, 'feedbackKind:bug');
+    expect(latest(harness).feedbackPanel).toMatchObject({ selectedKind: 'bug' });
+    click(harness, 'feedbackKind:bug');
+    expect(latest(harness).feedbackPanel).toMatchObject({ selectedKind: null });
+    click(harness, 'feedbackKind:improvement');
+    click(harness, 'feedbackSend');
+
+    expect(lastSend(harness).kind).toBe('improvement');
+  });
+
+  it('does not send again or cancel while sending', () => {
+    const harness = createHarness(() => null);
+    openFeedback(harness);
+    harness.controller.changeFeedbackBody('내용');
+    click(harness, 'feedbackSend');
+    const closeSounds = harness.closeSoundCount();
+
+    click(harness, 'feedbackSend');
+    click(harness, 'feedbackCancel');
+    click(harness, 'feedbackBackdrop');
+    expect(harness.controller.captureKey(ESCAPE_KEY)).toBe(true);
+
+    expect(sendCount(harness)).toBe(1);
+    expect(latest(harness).feedbackPanel).toMatchObject({
+      kind: 'open',
+      phase: 'sending',
+    });
+    expect(harness.closeSoundCount()).toBe(closeSounds);
+  });
+
+  it('closes the panel and plays the thanks once after a successful send', async () => {
+    const harness = createHarness(() => null);
+    openFeedback(harness);
+    harness.controller.changeFeedbackBody('내용');
+    click(harness, 'feedbackSend');
+    const sending = latest(harness);
+
+    lastSend(harness).response.resolve();
+    await flush();
+
+    expect(latest(harness).feedbackPanel).toEqual({
+      kind: 'closed',
+      selectedKind: null,
+      body: '',
+    });
+    expect(latest(harness).hover).toBeNull();
+    expect(getChangedRegions(sending, latest(harness))).toContain('feedbackThanks');
+
+    openFeedback(harness);
+
+    expect(latest(harness).feedbackPanel).toMatchObject({
+      selectedKind: null,
+      body: '',
+    });
+  });
+
+  it('keeps the panel, the kind and the body in the failed phase after a failed send', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const harness = createHarness(() => null);
+    openFeedback(harness);
+    click(harness, 'feedbackKind:bug');
+    harness.controller.changeFeedbackBody('내용');
+    click(harness, 'feedbackSend');
+
+    lastSend(harness).response.reject(new Error('network'));
+    await flush();
+
+    expect(latest(harness).feedbackPanel).toEqual({
+      kind: 'open',
+      selectedKind: 'bug',
+      body: '내용',
+      phase: 'failed',
+    });
+    expect(getChangedRegions(null, latest(harness))).not.toContain('feedbackThanks');
+
+    click(harness, 'feedbackSend');
+    expect(sendCount(harness)).toBe(2);
+    warn.mockRestore();
+  });
+
+  it.each([
+    ['the body', (harness: Harness) => harness.controller.changeFeedbackBody('고친 내용')],
+    ['the kind', (harness: Harness) => click(harness, 'feedbackKind:other')],
+  ] as const)('clears the failure when %s changes', async (_name, change) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const harness = createHarness(() => null);
+    openFeedback(harness);
+    harness.controller.changeFeedbackBody('내용');
+    click(harness, 'feedbackSend');
+    lastSend(harness).response.reject(new Error('network'));
+    await flush();
+
+    change(harness);
+
+    expect(latest(harness).feedbackPanel).toMatchObject({ phase: 'editing' });
+    warn.mockRestore();
+  });
+
+  it('ignores a late result after the screen closes', async () => {
+    const harness = createHarness(() => null);
+    openFeedback(harness);
+    harness.controller.changeFeedbackBody('내용');
+    click(harness, 'feedbackSend');
+    const renders = harness.states.length;
+
+    harness.controller.close();
+    lastSend(harness).response.resolve();
+    await flush();
+
+    expect(harness.states).toHaveLength(renders);
+  });
+
+  it.each([
+    ['cancel button', (harness: Harness) => click(harness, 'feedbackCancel')],
+    ['outside click', (harness: Harness) => click(harness, 'feedbackBackdrop')],
+    ['Esc', (harness: Harness) => harness.controller.captureKey(ESCAPE_KEY)],
+  ] as const)('closes with the %s and reopens with the kept kind and body', (_name, cancel) => {
+    const harness = createHarness(() => null);
+    openFeedback(harness);
+    click(harness, 'feedbackKind:bug');
+    harness.controller.changeFeedbackBody('쓰던 내용');
+    const closeSounds = harness.closeSoundCount();
+
+    cancel(harness);
+
+    expect(latest(harness).feedbackPanel).toEqual({
+      kind: 'closed',
+      selectedKind: 'bug',
+      body: '쓰던 내용',
+    });
+    expect(latest(harness).hover).toBeNull();
+    expect(harness.closeSoundCount()).toBe(closeSounds + 1);
+    expect(sendCount(harness)).toBe(0);
+
+    openFeedback(harness);
+    expect(latest(harness).feedbackPanel).toEqual({
+      kind: 'open',
+      selectedKind: 'bug',
+      body: '쓰던 내용',
+      phase: 'editing',
+    });
+  });
+
+  it('keeps the panel open on Esc while composing', () => {
+    const harness = createHarness(() => null);
+    openFeedback(harness);
+
+    expect(
+      harness.controller.captureKey({
+        ...ESCAPE_KEY,
+        isComposing: true,
+      }),
+    ).toBe(true);
+    expect(
+      harness.controller.captureKey({
+        ...ESCAPE_KEY,
+        keyCode: 229,
+      }),
+    ).toBe(true);
+
+    expect(latest(harness).feedbackPanel.kind).toBe('open');
+  });
+
+  it('ignores the menu keys and H while open', () => {
+    const harness = createHarness(() => null);
+    openFeedback(harness);
+    const opened = latest(harness);
+
+    expect(
+      [DOWN_KEY, UP_KEY, ENTER_KEY, H_KEY].map((key) => harness.controller.captureKey(key)),
+    ).toEqual([true, true, true, true]);
+
+    expect(latest(harness)).toBe(opened);
+    expect(harness.activated).toEqual([]);
+  });
+
+  it('opens the notice board that arrives while open after the panel closes', async () => {
+    const harness = createHarness(() => null);
+    openFeedback(harness);
+
+    await arrive(harness);
+    expect(latest(harness).noticeBoard).toEqual({ kind: 'due' });
+
+    click(harness, 'feedbackCancel');
+
+    expect(latest(harness).noticeBoard).toEqual({
+      kind: 'open',
+      scrollPx: 0,
+      copied: null,
+    });
   });
 });

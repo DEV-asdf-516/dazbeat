@@ -5,20 +5,15 @@ routerAdd(
   '/api/dazbeat/leaderboards/{chartId}',
   (e) => {
     const { RANKING_REJECTIONS } = require(`${__hooks}/lib/ranking/dto.cjs`);
+    const { createContext } = require(`${__hooks}/lib/context.cjs`);
     const { loadLeaderboard } = require(`${__hooks}/lib/ranking/service.cjs`);
-    const { HTTP_STATUS } = require(`${__hooks}/lib/pbQuery.cjs`);
+    const { HTTP_STATUS } = require(`${__hooks}/lib/httpStatus.cjs`);
+    const fail = (status, code, message) => e.json(status, { status, code, message });
 
-    // superuser 의 e.auth 는 users 레코드가 아니라 순위에 오를 수 없다.
-    const userId = e.auth !== null && !e.hasSuperuserAuth() ? e.auth.id : null;
-    const load = loadLeaderboard(
-      { DynamicModel, arrayOf, dbx: $dbx },
-      e.app,
-      e.request.pathValue('chartId'),
-      userId,
-    );
+    const load = loadLeaderboard(createContext(e.app), e.request.pathValue('chartId'), e.auth);
     if (load.kind === 'notFound') {
       const { status, message } = RANKING_REJECTIONS.chart_not_found;
-      return e.json(status, { status, code: 'chart_not_found', message });
+      return fail(status, 'chart_not_found', message);
     }
     return e.json(HTTP_STATUS.ok, load.leaderboard);
   },
@@ -34,23 +29,23 @@ routerAdd(
       `${__hooks}/lib/ranking/dto.cjs`,
     );
     const { recordGuestPlayer } = require(`${__hooks}/lib/ranking/service.cjs`);
-    const { HTTP_STATUS } = require(`${__hooks}/lib/pbQuery.cjs`);
+    const { HTTP_STATUS } = require(`${__hooks}/lib/httpStatus.cjs`);
+    const fail = (status, code, message) => e.json(status, { status, code, message });
 
     if (e.auth !== null) {
       const { status, message } = RANKING_REJECTIONS.signed_in_player;
-      return e.json(status, { status, code: 'signed_in_player', message });
+      return fail(status, 'signed_in_player', message);
     }
     let chartRevision;
     try {
       chartRevision = parseGuestPlayerRevision(e.requestInfo().body);
     } catch (error) {
       if (error instanceof InvalidRankingRequestError) {
-        const { status } = RANKING_REJECTIONS[error.code];
-        return e.json(status, { status, code: error.code, message: error.message });
+        return fail(RANKING_REJECTIONS[error.code].status, error.code, error.message);
       }
       throw error;
     }
-    recordGuestPlayer({ Record, DynamicModel, arrayOf, dbx: $dbx }, e.app, {
+    recordGuestPlayer(e.app, {
       chart: e.request.pathValue('chartId'),
       chartRevision,
     });
@@ -60,7 +55,8 @@ routerAdd(
 );
 
 onRecordCreate((e) => {
+  const { createContext } = require(`${__hooks}/lib/context.cjs`);
   const { fillScoreChartFields } = require(`${__hooks}/lib/ranking/service.cjs`);
-  fillScoreChartFields({ DynamicModel, arrayOf, dbx: $dbx }, e.app, e.record);
+  fillScoreChartFields(createContext(e.app), e.record);
   e.next();
 }, 'scores');

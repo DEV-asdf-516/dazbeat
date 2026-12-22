@@ -147,7 +147,7 @@ export class CreditsController {
         this.screen.playSound('close');
         this.screen.leave();
         return;
-      case 'contact':
+      case 'terms':
       case 'privacy':
         this.apply(released);
         this.screen.playSound('click');

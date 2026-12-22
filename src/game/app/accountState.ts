@@ -102,15 +102,3 @@ export function completeRefresh(
 export function canOpenChartEditor(user: AuthUser | null): boolean {
   return user?.isEditor === true;
 }
-
-/** 세션 정리는 메인 화면의 복원 경로가 맡는다. */
-export function canCurrentUserOpenChartEditor(auth: Pick<AccountAuth, 'getCurrentUser'>): boolean {
-  let user: AuthUser | null;
-  try {
-    user = auth.getCurrentUser();
-  } catch (error) {
-    console.error('Failed to read signed-in user for chart editor', error);
-    return false;
-  }
-  return canOpenChartEditor(user);
-}

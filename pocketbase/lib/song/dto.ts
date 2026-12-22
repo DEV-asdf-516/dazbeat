@@ -1,13 +1,18 @@
 import { CHART_LEVELS, DIFFICULTIES, SONG_CATEGORIES } from '../../../src/data/songs.js';
 import type { SongCategory, SongLevelQuery, SongScope } from '../../../src/data/songs.js';
+import { countUnicodeCodePoints } from '../../../src/codePoints.js';
 import { HTTP_STATUS } from '../../../src/httpStatus.js';
+import { getField } from 'pb-query/jsvm';
+import type { NativeRecord, UnsafeRecords } from 'pb-query/jsvm';
+import { CHARTS, USERS } from '../../../src/pbSchema.js';
+import type { SongsRecord } from '../../../src/pbSchema.js';
+import { isInRange } from '../../../src/range.js';
 import { LANE_COUNTS } from '../../../src/rhythm/lanes.js';
 import type { Difficulty, LaneCount } from '../../../src/rhythm/types.js';
 import { isOneOf, isString } from '../../../src/typeGuards.js';
-import type { JsvmRecord } from '../jsvm.js';
+import { MAX_CURSOR_LENGTH, parseCursorValues } from '../cursor.js';
 
 const MAX_TITLE_LENGTH = 100;
-const MAX_CURSOR_LENGTH = 64;
 // 1~2 문자는 trigram 이 만들어지지 않아 FTS 로 찾을 수 없다.
 const MAX_PREFIX_LENGTH = 2;
 
@@ -78,14 +83,14 @@ export interface ChartRecord {
   readonly level: number;
 }
 
-export function parseChartRecord(fields: {
-  readonly song: string;
-  readonly difficulty: string;
-  readonly laneCount: number;
-  readonly data: string;
-  readonly level: number;
-}): ChartRecord {
-  const { difficulty, laneCount, level } = fields;
+export function parseChartRecord(
+  runtime: { toText(raw: unknown): string },
+  unsafe: UnsafeRecords,
+  record: NativeRecord<typeof CHARTS>,
+): ChartRecord {
+  const difficulty = getField(record, CHARTS.difficulty);
+  const laneCount = Math.trunc(getField(record, CHARTS.laneCount));
+  const level = getField(record, CHARTS.level);
   if (!isDifficulty(difficulty)) {
     throw new InvalidChartSaveError(
       'invalid_chart',
@@ -105,9 +110,11 @@ export function parseChartRecord(fields: {
     );
   }
   return {
-    ...fields,
+    song: getField(record, CHARTS.song),
     difficulty,
     laneCount,
+    data: runtime.toText(unsafe.getRaw(CHARTS, record, CHARTS.data)),
+    level,
   };
 }
 
@@ -119,6 +126,14 @@ export function parseBaseRevision(value: unknown): string {
     );
   }
   return value;
+}
+
+// superuser 의 e.auth 는 users 레코드가 아니라 isEditor 가 없다.
+export function canListUnpublishedSongs(
+  isSuperuser: boolean,
+  auth: NativeRecord<typeof USERS> | null,
+): boolean {
+  return isSuperuser || (auth !== null && getField(auth, USERS.isEditor));
 }
 
 export interface SongSearchInput {
@@ -170,9 +185,8 @@ function parseTitle(value: unknown): TitleSearch | null {
   }
   // 저장된 제목과 같은 NFC 로 맞춰야 조합형으로 입력한 검색어도 찾는다.
   const term = value.normalize('NFC').trim();
-  // 보조 평면 문자도 한 글자로 센다.
-  const termLength = Array.from(term).length;
-  if (termLength === 0 || termLength > MAX_TITLE_LENGTH) {
+  const termLength = countUnicodeCodePoints(term);
+  if (!isInRange(termLength, 1, MAX_TITLE_LENGTH)) {
     throw new InvalidSongSearchError(
       'invalid_request',
       `title must be 1 to ${MAX_TITLE_LENGTH} characters.`,
@@ -214,24 +228,20 @@ function parseScope(value: unknown, canListUnpublished: boolean): SongScope {
   return value;
 }
 
-function isCursorValue(value: unknown): value is string {
-  return isString(value) && value !== '' && value.length <= MAX_CURSOR_LENGTH;
-}
-
 function parseCursor(releasedOn: unknown, id: unknown): SongSearchCursor | null {
-  if (releasedOn === undefined && id === undefined) {
-    return null;
-  }
-  if (!isCursorValue(releasedOn) || !isCursorValue(id)) {
+  const cursor = parseCursorValues(releasedOn, id);
+  if (cursor === undefined) {
     throw new InvalidSongSearchError(
       'invalid_request',
       `afterReleasedOn and afterId must both be non-empty strings of at most ${MAX_CURSOR_LENGTH} characters.`,
     );
   }
-  return {
-    releasedOn,
-    id,
-  };
+  return cursor === null
+    ? null
+    : {
+        releasedOn: cursor.value,
+        id: cursor.id,
+      };
 }
 
 function parseLevel(
@@ -280,10 +290,28 @@ export interface SongSearchChart {
   readonly level: number;
 }
 
+export interface SongSearchItem extends Pick<
+  SongsRecord,
+  | 'id'
+  | 'key'
+  | 'title'
+  | 'category'
+  | 'releasedOn'
+  | 'youtubeVideoId'
+  | 'jacket'
+  | 'accentColor'
+  | 'constellation'
+  | 'gameStartMs'
+  | 'gameEndMs'
+  | 'previewStartMs'
+> {
+  readonly collectionId: string;
+  readonly collectionName: string;
+  readonly credit: unknown;
+  readonly charts: readonly SongSearchChart[];
+}
+
 export interface SongSearchPage {
-  /** 첫 페이지에서만 센다. */
-  readonly totalItems: number | null;
-  readonly songs: readonly JsvmRecord[];
-  readonly chartsBySong: ReadonlyMap<string, readonly SongSearchChart[]>;
+  readonly songs: readonly SongSearchItem[];
   readonly hasMore: boolean;
 }

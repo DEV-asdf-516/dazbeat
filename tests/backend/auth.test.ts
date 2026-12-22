@@ -6,6 +6,7 @@ import {
   deleteAccount,
   getCurrentUser,
   refreshCurrentUser,
+  restoreSession,
   signInWithGoogle,
   signOut,
 } from '../../src/backend/auth.js';
@@ -154,6 +155,43 @@ describe('getCurrentUser', () => {
   });
 });
 
+describe('restoreSession', () => {
+  it('clears a stored session whose record cannot be parsed and warns', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const pb = new PocketBase('http://pb.test');
+    pb.authStore.save(makeToken(nowSeconds() + 3600), {
+      ...USER_RECORD,
+      nickname: 7,
+    });
+
+    restoreSession(pb);
+
+    expect(pb.authStore.token).toBe('');
+    expect(getCurrentUser(pb)).toBeNull();
+    expect(warn).toHaveBeenCalledOnce();
+  });
+
+  it('keeps a valid stored session', () => {
+    const pb = new PocketBase('http://pb.test');
+    const storedToken = makeToken(nowSeconds() + 3600);
+    pb.authStore.save(storedToken, USER_RECORD);
+    const user = getCurrentUser(pb);
+
+    restoreSession(pb);
+
+    expect(pb.authStore.token).toBe(storedToken);
+    expect(getCurrentUser(pb)).toEqual(user);
+  });
+
+  it('leaves an empty store as a guest', () => {
+    const pb = new PocketBase('http://pb.test');
+
+    restoreSession(pb);
+
+    expect(getCurrentUser(pb)).toBeNull();
+  });
+});
+
 function jsonResponse(status: number, body: object): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -226,7 +264,7 @@ describe('refreshCurrentUser', () => {
     expect(getCurrentUser(pb)).toEqual(user);
   });
 
-  it('rejects when the refreshed record cannot be parsed', async () => {
+  it('clears the stored session and returns null when the refreshed record cannot be parsed', async () => {
     const pb = new PocketBase('http://pb.test');
     pb.authStore.save(makeToken(nowSeconds() + 3600), USER_RECORD);
     const invalidRecord = { ...USER_RECORD };
@@ -240,7 +278,9 @@ describe('refreshCurrentUser', () => {
       ),
     );
 
-    await expect(refreshCurrentUser(pb)).rejects.toThrow();
+    await expect(refreshCurrentUser(pb)).resolves.toBeNull();
+    expect(pb.authStore.token).toBe('');
+    expect(getCurrentUser(pb)).toBeNull();
   });
 
   it('rejects and leaves the store empty when signing out during the refresh', async () => {
@@ -314,6 +354,26 @@ describe('signInWithGoogle', () => {
     const user = await signInWithGoogle(pb, new EventTarget());
 
     expect(user?.isEditor).toBe(isEditor);
+  });
+
+  it('rejects and clears the stored session when the signed-in record cannot be parsed', async () => {
+    const pb = new PocketBase('http://pb.test');
+    const invalidRecord: RecordModel = {
+      ...USER_RECORD,
+      nickname: 42,
+    };
+    const response: RecordAuthResponse = {
+      token: makeToken(nowSeconds() + 3600),
+      record: invalidRecord,
+    };
+    pb.authStore.save(response.token, invalidRecord);
+    vi.spyOn(pb.collection('users'), 'authWithOAuth2').mockResolvedValue(response);
+
+    await expect(signInWithGoogle(pb, new EventTarget())).rejects.toThrow(
+      'Invalid users record user1: nickname',
+    );
+    expect(pb.authStore.token).toBe('');
+    expect(getCurrentUser(pb)).toBeNull();
   });
 
   it('rejects when the SDK rejects', async () => {

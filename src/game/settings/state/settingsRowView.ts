@@ -6,8 +6,15 @@ import { formatKeyCode, formatLaneCount } from '../../ui/state/format.js';
 import { requireDefined } from '../../../invariant.js';
 import type { SettingsRow } from './settingsAdjust.js';
 
+export const SCROLL_SPEED_MULTIPLIER_BASE_PX_PER_SECOND = 500;
+
 export function isChoiceRow(row: SettingsRow): boolean {
-  return row.kind === 'laneMode' || row.kind === 'mvMode' || row.kind === 'language';
+  return (
+    row.kind === 'scrollSpeedUnit' ||
+    row.kind === 'laneMode' ||
+    row.kind === 'mvMode' ||
+    row.kind === 'language'
+  );
 }
 
 export function formatRowValue(
@@ -21,8 +28,12 @@ export function formatRowValue(
       throw new Error(`Volume rows have no value text: ${row.field}`);
     case 'inputOffset':
       return `${settings.inputOffsetMs}ms`;
+    case 'scrollSpeedUnit':
+      throw new Error('Scroll speed unit rows have translated value text');
     case 'scrollSpeed':
-      return `${settings.scrollSpeedPxPerSecond}px/s`;
+      return settings.scrollSpeedUnit === 'pixel'
+        ? `${settings.scrollSpeedPxPerSecond}px/s`
+        : `x${(settings.scrollSpeedPxPerSecond / SCROLL_SPEED_MULTIPLIER_BASE_PX_PER_SECOND).toFixed(1)}`;
     case 'laneMode':
       return formatLaneCount(settings.laneMode);
     case 'mvMode':

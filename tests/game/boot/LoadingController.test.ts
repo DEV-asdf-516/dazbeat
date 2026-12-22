@@ -32,9 +32,7 @@ function createHarness() {
 }
 
 async function finishWait(waits: readonly { finish: () => void }[]): Promise<void> {
-  for (const { finish } of waits) {
-    finish();
-  }
+  waits.forEach(({ finish }) => finish());
   await Promise.resolve();
   await Promise.resolve();
 }

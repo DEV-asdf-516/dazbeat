@@ -1,4 +1,5 @@
 import Phaser from 'phaser';
+import { publicAssetUrl } from '../../../publicAsset.js';
 import type { LocalSave } from '../../../storage/LocalSave.js';
 import { getAudibleVolume } from '../../../storage/settings.js';
 import type { Settings } from '../../../storage/settings.js';
@@ -7,7 +8,10 @@ import { MENU_MUSIC_SCENE_KEYS } from '../../app/sceneRoutes.js';
 import { warnOnLoadError } from './textures/loadWarning.js';
 
 const MENU_MUSIC_KEY = 'bgm-main-menu';
-const MENU_MUSIC_URLS = ['/assets/audio/bgm/main-menu.ogg', '/assets/audio/bgm/main-menu.mp3'];
+const MENU_MUSIC_URLS = [
+  publicAssetUrl('/assets/audio/bgm/main-menu.ogg'),
+  publicAssetUrl('/assets/audio/bgm/main-menu.mp3'),
+];
 const MENU_MUSIC_LOOP_MARKER = 'loop';
 // 음원의 32마디 길이다. Chrome 은 Vorbis 끝의 인코더 패딩을 남긴 채 디코딩하므로,
 // 버퍼 길이대로 반복하면 이음새마다 그 패딩이 끼어든다.

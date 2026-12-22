@@ -5,8 +5,8 @@ import type {
   FinishedGameplayResult,
   LaneCount,
 } from '../../../../src/rhythm/types.js';
-import { recordApprovedPlay } from '../../achievement/service/grant.js';
-import type { JsvmApp, JsvmRuntime } from '../../jsvm.js';
+import type { JsvmContext } from 'pb-query/jsvm';
+import { applyPlayAchievements } from '../../achievement/service/grant.js';
 import { findScoreRecord, parseScoreRecord, saveBestScore } from '../../session/repository.js';
 
 export interface ApprovedPlay {
@@ -29,8 +29,7 @@ export interface ApprovedPlay {
 
 /** 호출자가 연 트랜잭션 안에서, 플레이의 자기 revision 에만 최고 점수와 도장, 업적을 반영한다. */
 export function applyApprovedPlay(
-  runtime: JsvmRuntime,
-  tx: JsvmApp,
+  tx: JsvmContext,
   play: ApprovedPlay,
 ): { readonly isNewBest: boolean; readonly newAchievements: readonly AchievementId[] } {
   const { userId, chart, chartRevision, result } = play;
@@ -45,11 +44,12 @@ export function applyApprovedPlay(
     const bestRecord = findScoreRecord(tx, key);
     if (bestRecord === undefined || result.score > parseScoreRecord(bestRecord)) {
       saveBestScore(
-        runtime,
         tx,
         {
           key,
           record: bestRecord,
+          difficulty: chart.difficulty,
+          laneCount: chart.laneCount,
         },
         result,
         play.achievedAtMs,
@@ -59,7 +59,7 @@ export function applyApprovedPlay(
   }
   return {
     isNewBest,
-    newAchievements: recordApprovedPlay(runtime, tx, {
+    newAchievements: applyPlayAchievements(tx, {
       userId,
       song: play.song,
       chart: {

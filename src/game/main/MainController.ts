@@ -1,5 +1,6 @@
-import type { AuthUser } from '../../data/account.js';
-import type { Notice } from '../../data/notices.js';
+import type { FeedbackKind } from '../../data/feedback.js';
+import type { MaintenanceWindow } from '../../maintenance.js';
+import type { Notice, NoticeCursor, NoticePage } from '../../data/notices.js';
 import {
   cancelSignIn,
   completeRefresh,
@@ -18,26 +19,48 @@ import {
 import { createAccelerationNotice } from './state/accelerationNotice.js';
 import type { BrowserIdentity } from './state/accelerationNotice.js';
 import {
+  FEEDBACK_KIND_OF_BUTTON,
+  cancelFeedbackPanel,
+  changeMainFeedbackBody,
   closeAccelerationNotice,
   closeMainSignInFailure,
   closeNoticeBoard,
+  completeMainFeedbackSend,
   createMainState,
+  failMainFeedbackSend,
+  expireNoticeLinkCopy,
   getNoticeIds,
+  getNoticeLinkText,
   hoverMainButton,
   isCurrentAccountAttempt,
+  markNoticeLinkCopied,
   moveMainFocus,
+  openFeedbackPanel,
   openNoticeBoard,
+  pickMainFeedbackKind,
   pressMainButton,
   readMainConfirm,
   readMainPopupKey,
+  receiveMaintenanceWindow,
   receiveNotices,
   releaseMainButton,
   scrollNoticeBoard,
+  getStartedNoticeRequest,
+  getAppendedNotices,
+  receiveMoreNotices,
+  failNoticeRequest,
+  startMainFeedbackSend,
   unhoverMainButton,
   withAccount,
 } from './state/mainMenu.js';
-import type { MainButton, MainFocus, MainState } from './state/mainMenu.js';
-import { NOTICE_SCROLL_STEP_PX, hasUnseenNotice } from './state/noticeBoard.js';
+import type { MainButton, MainFocus, MainKeyEvent, MainState } from './state/mainMenu.js';
+import {
+  NOTICE_LINK_COPIED_MS,
+  NOTICE_SCROLL_STEP_PX,
+  hasUnseenNotice,
+  isNoticeLinkButton,
+} from './state/noticeBoard.js';
+import type { NoticeLayout, NoticeLinkCopy, NoticeRequest } from './state/noticeBoard.js';
 import type { SoundEffect } from '../ui/view/soundEffects.js';
 import { DIRECTION_STEPS } from '../../range.js';
 import type { ListDirection } from '../../range.js';
@@ -45,10 +68,10 @@ import type { ListDirection } from '../../range.js';
 export interface MainScreen {
   render(previous: MainState | null, next: MainState): void;
   playSound(sound: SoundEffect): void;
-  activate(item: Exclude<MainFocus, 'notice'>): void;
+  activate(item: Exclude<MainFocus, 'notice' | 'feedback'>): void;
   isLeaving(): boolean;
   /** 공지 창 안에 글을 배치하고 내용 높이를 돌려준다. */
-  layoutNotices(items: readonly Notice[]): number;
+  layoutNotices(items: readonly Notice[]): NoticeLayout;
 }
 
 export interface AccelerationNoticePorts {
@@ -61,11 +84,19 @@ export interface AccelerationNoticePorts {
 
 export interface NoticePorts {
   /** 부팅 때 시작한 불러오기. 실패는 빈 목록으로 끝나 거절하지 않는다. */
-  readonly published: Promise<readonly Notice[]>;
+  readonly published: Promise<NoticePage>;
+  loadMore(after: NoticeCursor): Promise<NoticePage>;
   /** 이번 부팅에 아직 자동으로 열지 않았으면 처음 부를 때만 true 다. */
   takeAutoOpen(): boolean;
   loadDismissedIds(): ReadonlySet<string>;
   dismiss(ids: readonly string[]): void;
+  copyText(text: string): Promise<void>;
+  wait(delayMs: number): Promise<void>;
+  loadMaintenanceWindow(): Promise<MaintenanceWindow | null>;
+}
+
+export interface FeedbackPorts {
+  send(kind: FeedbackKind, body: string): Promise<void>;
 }
 
 // 닫힌 뒤에는 입력과 늦은 로그인·갱신 결과를 받지 않는다.
@@ -79,8 +110,9 @@ export class MainController {
     private readonly screen: MainScreen,
     private readonly accelerationNotice: AccelerationNoticePorts,
     private readonly notices: NoticePorts,
+    private readonly feedback: FeedbackPorts,
   ) {
-    const account = this.restoreAccount();
+    const account = createAccountState(this.auth.getCurrentUser());
     const notice = createAccelerationNotice({
       isSoftwareRendering: accelerationNotice.takeBootSoftwareRendering(),
       isDismissed: accelerationNotice.isDismissed(),
@@ -99,18 +131,25 @@ export class MainController {
     if (state.account.kind === 'signedIn') {
       this.refresh(state.account);
     }
-    void this.notices.published.then((items) => {
+    void this.notices.published.then((page) => {
       const current = this.open;
-      if (current === null || items.length === 0) {
+      if (current === null || page.notices.length === 0) {
         return;
       }
-      const contentHeightPx = this.screen.layoutNotices(items);
+      const layout = this.screen.layoutNotices(page.notices);
       // 열 수 없을 때 차례를 쓰지 않도록 takeAutoOpen 을 맨 뒤에 부른다.
       const isAutoOpenDue =
         !this.screen.isLeaving() &&
-        hasUnseenNotice(items, this.notices.loadDismissedIds()) &&
+        hasUnseenNotice(page.notices, this.notices.loadDismissedIds()) &&
         this.notices.takeAutoOpen();
-      this.apply(receiveNotices(current, items, contentHeightPx, isAutoOpenDue));
+      this.apply(receiveNotices(current, page, layout, isAutoOpenDue));
+    });
+    void this.notices.loadMaintenanceWindow().then((maintenance) => {
+      const current = this.open;
+      if (current === null) {
+        return;
+      }
+      this.apply(receiveMaintenanceWindow(current, maintenance));
     });
   }
 
@@ -213,6 +252,50 @@ export class MainController {
         this.apply(closeNoticeBoard(released));
         this.screen.playSound('close');
         return;
+      case 'feedback':
+        this.apply(openFeedbackPanel(released));
+        this.screen.playSound('click');
+        return;
+      case 'feedbackKind:bug':
+      case 'feedbackKind:improvement':
+      case 'feedbackKind:other':
+        this.apply(pickMainFeedbackKind(released, FEEDBACK_KIND_OF_BUTTON[button]));
+        this.screen.playSound('click');
+        return;
+      case 'feedbackCancel':
+      case 'feedbackBackdrop': {
+        const cancelled = cancelFeedbackPanel(released);
+        this.apply(cancelled);
+        if (cancelled !== released) {
+          this.screen.playSound('close');
+        }
+        return;
+      }
+      case 'feedbackSend': {
+        const started = startMainFeedbackSend(released);
+        if (started.sending === null) {
+          this.apply(released);
+          return;
+        }
+        this.apply(started.state);
+        this.screen.playSound('click');
+        void this.feedback.send(started.sending.kind, started.sending.body).then(
+          () => {
+            const current = this.open;
+            if (current !== null) {
+              this.apply(completeMainFeedbackSend(current));
+            }
+          },
+          (error: unknown) => {
+            const current = this.open;
+            if (current !== null) {
+              console.warn('Failed to send feedback', error);
+              this.apply(failMainFeedbackSend(current));
+            }
+          },
+        );
+        return;
+      }
       case 'account':
         this.screen.playSound('click');
         // 씬 전환 중에는 계정 로그인·로그아웃도 시작하지 않는다.
@@ -260,11 +343,38 @@ export class MainController {
             return;
         }
         return;
-      default:
+      default: {
         this.apply(released);
         this.screen.playSound('click');
-        this.screen.activate(button);
+        if (!isNoticeLinkButton(button)) {
+          this.screen.activate(button);
+          return;
+        }
+        const text = getNoticeLinkText(released, button);
+        if (text === undefined) {
+          return;
+        }
+        const copy: NoticeLinkCopy = { link: button };
+        this.notices.copyText(text).then(
+          () => {
+            const copied = this.open;
+            if (copied === null) {
+              return;
+            }
+            this.apply(markNoticeLinkCopied(copied, copy));
+            void this.notices.wait(NOTICE_LINK_COPIED_MS).then(() => {
+              const current = this.open;
+              if (current !== null) {
+                this.apply(expireNoticeLinkCopy(current, copy));
+              }
+            });
+          },
+          (error: unknown) => {
+            console.warn('Failed to copy notice link', error);
+          },
+        );
         return;
+      }
     }
   }
 
@@ -289,7 +399,7 @@ export class MainController {
     }
   }
 
-  captureKey(event: Pick<KeyboardEvent, 'code' | 'repeat'>): boolean {
+  captureKey(event: MainKeyEvent): boolean {
     const state = this.open;
     if (state === null) {
       return false;
@@ -313,6 +423,10 @@ export class MainController {
         this.apply(closeAccelerationNotice(state));
         this.screen.playSound('close');
         return true;
+      case 'cancelFeedbackPanel':
+        this.apply(cancelFeedbackPanel(state));
+        this.screen.playSound('close');
+        return true;
       case 'block':
         return true;
       case 'pass':
@@ -334,13 +448,25 @@ export class MainController {
       return;
     }
     const confirmed = readMainConfirm(state);
-    if (confirmed.kind === 'openNoticeBoard') {
-      this.apply(confirmed.state);
-      this.screen.playSound('click');
-    } else {
-      this.screen.playSound('click');
-      this.screen.activate(confirmed.item);
+    switch (confirmed.kind) {
+      case 'openNoticeBoard':
+      case 'openFeedbackPanel':
+        this.apply(confirmed.state);
+        this.screen.playSound('click');
+        return;
+      case 'activate':
+        this.screen.playSound('click');
+        this.screen.activate(confirmed.item);
+        return;
     }
+  }
+
+  changeFeedbackBody(text: string): void {
+    const state = this.open;
+    if (state === null) {
+      return;
+    }
+    this.apply(changeMainFeedbackBody(state, text));
   }
 
   close(): void {
@@ -348,19 +474,6 @@ export class MainController {
       this.auth.cancelSignIn();
     }
     this.state = { kind: 'closed' };
-  }
-
-  /** 저장된 세션을 해석하지 못해도 인증은 플레이에 필요 없으므로 세션을 지우고 Guest 로 둔다. */
-  private restoreAccount(): AccountState {
-    let user: AuthUser | null;
-    try {
-      user = this.auth.getCurrentUser();
-    } catch (error) {
-      console.error('Failed to restore signed-in user', error);
-      this.auth.signOut();
-      return createAccountState(null);
-    }
-    return createAccountState(user);
   }
 
   // 갱신 실패는 서버가 세션을 거절한 것이 아니므로 저장된 로그인 상태를 그대로 둔다.
@@ -393,5 +506,29 @@ export class MainController {
     }
     this.state = next;
     this.screen.render(previous, next);
+    const request = getStartedNoticeRequest(previous, next);
+    if (request !== null) {
+      this.loadMoreNotices(request);
+    }
+  }
+
+  private loadMoreNotices(request: NoticeRequest): void {
+    void this.notices.loadMore(request.after).then(
+      (page) => {
+        const current = this.open;
+        if (current === null) {
+          return;
+        }
+        const items = getAppendedNotices(request, page);
+        this.apply(receiveMoreNotices(current, items, this.screen.layoutNotices(items), page.next));
+      },
+      (error: unknown) => {
+        console.warn('Failed to load more notices', error);
+        const current = this.open;
+        if (current !== null) {
+          this.apply(failNoticeRequest(current, request));
+        }
+      },
+    );
   }
 }

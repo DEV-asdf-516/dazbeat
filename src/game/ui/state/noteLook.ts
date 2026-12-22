@@ -18,7 +18,6 @@ export const HOLD_CONTACT = {
   alpha: 0.55,
 } as const;
 export const HIT_SQUASH = {
-  tapScaleX: 1.4,
   holdScaleX: 1.2,
   scaleY: 0.5,
 } as const;

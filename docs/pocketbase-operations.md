@@ -1,6 +1,6 @@
 # PocketBase 운영 문서
 
-dazbeat 의 곡·채보·랭킹 데이터를 담는 PocketBase 의 개발 환경, 운영(PocketHost) 배포, 보안 설정, 백업·복구 절차를 정리한다. 이 문서의 운영 작업은 운영 계정을 가진 저장소 소유자가 직접 수행한다. 문서에는 비밀값(관리자 이메일·토큰·비밀번호·S3 키)을 적지 않으며, 예시의 `<...>` 는 실행할 때 실제 값으로 바꾼다.
+dazbeat 의 곡·채보·랭킹 데이터를 담는 PocketBase 의 개발 환경, 운영 배포 때 PocketBase 쪽에서 할 일, 보안 설정, 백업·복구 절차를 정리한다. 운영 서버(Vultr, Caddy, Docker Compose) 구축과 배포 명령은 [서버 배포 가이드](deployment.md)를 따른다. 이 문서의 운영 작업은 운영 계정을 가진 저장소 소유자가 직접 수행한다. 문서에는 비밀값(관리자 이메일·토큰·비밀번호·S3 키)을 적지 않으며, 예시의 `<...>` 는 실행할 때 실제 값으로 바꾼다.
 
 ## 운영 원본 정책
 
@@ -113,7 +113,7 @@ dazbeat 의 곡·채보·랭킹 데이터를 담는 PocketBase 의 개발 환경
 
 ### 로컬 Google 로그인
 
-Google OAuth 클라이언트 값은 DB 에만 저장되므로 데이터 폴더 `pocketbase/pb_data/` 를 새로 만들면 함께 사라진다. 그래서 로컬에서는 `.env` 에 두고 `pocketbase/pb_hooks/googleAuth.pb.js` 가 서버가 켜질 때마다 users 컬렉션의 Google provider 를 그 값으로 맞춘다. 값이 같으면 저장하지 않고, 변수가 없으면(PocketHost) 관리 UI 의 설정을 그대로 둔다.
+Google OAuth 클라이언트 값은 DB 에만 저장되므로 데이터 폴더 `pocketbase/pb_data/` 를 새로 만들면 함께 사라진다. 그래서 로컬에서는 `.env` 에 두고 `pocketbase/pb_hooks/googleAuth.pb.js` 가 서버가 켜질 때마다 users 컬렉션의 Google provider 를 그 값으로 맞춘다. 값이 같으면 저장하지 않고, 변수가 없으면 관리 UI 의 설정을 그대로 둔다. 운영 서버도 같은 두 변수를 `/etc/dazbeat/.env` 에서 받는다([서버 배포 가이드](deployment.md) 6.3절).
 
 1. Google Cloud Console 의 OAuth 클라이언트(웹 애플리케이션) 승인된 리디렉션 URI 에 `http://127.0.0.1:8090/api/oauth2-redirect` 를 넣는다.
 2. 그 클라이언트의 ID 와 보안 비밀을 `.env` 의 `DAZBEAT_GOOGLE_CLIENT_ID`, `DAZBEAT_GOOGLE_CLIENT_SECRET` 에 넣는다.
@@ -122,21 +122,23 @@ Google OAuth 클라이언트 값은 DB 에만 저장되므로 데이터 폴더 `
 
 통합 테스트(`npm run test:integration`)는 Docker 를 쓰지 않는다. `pocketbase/Dockerfile` 의 `PB_VERSION` 과 같은 버전의 PocketBase 바이너리를 내려받아 임시 데이터 디렉터리로 띄운다.
 
-## PocketHost 배포
+## 운영 배포
 
-### 버전 확인
+### 버전
 
-PocketHost 인스턴스의 PocketBase 버전은 `pocketbase/Dockerfile` 의 `PB_VERSION` 과 같은 minor(현재 0.40.x)여야 한다. 배포 전마다 PocketHost 대시보드에서 인스턴스 버전을 확인한다. 사용자 정의 바이너리나 별도 Node 프로세스는 전제로 하지 않는다.
+운영 PocketBase 는 `pocketbase/Dockerfile` 의 `PB_VERSION` 으로 서버에서 이미지를 빌드하므로 버전을 따로 맞추지 않는다. 버전을 올릴 때는 `PB_VERSION` 을 바꾸고 통합 테스트(`npm run test:integration`)를 돌린 뒤 배포한다.
 
-### 절차
+### 배포가 PocketBase 에 하는 일
 
-1. **빌드**: 배포할 커밋에서 `npm ci` 후 `npm run build:hooks` 를 실행해 `pocketbase/pb_hooks/lib/` 의 서버 번들을 만든다.
-2. **수동 백업**: 관리 UI Settings › Backups 에서 백업을 만들고 zip 을 내려받는다(아래 "백업·복구"). 마이그레이션·hook 배포 전에는 반드시 한다.
-3. **SFTP 업로드**: PocketHost 의 SFTP 로 저장소의 `pocketbase/pb_migrations/` 와 `pocketbase/pb_hooks/`(빌드된 `lib/` 포함)를 인스턴스의 `pb_migrations/`, `pb_hooks/` 에 올린다. rate limit 마이그레이션 두 개(`1791532400_enable_dazbeat_rate_limits.js`, `1792121900_relax_play_session_ip_rate_limits.js`)는 한 묶음으로 다룬다. `1791532400` 이 이미 적용된 인스턴스는 이번 배포에서 `1792121900` 을 함께 올린다. `1791532400` 을 아직 보류 중이면 둘 다 빼고 올렸다가 "클라이언트 IP 와 요청 제한" 의 "배포 순서" 5단계에서 함께 올린다. 아직 적용하지 않은 마이그레이션은 파일 이름 순서로 적용되므로, `1792121900` 만 먼저 올리면 나중에 올린 `1791532400` 이 dazbeat 규칙을 10 요청 / 60초로 다시 덮는다.
-4. **재시작**: PocketHost 대시보드에서 인스턴스를 재시작한다. 새 마이그레이션은 시작할 때 적용된다.
-5. **점검**: 관리 UI Logs 에 hook 로드·마이그레이션 오류가 없는지 보고, 아래 "Origin 허용 목록과 CORS" 의 브라우저 점검과 GitHub Pages 에서의 로그인·곡 조회·랭킹 제출을 확인한다. 관리 UI 에서 `charts` 레코드의 `revision` 이 채워져 있는지도 본다.
+배포 명령(`npm run deploy -- <test|production> <runId>`)과 종료 코드는 [서버 배포 가이드](deployment.md) 8절을 따른다. PocketBase 쪽에서는 다음이 일어난다.
 
-서버와 클라이언트를 함께 바꾸는 배포는 서버(마이그레이션·hook·`npm run build:hooks` 산출물)를 위 절차로 먼저 배포하고, 그 뒤 클라이언트를 배포한다. 세션 채보 스냅샷(아래 "세션 채보 스냅샷")을 들이는 배포에서는 다음을 지킨다.
+1. **빌드**: GitHub Actions `build` 워크플로가 `pb_migrations`, `pb_hooks`(빌드된 `lib/` 포함)를 릴리스 묶음에 담는다.
+2. **백업**: 활성화 스크립트(`deploy/activate.sh`)가 이전 PocketBase 를 멈추고 `pb_data` 를 `/var/lib/dazbeat/backups/<시각>-<릴리스>/` 로 복사한다. 첫 배포에는 이전 릴리스가 없어 백업하지 않는다.
+3. **적용**: 새 릴리스의 `pb_migrations`, `pb_hooks` 로 PocketBase 를 다시 띄운다. 아직 적용하지 않은 마이그레이션은 시작할 때 파일 이름 순서로 적용된다.
+4. **점검과 되돌림**: 사이트 점검이 실패하면 이전 릴리스로 되돌리고, 마이그레이션 목록이 바뀐 배포였다면 2단계 백업으로 `pb_data` 도 되돌린다.
+5. **사람 점검**: SSH 터널로 관리 UI(`http://127.0.0.1:8090/_/`) Logs 에 hook 로드·마이그레이션 오류가 없는지, `charts` 레코드의 `revision` 이 채워져 있는지 본다.
+
+서버와 클라이언트는 한 릴리스로 함께 배포된다. 세션 채보 스냅샷(아래 "세션 채보 스냅샷")을 들이는 배포에서는 다음을 지킨다.
 
 - 마이그레이션 `1792122000_add_play_sessions_chart_data.js` 는 적용 순간의 `play_sessions` 행을 모두 지운다. 그때 플레이 중이던 판은 제출 때 `404 session_not_found` 로 랭킹 없이 끝난다.
 - 새 서버 + 이전 클라이언트는 발급 API 계약이 같아 동작한다. 이전 클라이언트는 발급 `409` 때 재조회하지 않고 랭킹 없이 진행한다.
@@ -146,7 +148,7 @@ PocketHost 인스턴스의 PocketBase 버전은 `pocketbase/Dockerfile` 의 `PB_
 
 ### 동작
 
-PocketHost 에서는 PocketBase 의 `serve --origins` 를 바꿀 수 없어 기본값 `*` 로 남는다. 대신 `pb_hooks/origins.pb.js` 의 전역 미들웨어가 PocketBase 기본 CORS 처리보다 먼저 Origin 을 검사한다. 이것이 PocketHost 에서 실제로 지원되는 동등 경로다.
+PocketBase 의 `serve --origins` 는 기본값 `*` 로 둔다(`deploy/compose.yml`, `docker-compose.yml` 모두 지정하지 않는다). 대신 `pb_hooks/origins.pb.js` 의 전역 미들웨어가 PocketBase 기본 CORS 처리보다 먼저 Origin 을 검사한다. 운영 게임은 Caddy 가 API 와 같은 도메인에서 서빙하므로 정상 요청은 같은 Origin 이다.
 
 - Origin 헤더 없음 → 통과(이 요청은 API Rules·인증·rate limit 이 보호한다).
 - Origin 이 `DAZBEAT_ALLOWED_ORIGINS`(쉼표 구분, 정확 일치)에 있음 → 통과하고 PocketBase 기본 CORS 가 허용 헤더를 붙인다.
@@ -154,26 +156,22 @@ PocketHost 에서는 PocketBase 의 `serve --origins` 를 바꿀 수 없어 기�
 - 그 밖의 Origin(`null` 포함) → preflight 와 실제 요청 모두 `403` `{"status":403,"code":"origin_not_allowed",...}`, CORS 허용 헤더 없음.
 - 허용 목록이 비었거나 설정되지 않았으면 교차 Origin 요청을 모두 거절한다.
 
-### Secret 설정
+### 허용 Origin 설정
 
-PocketHost 대시보드의 인스턴스 Secret 에 아래 값을 넣고 인스턴스를 재시작한다. 경로 `/dazbeat/` 는 Origin 에 들어가지 않는다. 운영에 `*` 를 넣지 않는다.
+운영 서버에서는 `deploy/compose.yml` 이 `DAZBEAT_ALLOWED_ORIGINS` 를 `https://${DAZBEAT_SITE_ADDRESS}` 로 만들어 넘긴다. 따로 넣는 값은 없고, 도메인을 바꾸면 `/etc/dazbeat/.env` 의 `DAZBEAT_SITE_ADDRESS` 만 바꾼다. 운영에 `*` 를 넣지 않는다.
 
-`DAZBEAT_ALLOWED_ORIGINS` 는 `.env` 에서 읽히지 않는 서버 전용 배포 변수라 `.env.example` 에 넣지 않는다. `.env.example` 은 클라이언트(Vite)·시드가 `.env` 에서 읽는 변수만 담고, 이 변수의 이름·값은 이 문서와 `docker-compose.yml`(로컬)에서만 관리한다.
-
-```text
-DAZBEAT_ALLOWED_ORIGINS=https://dev-asdf-516.github.io
-```
+`DAZBEAT_ALLOWED_ORIGINS` 는 `.env` 에서 읽히지 않는 서버 전용 변수라 `.env.example` 에 넣지 않는다. 로컬 값은 `docker-compose.yml` 에 있다.
 
 ### 브라우저 점검
 
-1. 허용 Origin: `https://dev-asdf-516.github.io/dazbeat/` 를 열어 Google 로그인, 곡 목록 조회, 한 곡 완주 후 랭킹 제출이 되는지 확인한다. 개발자 도구 Network 에서 PocketBase 응답에 `Access-Control-Allow-Origin` 헤더가 있고, 제출 실패를 뜻하는 `console.warn` 이 없는지 본다.
-2. 비허용 Origin: 다른 사이트(예: `https://example.com`) 탭의 개발자 도구 콘솔에서 `fetch('<인스턴스 URL>/api/collections/songs/records')` 를 실행해 CORS 오류로 실패하고, Network 에서 응답이 `403` 인지 확인한다.
-3. 관리 UI(`<인스턴스 URL>/_/`) 로그인이 계속 되는지 확인한다.
+1. 허용 Origin: `https://<도메인>/` 을 열어 Google 로그인, 곡 목록 조회, 한 곡 완주 후 랭킹 제출이 되는지 확인한다. 개발자 도구 Network 에서 `/api/` 응답에 `403` 이 없고, 제출 실패를 뜻하는 `console.warn` 이 없는지 본다.
+2. 비허용 Origin: 다른 사이트(예: `https://example.com`) 탭의 개발자 도구 콘솔에서 `fetch('https://<도메인>/api/collections/songs/records')` 를 실행해 CORS 오류로 실패하고, Network 에서 응답이 `403` 인지 확인한다.
+3. SSH 터널로 연 관리 UI(`http://127.0.0.1:8090/_/`) 로그인이 계속 되는지 확인한다. 공개 도메인의 `/_/` 는 OAuth 완료 페이지만 보인다.
 
 보조 확인으로 curl 을 쓸 수 있다. 응답이 `403` 이고 `Access-Control-Allow-Origin` 헤더가 없어야 한다.
 
 ```sh
-curl -i -X OPTIONS '<인스턴스 URL>/api/collections/songs/records' \
+curl -i -X OPTIONS 'https://<도메인>/api/collections/songs/records' \
   -H 'Origin: https://example.com' \
   -H 'Access-Control-Request-Method: GET'
 ```
@@ -184,10 +182,6 @@ curl -i -X OPTIONS '<인스턴스 URL>/api/collections/songs/records' \
 
 | 위치                                          | 대상                            | 제한                |
 | --------------------------------------------- | ------------------------------- | ------------------- |
-| PocketHost 엣지                               | IP 당                           | 50 요청 / 10초      |
-| PocketHost 엣지                               | IP 당                           | 1,000 요청 / 1시간  |
-| PocketHost 엣지                               | 인스턴스당                      | 10,000 요청 / 1시간 |
-| PocketHost 엣지                               | IP 당 동시 연결                 | 15                  |
 | PocketBase `*:auth`                           | 로그인·인증(Google OAuth2 포함) | 2 요청 / 3초        |
 | PocketBase `*:create`                         | 레코드 생성                     | 20 요청 / 5초       |
 | PocketBase `/api/batch`                       | 배치 요청                       | 3 요청 / 1초        |
@@ -196,9 +190,10 @@ curl -i -X OPTIONS '<인스턴스 URL>/api/collections/songs/records' \
 | PocketBase `POST /api/dazbeat/play/` | 결과 제출(접두 일치)            | 30 요청 / 60초      |
 | PocketBase 발급 hook                          | 사용자당 세션 발급              | 20 발급 / 60초      |
 
+- 앞단의 Caddy(`deploy/Caddyfile`)에는 요청 제한이 없다. Cloudflare 쪽 제한은 이 저장소에서 관리하지 않는다.
 - PocketBase 내장 limiter 의 규칙은 마이그레이션 `1791532400_enable_dazbeat_rate_limits.js` 가 관리한다. 같은 label 의 규칙은 값을 덮고 다른 label 은 보존한다. down 은 두 dazbeat 규칙을 지우고 limiter 를 끈다. 두 dazbeat 규칙의 값은 이어지는 완화 마이그레이션 `1792121900_relax_play_session_ip_rate_limits.js` 가 10 요청에서 30 요청 / 60초로 바꾼다. 이 마이그레이션은 두 dazbeat label 만 바꾸고 다른 규칙과 limiter 켜짐 여부·제외 IP 는 그대로 두며, down 은 두 label 을 10 요청 / 60초로 되돌린다.
 - 정상 플레이 1판의 PocketBase 요청은 아래 "요청 수와 채보 캐시" 표처럼 0~4건이고(접속 때 곡·채보 목록 2건 별도), 위 제한 안에 들어간다.
-- 초과하면 `429` 를 받는다. PocketBase 내장 limiter 의 `429` 는 PocketBase 표준 JSON 이고 `Retry-After` 가 없다. PocketHost 엣지의 `429` 에는 `Retry-After` 가 있다. 게임 클라이언트는 `429` 를 `rate_limited` 로 `console.warn` 에 남기고 자동 재시도하지 않으며, 그 판은 랭킹 없이 끝난다(로컬 기록은 유지).
+- 초과하면 `429` 를 받는다. PocketBase 내장 limiter 의 `429` 는 PocketBase 표준 JSON 이고 `Retry-After` 가 없다. 게임 클라이언트는 `429` 를 `rate_limited` 로 `console.warn` 에 남기고 자동 재시도하지 않으며, 그 판은 랭킹 없이 끝난다(로컬 기록은 유지).
 
 ### 사용자 단위 세션 발급 제한
 
@@ -206,7 +201,7 @@ IP 제한과 별도로 발급 hook(`pb_hooks/playSessions.pb.js`)이 로그인 �
 
 - **윈도**: 20회 / 60초 고정 윈도다. 윈도는 그 사용자의 첫 발급 시각부터 60초이고, 지나면 다음 발급 시각에서 새 윈도가 시작된다.
 - **카운트 대상**: 세션이 실제로 발급된 요청만 센다. 비로그인(`401`), `invalid_request`·`chart_not_found`·`chart_changed`, 한도 초과로 거절된 요청은 세지 않는다.
-- **저장소**: 서버 전용 컬렉션 `play_session_quotas`(마이그레이션 `1792121800_create_play_session_quotas.js`). 모든 API rule 이 비어 superuser 와 hook 만 읽고 쓴다. 사용자당 1행을 제자리에서 갱신하므로 행 수는 사용자 수를 넘지 않는다. DB 에 있으므로 인스턴스 재시작·휴면 뒤에도 유지되고, 사용자를 지우면 함께 지워진다. 판정·기록은 세션 교체와 같은 트랜잭션 안에서 하므로 동시 요청으로도 한도를 넘지 않는다.
+- **저장소**: 서버 전용 컬렉션 `play_session_quotas`(마이그레이션 `1792121800_create_play_session_quotas.js`). 모든 API rule 이 비어 superuser 와 hook 만 읽고 쓴다. 사용자당 1행을 제자리에서 갱신하므로 행 수는 사용자 수를 넘지 않는다. DB 에 있으므로 컨테이너를 다시 만들어도 유지되고, 사용자를 지우면 함께 지워진다. 판정·기록은 세션 교체와 같은 트랜잭션 안에서 하므로 동시 요청으로도 한도를 넘지 않는다.
 - **IP 제한과의 관계**: IP 제한을 대체하지 않고 그 위에 더한다. 내장 limiter 가 먼저 평가되므로 사용자 단위로 거절된 요청도 IP 버킷을 쓴다. 클라이언트 IP 판정과 무관하게 동작하므로, 아래 "실제 IP 를 얻지 못할 때" 처럼 내장 limiter 를 쓰지 않는 경우에도 유지된다.
 - **응답**: 초과하면 `429` `{"status":429,"code":"session_rate_limited",...}` 와 윈도가 끝날 때까지 남은 초를 담은 `Retry-After` 헤더를 돌려준다. 게임은 자동 재시도하지 않고 그 판을 랭킹 없이 진행한다(로컬 기록은 유지).
 - **결과 제출**: 결과 제출 hook 은 첫 요청이 리플레이 전에 세션을 소비(삭제)하고, 소비한 요청만 리플레이한 뒤 별도 트랜잭션에서 최고 기록을 갱신한다. 그래서 세션 하나당 리플레이는 최대 1회이고, 사용자당 리플레이 수는 위 발급 한도를 넘지 않는다. 결과 제출에는 사용자 단위 제한을 따로 두지 않는다. 같은 세션을 다시 제출하면 리플레이 없이 `404 session_not_found` 다.
@@ -243,32 +238,31 @@ IP 제한과 별도로 발급 hook(`pb_hooks/playSessions.pb.js`)이 로그인 �
 | 비로그인, 같은 채보 반복                      | 1                                                   | 0                                                             |
 | 에디터 채보 열기 / 저장                       | 1 / 1 (새 채보면 곡 조회 +1)                        | 같다                                                          |
 
-PocketHost 한도는 인스턴스당 10,000 요청 / 1시간, IP 당 1,000 요청 / 1시간이고, 요금제를 올려도 인스턴스 한도는 늘지 않는다. 한 접속에서 같은 채보를 20판 하는 로그인 사용자는 캐시 전 접속 2 + 20 × 3 = 62 요청에서 접속 2 + 3 + 19 × 2 = 43 요청이 되어, 같은 인스턴스 한도로 약 1.4~1.5배의 사용자를 받는다.
+한 접속에서 같은 채보를 20판 하는 로그인 사용자는 캐시 전 접속 2 + 20 × 3 = 62 요청에서 접속 2 + 3 + 19 × 2 = 43 요청이 된다.
 
-실측 절차(운영 PocketHost 배포 뒤):
-
-1. `curl -i '<인스턴스 URL>/api/collections/songs/records'` 응답에서 `X-PocketHost-RateLimit-*` 헤더를 확인한다. 헤더의 정확한 이름·의미는 실측 때 본 그대로 이 절에 기록한다.
-2. 로그인한 브라우저에서 같은 채보를 두 번 플레이하고, 개발자 도구 Network 탭에서 두 번째 판에 `charts/records/<id>` 요청이 없고 세션 발급·결과 제출만 있는지 확인한다.
+실측: 로그인한 브라우저에서 같은 채보를 두 번 플레이하고, 개발자 도구 Network 탭에서 두 번째 판에 `charts/records/<id>` 요청이 없고 세션 발급·결과 제출만 있는지 확인한다.
 
 ### IP 기준 제한의 전제
 
-PocketBase 내장 limiter 는 클라이언트 IP 단위로 버킷을 나눈다. 로그인 사용자 단위 버킷은 없고, 같은 IP 의 다른 사용자는 같은 버킷을 쓴다. trusted proxy 를 설정하지 않으면 `X-Forwarded-For` 를 무시하고 접속 IP 를 쓰므로, PocketHost 뒤에서는 모든 사용자가 프록시 IP 하나의 버킷을 나눠 쓰게 될 수 있다. 그래서 rate limit 마이그레이션은 실제 클라이언트 IP 를 확인한 뒤에만 배포한다.
+PocketBase 내장 limiter 는 클라이언트 IP 단위로 버킷을 나눈다. 로그인 사용자 단위 버킷은 없고, 같은 IP 의 다른 사용자는 같은 버킷을 쓴다. trusted proxy 를 설정하지 않으면 접속 IP 를 쓰므로, Caddy 뒤에서는 모든 사용자가 Caddy 컨테이너 IP 하나의 버킷을 나눠 쓴다. Caddy 는 Cloudflare 가 보낸 `CF-Connecting-IP` 로 클라이언트 IP 를 정하고(`deploy/caddy/production.servers.caddy`), 그 값을 `X-Real-IP` 로 PocketBase 에 넘긴다(`deploy/Caddyfile`).
 
 ### 배포 순서
 
-1. **hooks 배포**: rate limit 마이그레이션 두 개(`1791532400`, `1792121900`) 없이 "PocketHost 배포" 절차로 `pb_hooks` 와 나머지 마이그레이션을 배포한다.
-2. **IP 헤더 확인**: superuser 토큰으로 진단 라우트를 호출한다. 일반 사용자 토큰은 `403`, 토큰 없음은 `401` 이다.
+rate limit 마이그레이션 두 개(`1791532400_enable_dazbeat_rate_limits.js`, `1792121900_relax_play_session_ip_rate_limits.js`)는 릴리스에 항상 함께 들어 있어, 첫 배포에서 limiter 가 바로 켜진다. 그래서 trusted proxy 설정 전까지는 모든 사용자가 한 버킷을 쓴다. 첫 배포 직후, 운영 주소를 알리기 전에 아래를 끝낸다.
+
+1. **첫 배포**: [서버 배포 가이드](deployment.md) 8절로 배포한다.
+2. **IP 헤더 확인**: 관리자 PC 에서 공개 도메인으로 진단 라우트를 호출한다. SSH 터널(`127.0.0.1:8090`)로 부르면 Caddy 를 거치지 않아 `X-Real-IP` 가 비므로 이 확인에 쓰지 않는다. superuser 토큰이 필요하고, 일반 사용자 토큰은 `403`, 토큰 없음은 `401` 이다.
 
    ```sh
-   curl -s '<인스턴스 URL>/api/dazbeat/diagnostics/client-ip' \
+   curl -s 'https://<도메인>/api/dazbeat/diagnostics/client-ip' \
      -H 'Authorization: <superuser 토큰>'
    ```
 
-   응답은 `{"remoteIP", "realIP", "headers": {"X-Forwarded-For", "X-Real-IP", "CF-Connecting-IP", "X-PocketHost-Client-IP"}}` 이고 없는 헤더는 빈 문자열이다. 호출한 PC 의 공인 IP 와 같은 값이 어느 헤더에 오는지 확인한다.
+   응답은 `{"remoteIP", "realIP", "headers": {"X-Forwarded-For", "X-Real-IP", "CF-Connecting-IP"}}` 이고 없는 헤더는 빈 문자열이다. `X-Real-IP` 가 호출한 PC 의 공인 IP 인지 확인한다.
 
-3. **trusted proxy 설정**: 관리 UI Settings › Application 의 trusted proxy(User IP proxy headers)에 2단계에서 찾은 헤더 이름을 넣는다. `X-Forwarded-For` 처럼 여러 IP 가 이어지는 헤더라면 맨 왼쪽 IP 사용 여부를 그 헤더 값의 순서에 맞춰 정한다.
-4. **판정 IP 재확인**: 진단 라우트를 다시 호출해 `realIP` 가 호출한 PC 의 공인 IP 인지 확인한다. 가능하면 다른 네트워크(예: 휴대폰 테더링)에서도 호출해 `realIP` 가 달라지는지 본다.
-5. **rate limit 마이그레이션 배포**: `1791532400_enable_dazbeat_rate_limits.js` 와 `1792121900_relax_play_session_ip_rate_limits.js` 를 함께 SFTP 로 올리고 인스턴스를 재시작한다. 하나만 올리지 않는다("PocketHost 배포" 3단계). 관리 UI Settings › Rate limits 에서 limiter 가 켜져 있고 위 표의 규칙이 들어갔는지, 두 dazbeat 규칙이 30 요청 / 60초인지 확인한다.
+3. **trusted proxy 설정**: SSH 터널로 연 관리 UI Settings › Application 의 trusted proxy(User IP proxy headers)에 `X-Real-IP` 를 넣는다.
+4. **판정 IP 재확인**: 2단계 호출을 다시 해 `realIP` 가 호출한 PC 의 공인 IP 인지 확인한다. 가능하면 다른 네트워크(예: 휴대폰 테더링)에서도 호출해 `realIP` 가 달라지는지 본다.
+5. **규칙 확인**: 관리 UI Settings › Rate limits 에서 limiter 가 켜져 있고 위 표의 규칙이 들어갔는지, 두 dazbeat 규칙이 30 요청 / 60초인지 확인한다.
 
 ### 429 측정
 
@@ -277,7 +271,7 @@ IP 규칙은 같은 IP 에서 테스트 계정을 바꿔 가며 실제 채보의
 ```sh
 for i in $(seq 1 31); do
   if [ "$i" -le 20 ]; then token='<테스트 계정 1 토큰>'; else token='<테스트 계정 2 토큰>'; fi
-  curl -s -w " %{http_code}\n" -X POST '<인스턴스 URL>/api/dazbeat/play' \
+  curl -s -w " %{http_code}\n" -X POST 'https://<도메인>/api/dazbeat/play' \
     -H "Authorization: $token" \
     -H 'Content-Type: application/json' \
     -d '{"chartId":"<채보 id>","chartRevision":"<채보 revision>"}'
@@ -290,7 +284,7 @@ done
 
 ### 실제 IP 를 얻지 못할 때
 
-진단 라우트의 어느 헤더에도 실제 클라이언트 IP 가 오지 않거나 4단계에서 `realIP` 가 실제 IP 가 되지 않으면, 운영에서 PocketBase 내장 limiter 를 쓰지 않는다. rate limit 마이그레이션 두 개(`1791532400`, `1792121900`)를 모두 올리지 않고(이미 적용됐다면 관리 UI Settings › Rate limits 에서 limiter 를 끈다) PocketHost 엣지 제한만 남긴다. 이 경우 내장 rate limit 은 "적용 안 됨"으로 보고한다. 사용자 단위 발급 제한(20회/60초)은 클라이언트 IP 판정과 무관한 hook 의 제한이라 이 경우에도 그대로 동작한다. 사용자당 활성 세션은 유일 인덱스로 1개로 묶여 있어 세션 행 수는 여전히 제한된다.
+진단 라우트의 어느 헤더에도 실제 클라이언트 IP 가 오지 않거나 4단계에서 `realIP` 가 실제 IP 가 되지 않으면, 운영에서 PocketBase 내장 limiter 를 쓰지 않는다. 마이그레이션은 이미 적용돼 있으므로 관리 UI Settings › Rate limits 에서 limiter 를 끈다. 이때 IP 단위 요청 제한은 남지 않는다. 이 경우 내장 rate limit 은 "적용 안 됨"으로 보고한다. 사용자 단위 발급 제한(20회/60초)은 클라이언트 IP 판정과 무관한 hook 의 제한이라 이 경우에도 그대로 동작한다. 사용자당 활성 세션은 유일 인덱스로 1개로 묶여 있어 세션 행 수는 여전히 제한된다.
 
 ## 업적과 프로필
 
@@ -416,14 +410,14 @@ done
 
 1. `openssl rand -hex 32` 로 키(64자 hex)를 만든다. 키는 서버 전용 비밀값이라 저장소·문서·로그에 적지 않는다.
 2. 로컬: `.env` 에 두 변수를 넣고 `docker compose up -d` 로 컨테이너를 다시 만든다(`restart` 는 바뀐 환경변수를 읽지 않는다). `docker-compose.yml` 이 `.env` 에서 받아 넘긴다.
-3. PocketHost: 인스턴스 Secret 에 두 변수를 넣고 인스턴스를 재시작한다.
+3. 운영 서버: `/etc/dazbeat/.env` 에 두 변수를 넣고 컨테이너를 다시 만든다(`docker compose -p dazbeat -f /srv/dazbeat/current/deploy/compose.yml --env-file /etc/dazbeat/.env up -d --force-recreate`, [서버 배포 가이드](deployment.md) 12절과 같은 명령).
 4. 키 없이 띄우거나 키가 짧거나 은퇴 목록에 짧은 항목이 있으면 모든 Google 로그인과 계정 삭제가 `503 rejoin_block_unavailable` 이다. 차단 확인 없이 가입시키지 않기 위한 의도된 안전 실패다.
 
 ### 키 회전
 
 1. 새 키를 만든다.
 2. 지금의 현재 키를 `DAZBEAT_REJOIN_BLOCK_HMAC_RETIRED_KEYS` 에 더하고, 새 키를 `DAZBEAT_REJOIN_BLOCK_HMAC_KEY` 에 넣는다.
-3. 재시작한다. 이후 새 차단 행은 새 키의 `keyId` 로 저장되고, 옛 키로 막힌 계정은 은퇴 키로 계속 막힌다.
+3. 컨테이너를 다시 만든다(위 "키 생성과 설정" 3단계). 이후 새 차단 행은 새 키의 `keyId` 로 저장되고, 옛 키로 막힌 계정은 은퇴 키로 계속 막힌다.
 4. 은퇴 키는 그 키의 `keyId` 행이 하나라도 남아 있는 한 계속 보관한다. 원래 Google ID 를 보관하지 않으므로 옛 행을 새 키로 다시 계산하는 절차는 없다.
 
 ### 키 분실과 복구
@@ -433,9 +427,9 @@ done
 
 ### 배포 순서
 
-1. 위 "PocketHost 배포" 절차로 서버(마이그레이션, 훅, `npm run build:hooks` 산출물)를 올리기 전에 Secret 두 변수를 넣는다. Secret 없이 서버를 올리면 그 사이 모든 Google 로그인이 `503` 이다.
-2. 재시작 뒤 관리 UI 에서 `deleted_account_identities` 컬렉션과 users 의 두 규칙을 확인한다.
-3. 그 뒤 클라이언트를 배포한다. 이전 클라이언트는 계정 삭제 진입점이 없을 뿐 그대로 동작한다.
+1. 이 기능이 든 릴리스를 배포하기 전에 `/etc/dazbeat/.env` 에 두 변수를 넣는다. 변수 없이 배포하면 그 사이 모든 Google 로그인이 `503` 이다.
+2. 배포 뒤 관리 UI 에서 `deleted_account_identities` 컬렉션과 users 의 두 규칙을 확인한다.
+3. 클라이언트는 같은 릴리스에 들어 있다. 브라우저에 남은 이전 클라이언트는 계정 삭제 진입점이 없을 뿐 그대로 동작한다.
 4. 마이그레이션 down 은 차단 컬렉션을 지우고 users 두 규칙을 원래 값으로 되돌린다. 규칙이 예상과 다르면 추측해서 고치지 않고 실패한다.
 
 ### 운영 적용 전 승인 필요 항목
@@ -459,12 +453,10 @@ done
 
 ### 배포 순서
 
-1. 수동 백업을 만들고 내려받는다("백업·복구").
-2. `npm run build:hooks` 로 서버 번들을 만든다.
-3. 마이그레이션(`1794016800_add_play_reviews.js`, `1794016900_review_existing_plays.js`, `1794362400_add_review_note.js`)과 hook 을 올리고 재시작한다("PocketHost 배포" 절차). 서버를 먼저 배포한다.
-4. 클라이언트를 배포한다.
+1. 마이그레이션(`1794016800_add_play_reviews.js`, `1794016900_review_existing_plays.js`, `1794362400_add_review_note.js`)이 든 릴리스를 배포한다("운영 배포"). 활성화 스크립트가 적용 전에 `pb_data` 를 백업한다.
+2. 서버와 클라이언트는 한 릴리스로 함께 바뀐다.
 
-3 과 4 사이에는 옛 클라이언트가 새 제출 응답(`bestScore` 없음, `review` 추가)을 읽지 못해 "기록 저장 확인 불가" 안내를 띄울 수 있다. 기록 자체는 서버에 저장된다. 이 창을 짧게 하려고 서버 배포 직후 클라이언트를 배포한다.
+배포 직후 새로고침하지 않은 브라우저에서는 옛 클라이언트가 새 제출 응답(`bestScore` 없음, `review` 추가)을 읽지 못해 "기록 저장 확인 불가" 안내를 띄울 수 있다. 기록 자체는 서버에 저장된다.
 
 ### 이관 확인
 
@@ -508,29 +500,30 @@ PocketBase 대시보드(`<서버 URL>/_/`)에 superuser 로 로그인해 `play_r
 
 운영 PocketBase 의 DB(`songs`, `charts`, `scores`, `play_sessions`, `users` 등)와 업로드 파일 스토리지(재킷)가 원본이다. 백업은 `pb_data` 의 DB 와 업로드 파일을 함께 담아야 한다.
 
-### 주 백업: PocketBase 내장 백업
+### 배포 백업
 
-- 관리 UI Settings › Backups 에서 자동 백업을 켠다.
+배포할 때마다 활성화 스크립트가 PocketBase 를 멈추고 `pb_data` 전체(DB 와 `storage`)를 서버의 `/var/lib/dazbeat/backups/<시각>-<릴리스>/pb_data` 로 복사한다("운영 배포"). 같은 서버 디스크에 있으므로 서버를 잃으면 함께 사라진다. 자동 삭제하지 않으므로 크기를 보고 직접 정리한다([서버 배포 가이드](deployment.md) 11절).
+
+### 외부 백업: PocketBase 내장 백업
+
+서버 밖 사본은 PocketBase 내장 백업으로 만든다. Vultr Auto Backups 는 끈다([서버 배포 가이드](deployment.md) 2절).
+
+- SSH 터널로 연 관리 UI Settings › Backups 에서 자동 백업을 켠다.
   - cron: 매일 1회, `0 18 * * *`(UTC, 03:00 KST)
   - 보존: 14개
-- 저장 위치는 호스트 외부의 S3 호환 스토리지를 권장한다(PocketHost 문서도 S3 를 권장한다). S3 키는 관리 UI 에만 입력하고 저장소·문서에 적지 않는다.
+- 저장 위치는 서버 밖의 S3 호환 스토리지로 한다. S3 키는 관리 UI 에만 입력하고 저장소·문서에 적지 않는다.
 - 업로드 파일 자체를 S3 에 두는 구성이면 내장 백업 zip 에 업로드 파일이 빠진다. 그 경우 버킷의 버전 관리·복제를 따로 켠다.
-
-### 보조 백업
-
-- PocketHost 의 일일 백업(PocketHost 가 운영, 보존 기간 비공개).
-- 수동: 인스턴스를 끈 뒤 SFTP 로 `pb_data` 전체(DB 와 `storage`)를 내려받는다.
 
 ### 담당과 주기
 
 - 담당자는 저장소 소유자(운영 계정 보유자)다.
-- 마이그레이션·hook 배포·운영 데이터 변경 전에는 반드시 수동 백업을 만들고 내려받는다.
-- PocketHost 인스턴스가 휴면 중이면 예약 백업이 실패할 수 있으므로 월 1회 백업 목록을 확인한다.
+- 배포가 아닌 운영 데이터 변경(관리 UI 에서 대량 수정, 직접 SQL) 전에는 관리 UI Settings › Backups 에서 수동 백업을 만들고 내려받는다.
+- 월 1회 S3 의 백업 목록에 최근 백업이 있는지 확인한다.
 
 ### 복구
 
-- 관리 UI Settings › Backups 에서 백업 zip 을 복원한다.
-- 또는 인스턴스를 끈 상태에서 SFTP 로 `pb_data` 를 백업본으로 교체한 뒤 다시 켠다.
+- 배포 백업으로 되돌리기: [서버 배포 가이드](deployment.md) 11절 절차로 PocketBase 를 멈추고 `pb_data` 를 백업 폴더의 사본으로 바꾼 뒤 다시 띄운다.
+- 외부 백업으로 되돌리기: 관리 UI Settings › Backups 에서 백업 zip 을 복원한다.
 
 ### 복구 검증
 
@@ -555,14 +548,12 @@ PocketBase 가 주기적으로 돌리는 `PRAGMA optimize` 는 그 연결에서 
 
 아래 항목은 운영 계정이 있어야 해서 자동화할 수 없다. 수행하기 전에는 완료로 표시하지 않는다.
 
-- [ ] PocketHost 인스턴스 PocketBase 버전이 `PB_VERSION` 과 같은 minor(0.40.x)인지 확인
-- [ ] Secret `DAZBEAT_ALLOWED_ORIGINS=https://dev-asdf-516.github.io` 적용과 인스턴스 재시작
-- [ ] 실제 브라우저에서 GitHub Pages 의 Google 로그인·곡 조회·랭킹 제출 확인
+- [ ] 실제 브라우저에서 운영 도메인의 Google 로그인·곡 조회·랭킹 제출 확인
 - [ ] 비허용 웹 Origin 에서 브라우저 요청이 거부되는지 확인
-- [ ] 진단 라우트로 클라이언트 IP 전달 헤더 확인, trusted proxy 설정과 `realIP` 재확인
-- [ ] rate limit 마이그레이션 `1791532400` 과 `1792121900` 을 같은 배포에서 함께 올렸는지 확인(따로 먼저 올린 `1792121900` 은 나중에 적용된 `1791532400` 이 10 요청으로 되돌린다. "PocketHost 배포" 3단계). 관리 UI Settings › Rate limits 에서 두 dazbeat 규칙이 30 요청 / 60초인지 본다
-- [ ] rate limit 마이그레이션 배포 후 운영 429 측정(사용자 단위 `session_rate_limited` 포함, 또는 내장 limiter "적용 안 됨" 보고)
-- [ ] 운영 PocketHost 에서 요청 수·`X-PocketHost-RateLimit-*` 실측("요청 수와 채보 캐시" 실측 절차)
-- [ ] 자동 백업 설정(cron·보존·S3)과 복구 검증
+- [ ] 공개 도메인으로 진단 라우트를 불러 `X-Real-IP` 확인, trusted proxy `X-Real-IP` 설정과 `realIP` 재확인("배포 순서")
+- [ ] 관리 UI Settings › Rate limits 에서 두 dazbeat 규칙이 30 요청 / 60초인지 확인
+- [ ] 운영 429 측정(사용자 단위 `session_rate_limited` 포함, 또는 내장 limiter "적용 안 됨" 보고)
+- [ ] 같은 채보 반복 플레이 때 채보 요청이 없는지 실측("요청 수와 채보 캐시")
+- [ ] 외부 자동 백업 설정(cron·보존·S3)과 복구 검증
 - [ ] 백업으로 복구한 뒤 백업 시점 이후 탈퇴한 계정을 다시 지우는 절차(되살아난 `users`·기록과 빠진 `deleted_account_identities` 행), 백업 보존 기간을 처리방침에 적을지
 - [ ] 로컬 실제 데이터를 `pocketbase/seed/data/` 로 옮기고 옛 경로의 Git 추적 해제

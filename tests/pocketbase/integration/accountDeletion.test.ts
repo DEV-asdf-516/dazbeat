@@ -1,9 +1,16 @@
+import { META } from 'pb-query';
+import { compileFilter } from 'pb-query/filter';
 import { cp, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type PocketBase from 'pocketbase';
 import type { RecordModel } from 'pocketbase';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { DELETED_ACCOUNT_IDENTITIES } from '../../../src/pbCollections.js';
+import {
+  DELETED_ACCOUNT_IDENTITIES,
+  PLAY_INPUTS,
+  PLAY_RESULTS,
+  USERS,
+} from '../../../src/pbSchema.js';
 import {
   OTHER_REJOIN_TEST_KEY,
   REJOIN_TEST_KEY,
@@ -26,6 +33,7 @@ import { createUser, excludeLoopbackFromRateLimits } from './testData.js';
 import type { TestUser } from './testData.js';
 
 const ACCOUNT_PATH = '/api/dazbeat/account';
+const FEEDBACK_PATH = '/api/dazbeat/feedback';
 const USER_OWNED_COLLECTIONS = [
   'play_sessions',
   'scores',
@@ -35,6 +43,7 @@ const USER_OWNED_COLLECTIONS = [
   'earned_song_marks',
   'earned_achievements',
   '_externalAuths',
+  'feedback',
 ];
 
 interface KeyEnv {
@@ -105,14 +114,38 @@ async function expectRejected(response: Response, status: number, code: string):
 }
 
 function readBlockRows(superuser: PocketBase): Promise<RecordModel[]> {
-  return superuser.collection(DELETED_ACCOUNT_IDENTITIES.name).getFullList();
+  return superuser.collection(DELETED_ACCOUNT_IDENTITIES[META].name).getFullList();
 }
 
 async function userExists(superuser: PocketBase, userId: string): Promise<boolean> {
-  const users = await superuser.collection('users').getFullList({
-    filter: superuser.filter('id = {:userId}', { userId }),
+  const { expression, params } = compileFilter(USERS.id.eq(userId));
+  const users = await superuser.collection(USERS[META].name).getFullList({
+    filter: superuser.filter(expression, params),
   });
   return users.length > 0;
+}
+
+async function readPlayResultIds(superuser: PocketBase, userId: string): Promise<string[]> {
+  const { expression, params } = compileFilter(PLAY_RESULTS.user.eq(userId));
+  const results = await superuser.collection(PLAY_RESULTS[META].name).getFullList({
+    filter: superuser.filter(expression, params),
+    fields: 'id',
+  });
+  return results.map(({ id }) => id);
+}
+
+async function countPlayInputs(superuser: PocketBase, playResultIds: readonly string[]) {
+  let count = 0;
+  for (const playResultId of playResultIds) {
+    const { expression, params } = compileFilter(PLAY_INPUTS.playResult.eq(playResultId));
+    count += (
+      await superuser.collection(PLAY_INPUTS[META].name).getList(1, 1, {
+        filter: superuser.filter(expression, params),
+        fields: 'id',
+      })
+    ).totalItems;
+  }
+  return count;
 }
 
 function tokenOf(user: TestUser): string {
@@ -132,6 +165,15 @@ async function createPlayer(
   await linkGoogleIdentity(server.superuser, user.id, providerId);
   await playRanked(server.superuser, user, chart);
   await issuePlaySession(user, chart);
+  await user.client.send(FEEDBACK_PATH, {
+    method: 'POST',
+    body: {
+      kind: 'other',
+      body: 'feedback',
+      appVersion: '0.1.0',
+      renderer: 'webgl',
+    },
+  });
   return {
     user,
     providerId,
@@ -172,10 +214,15 @@ describe('DELETE /api/dazbeat/account', () => {
     const other = await createPlayer(server, chart);
     const blockRowsBefore = await readBlockRows(superuser);
     const before = await readUserOwnedRowCounts(superuser, user.id);
-    for (const collection of USER_OWNED_COLLECTIONS) {
-      expect(before[collection], collection).toBeGreaterThan(0);
-    }
+    USER_OWNED_COLLECTIONS.forEach((collection) =>
+      expect(before[collection], collection).toBeGreaterThan(0),
+    );
     const otherBefore = await readUserOwnedRowCounts(superuser, other.user.id);
+    const playResultIds = await readPlayResultIds(superuser, user.id);
+    const otherPlayResultIds = await readPlayResultIds(superuser, other.user.id);
+    expect(await countPlayInputs(superuser, playResultIds)).toBeGreaterThan(0);
+    const otherPlayInputCount = await countPlayInputs(superuser, otherPlayResultIds);
+    expect(otherPlayInputCount).toBeGreaterThan(0);
 
     const response = await requestDeletion(server, tokenOf(user));
 
@@ -194,7 +241,9 @@ describe('DELETE /api/dazbeat/account', () => {
       identityDigest: rejoinDigest(REJOIN_TEST_KEY, providerId),
       keyId: rejoinKeyId(REJOIN_TEST_KEY),
     });
-    const blockCollection = await superuser.collections.getOne(DELETED_ACCOUNT_IDENTITIES.name);
+    const blockCollection = await superuser.collections.getOne(
+      DELETED_ACCOUNT_IDENTITIES[META].name,
+    );
     expect(blockCollection.fields.map((field) => field.name)).toEqual([
       'id',
       'provider',
@@ -204,6 +253,8 @@ describe('DELETE /api/dazbeat/account', () => {
     ]);
     expect(await userExists(superuser, other.user.id)).toBe(true);
     expect(await readUserOwnedRowCounts(superuser, other.user.id)).toEqual(otherBefore);
+    expect(await countPlayInputs(superuser, playResultIds)).toBe(0);
+    expect(await countPlayInputs(superuser, otherPlayResultIds)).toBe(otherPlayInputCount);
     await expect(superuser.collection('charts').getOne(chart.id)).resolves.toBeDefined();
     await expect(
       superuser.collection('songs').getOne(String(chart['song'])),
@@ -260,8 +311,9 @@ describe('DELETE /api/dazbeat/account', () => {
       }),
     });
     expect(anonymous.status).toBe(400);
-    const signedUp = await superuser.collection('users').getFullList({
-      filter: superuser.filter('email = {:email}', { email: 'direct-signup@example.com' }),
+    const { expression, params } = compileFilter(USERS.email.eq('direct-signup@example.com'));
+    const signedUp = await superuser.collection(USERS[META].name).getFullList({
+      filter: superuser.filter(expression, params),
     });
     expect(signedUp).toEqual([]);
 
@@ -322,7 +374,7 @@ describe('DELETE /api/dazbeat/account rollback', () => {
     const { superuser } = server;
     const chart = await createTapChart(superuser, 'duplicate');
     const { user, providerId } = await createPlayer(server, chart);
-    const existing = await superuser.collection(DELETED_ACCOUNT_IDENTITIES.name).create({
+    const existing = await superuser.collection(DELETED_ACCOUNT_IDENTITIES[META].name).create({
       provider: 'google',
       identityDigest: rejoinDigest(REJOIN_TEST_KEY, providerId),
       keyId: rejoinKeyId(REJOIN_TEST_KEY),

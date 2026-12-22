@@ -1,8 +1,9 @@
+import { META } from 'pb-query';
+import { compileFilter } from 'pb-query/filter';
 import type PocketBase from 'pocketbase';
 import type { RecordModel } from 'pocketbase';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { USERS } from '../../../src/pbCollections.js';
-import { where } from '../../../src/pbQuery.js';
+import { USERS } from '../../../src/pbSchema.js';
 import { createClient, createTempDir, removeTempDir, startPocketBase } from './pocketBaseServer.js';
 import type { PocketBaseServer } from './pocketBaseServer.js';
 import {
@@ -420,8 +421,8 @@ describe('isEditor', () => {
       }),
       CREATE_RULE_FAILED,
     );
-    const filter = where(USERS, [{ email: 'signup@example.com' }]);
-    const users = await server.superuser.collection(USERS.name).getFullList({
+    const filter = compileFilter(USERS.email.eq('signup@example.com'));
+    const users = await server.superuser.collection(USERS[META].name).getFullList({
       filter: server.superuser.filter(filter.expression, filter.params),
     });
     expect(users).toEqual([]);
@@ -458,8 +459,8 @@ describe('profile fields', () => {
         }),
       CREATE_RULE_FAILED,
     );
-    const filter = where(USERS, [{ email }]);
-    const users = await server.superuser.collection(USERS.name).getFullList({
+    const filter = compileFilter(USERS.email.eq(email));
+    const users = await server.superuser.collection(USERS[META].name).getFullList({
       filter: server.superuser.filter(filter.expression, filter.params),
     });
     expect(users).toEqual([]);

@@ -1,10 +1,11 @@
 import type Phaser from 'phaser';
+import { publicAssetUrl } from '../../../publicAsset.js';
 import { QUIET_PADDING_PX } from '../../ui/view/widgets/Button.js';
 import type { Button } from '../../ui/view/widgets/Button.js';
 
 export const YOUTUBE_HEART_IMAGE = {
   key: 'ui:youtube-heart',
-  url: '/assets/ui/main/youtube-heart.png',
+  url: publicAssetUrl('/assets/ui/main/youtube-heart.png'),
 } as const;
 
 // 큰 하트·작은 하트가 차례로 뿅, 뿅 떠오르도록 시작 시각과 위치를 엇갈린다.

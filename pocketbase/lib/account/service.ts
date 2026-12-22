@@ -1,6 +1,8 @@
+import { createContext } from 'pb-query/jsvm';
+import type { JsvmContext } from 'pb-query/jsvm';
 import { requireDefined } from '../../../src/invariant.js';
-import type { DbApp, JsvmRuntime, JsvmSecurity, TransactionalApp } from '../jsvm.js';
-import type { RejoinBlockKeys } from './dto.js';
+import type { JsvmSecurity, TransactionalApp } from '../jsvm.js';
+import type { RejoinBlockKeys, SignInEmail } from './dto.js';
 import {
   deleteUser,
   hasUnknownKeyRows,
@@ -13,10 +15,9 @@ import {
 const KEY_ID_TEXT = 'dazbeat:rejoin-block-key-id';
 const GOOGLE_PROVIDER = 'google';
 
-type CheckRuntime = Pick<JsvmRuntime, 'DynamicModel' | 'arrayOf' | 'dbx'> & {
+interface CheckRuntime {
   readonly security: JsvmSecurity;
-};
-type DeletionRuntime = CheckRuntime & Pick<JsvmRuntime, 'Record'>;
+}
 
 export type AccountDeletion =
   | { readonly kind: 'deleted' }
@@ -33,27 +34,43 @@ export type RejoinCheck =
         'rejoin_block_unavailable' | 'account_identity_missing' | 'account_rejoin_blocked';
     };
 
+export type SignInCheck =
+  | { readonly kind: 'allowed' }
+  | { readonly kind: 'rejected'; readonly code: 'sign_in_not_allowed' };
+
+export function checkSignInAllowed(
+  allowedEmails: readonly SignInEmail[],
+  email: SignInEmail,
+): SignInCheck {
+  return allowedEmails.length === 0 || allowedEmails.includes(email)
+    ? { kind: 'allowed' }
+    : {
+        kind: 'rejected',
+        code: 'sign_in_not_allowed',
+      };
+}
+
 function keyIdOf(security: JsvmSecurity, key: string): string {
   return security.hs256(KEY_ID_TEXT, key);
 }
 
 // 설정에 없는 키로 만든 행은 차단 여부를 확인할 수 없으므로, 그런 행이 있으면 차단 목록 전체를 쓸 수 없다고 본다.
-function hasUnknownKeys(runtime: CheckRuntime, app: DbApp, keys: RejoinBlockKeys): boolean {
+function hasUnknownKeys(runtime: CheckRuntime, tx: JsvmContext, keys: RejoinBlockKeys): boolean {
   return hasUnknownKeyRows(
-    runtime,
-    app,
+    tx,
     [keys.current, ...keys.retired].map((key) => keyIdOf(runtime.security, key)),
   );
 }
 
 export function deleteAccount(
-  runtime: DeletionRuntime,
+  runtime: CheckRuntime,
   app: TransactionalApp,
   keys: RejoinBlockKeys,
   userId: string,
 ): AccountDeletion {
   let deletion: AccountDeletion | undefined;
-  app.runInTransaction((tx) => {
+  app.runInTransaction((txApp) => {
+    const tx = createContext(txApp);
     // 사용자와 연결을 트랜잭션 안에서 다시 읽어야 동시 중복 삭제가 account_not_found 로 끝나고 OAuth 확인과 직렬화된다.
     if (hasUnknownKeys(runtime, tx, keys)) {
       deletion = {
@@ -70,7 +87,7 @@ export function deleteAccount(
       };
       return;
     }
-    const providerId = readGoogleProviderId(runtime, tx, userId);
+    const providerId = readGoogleProviderId(txApp, userId);
     if (providerId === undefined) {
       deletion = {
         kind: 'rejected',
@@ -78,7 +95,7 @@ export function deleteAccount(
       };
       return;
     }
-    saveDeletedIdentity(runtime, tx, {
+    saveDeletedIdentity(tx, {
       provider: GOOGLE_PROVIDER,
       identityDigest: runtime.security.hs256(`${GOOGLE_PROVIDER}:${providerId}`, keys.current),
       keyId: keyIdOf(runtime.security, keys.current),
@@ -93,7 +110,7 @@ export function deleteAccount(
 // 트랜잭션은 e.next() 를 함께 묶는 훅이 연다. 확인과 가입이 한 트랜잭션이어야 삭제와 끼어들지 않는다.
 export function checkRejoin(
   runtime: CheckRuntime,
-  tx: DbApp,
+  tx: JsvmContext,
   keys: RejoinBlockKeys,
   identity: { readonly provider: string; readonly providerId: string },
 ): RejoinCheck {
@@ -112,7 +129,7 @@ export function checkRejoin(
   const digests = [keys.current, ...keys.retired].map((key) =>
     runtime.security.hs256(`${identity.provider}:${identity.providerId}`, key),
   );
-  if (isIdentityBlocked(runtime, tx, identity.provider, digests)) {
+  if (isIdentityBlocked(tx, identity.provider, digests)) {
     return {
       kind: 'rejected',
       code: 'account_rejoin_blocked',

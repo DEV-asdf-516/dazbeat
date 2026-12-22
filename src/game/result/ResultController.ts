@@ -3,7 +3,6 @@ import type { Difficulty } from '../../rhythm/types.js';
 import { clickControlsHelp, withControlsOpen } from '../app/controlsGuide.js';
 import {
   closeSignInFailure,
-  completeAccountSignIn,
   failAccountSignIn,
   readSignInFailureKey,
 } from '../ui/state/accountIdentity.js';
@@ -12,6 +11,7 @@ import {
   applyMenuInput,
   applyRankingSubmission,
   closeGuestNotice,
+  completeResultSignIn,
   closeRankingNotice,
   createResultState,
   dismissToast,
@@ -19,6 +19,7 @@ import {
   getResultExitRequest,
   hoverDifficulty,
   hoverResultButton,
+  hoverToast,
   hoverToastClose,
   moveResultFocus,
   pressResultButton,
@@ -31,10 +32,13 @@ import {
   stepRetryChart,
   unhoverDifficulty,
   unhoverResultButton,
+  unhoverToast,
   unhoverToastClose,
 } from './state/resultState.js';
 import type { ResultButton, ResultState } from './state/resultState.js';
 import type { AuthUser } from '../../data/account.js';
+import type { RankingSubmission } from '../../data/playSession.js';
+import type { PlaySubmission } from '../../data/playSubmission.js';
 import type { SoundEffect } from '../ui/view/soundEffects.js';
 import type { ListDirection } from '../../range.js';
 
@@ -47,10 +51,11 @@ export interface ResultScreen {
   isLeaving(): boolean;
 }
 
-export interface GuestNoticePorts {
+export interface GuestPorts {
   isShown(): boolean;
   markShown(): void;
   signIn(): Promise<AuthUser | null>;
+  submit(sessionId: string, submission: PlaySubmission): Promise<RankingSubmission>;
 }
 
 // 닫힌 뒤에는 입력과 늦은 제출 결과·알림 타이머를 받지 않는다.
@@ -65,11 +70,11 @@ export class ResultController {
     private readonly screen: ResultScreen,
     private readonly played: ChartRef,
     private readonly origin: PlayOrigin,
-    private readonly ranking: ResultRanking,
+    private ranking: ResultRanking,
     report: ResultReport,
-    private readonly guestNotice: GuestNoticePorts,
+    private readonly guest: GuestPorts,
   ) {
-    this.state = createResultState(played, ranking, guestNotice.isShown(), report);
+    this.state = createResultState(played, ranking, guest.isShown(), report);
   }
 
   // 씬의 render 가 생성자 뒤에 만드는 위젯을 그리므로 생성자가 아니라 생성 뒤에 시작한다.
@@ -82,20 +87,14 @@ export class ResultController {
     if (state.isGuestNoticeOpen) {
       // 저장에 실패해도 이번 안내는 띄운다. 다음 판은 실제로 저장된 값을 따른다.
       try {
-        this.guestNotice.markShown();
+        this.guest.markShown();
       } catch (error) {
         console.error('Failed to save guest notice', error);
       }
     }
     if (this.ranking.kind === 'submitted') {
       // 제출 예외는 GameplayController 가 unknown 으로 바꿔 두므로 이 Promise 는 거절되지 않는다.
-      void this.ranking.submission.then((submission) => {
-        const current = this.open;
-        if (current === null) {
-          return;
-        }
-        this.apply(applyRankingSubmission(current, submission));
-      });
+      this.awaitSubmission(this.ranking.submission);
     }
   }
 
@@ -340,6 +339,22 @@ export class ResultController {
     this.screen.leave(getResultExitRequest(state, outcome.item, this.origin, this.played));
   }
 
+  hoverToast(toastId: number): void {
+    const state = this.open;
+    if (state === null) {
+      return;
+    }
+    this.apply(hoverToast(state, toastId));
+  }
+
+  unhoverToast(toastId: number): void {
+    const state = this.open;
+    if (state === null) {
+      return;
+    }
+    this.apply(unhoverToast(state, toastId));
+  }
+
   hoverToastClose(toastId: number): void {
     const state = this.open;
     if (state === null) {
@@ -389,14 +404,14 @@ export class ResultController {
   private signIn(): void {
     const token = {};
     this.signInToken = token;
-    void this.guestNotice.signIn().then(
+    void this.guest.signIn().then(
       (user) => {
         const state = this.open;
         if (user === null || state === null) {
           return;
         }
         this.screen.renderAccount();
-        this.apply(completeAccountSignIn(state));
+        this.apply(completeResultSignIn(state));
       },
       (error: unknown) => {
         console.error('Failed to sign in with Google', error);
@@ -420,5 +435,33 @@ export class ResultController {
     }
     this.state = next;
     this.screen.render(previous, next);
+    if (
+      previous.guestPlay === 'claimable' &&
+      next.guestPlay === 'transferring' &&
+      this.ranking.kind === 'guest'
+    ) {
+      const { sessionId, submission } = this.ranking.claim;
+      const pending = this.guest
+        .submit(sessionId, submission)
+        .catch((error: unknown): RankingSubmission => {
+          console.warn('Failed to submit guest play', error);
+          return { kind: 'unknown' };
+        });
+      this.ranking = {
+        kind: 'submitted',
+        submission: pending,
+      };
+      this.awaitSubmission(pending);
+    }
+  }
+
+  private awaitSubmission(submission: Promise<RankingSubmission>): void {
+    void submission.then((answer) => {
+      const current = this.open;
+      if (current === null) {
+        return;
+      }
+      this.apply(applyRankingSubmission(current, answer));
+    });
   }
 }

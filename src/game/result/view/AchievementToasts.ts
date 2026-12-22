@@ -25,6 +25,7 @@ export interface ToastPresentation {
 interface ToastView {
   readonly container: Phaser.GameObjects.Container;
   readonly closeIcon: Phaser.GameObjects.Image;
+  readonly expiry: Phaser.Time.TimerEvent;
 }
 
 interface ToastOptions {
@@ -34,6 +35,8 @@ interface ToastOptions {
   readonly onClose: (id: number) => void;
   readonly onHover: (id: number) => void;
   readonly onUnhover: (id: number) => void;
+  readonly onCardHover: (id: number) => void;
+  readonly onCardUnhover: (id: number) => void;
   readonly onExpire: (id: number) => void;
   readonly onRemoved: (id: number) => void;
 }
@@ -68,7 +71,7 @@ const RANK_NUMBER_SIZE_PX = 40;
 const PENDING_MOTE_SIZE_PX = 44;
 /** 씬 preload 목록에 넣어 텍스처를 미리 받는다. */
 export const PENDING_MOTE_ID: CelestialStaticId = 'R08';
-const VISIBLE_MS = 4000;
+const VISIBLE_MS = 5000;
 const ENTER_MS = 250;
 const EXIT_MS = 300;
 const ENTER_RISE_PX = 24;
@@ -100,8 +103,13 @@ export class AchievementToasts {
     }
   }
 
+  renderHold(heldId: number | null): void {
+    this.views.forEach(({ expiry }, id) => (expiry.paused = id === heldId));
+  }
+
   enter(toast: ShownToast, presentation: ToastPresentation, badge: TopRankBadge | null): void {
-    const { scene, onClose, onHover, onUnhover, onExpire } = this.options;
+    const { scene, onClose, onHover, onUnhover, onCardHover, onCardUnhover, onExpire } =
+      this.options;
     const { id } = toast;
     const { objects: slotObjects, textXPx } = this.addSlot(toast.content, badge);
     const nameTexts = this.addName(presentation, textXPx);
@@ -134,6 +142,7 @@ export class AchievementToasts {
         getCloseIconTexture(scene, CLOSE_ICON_SIZE_PX),
       )
       .setTint(COLORS.textMuted);
+    const cardHit = scene.add.zone(0, 0, widthPx, TOAST_HEIGHT_PX).setOrigin(0, 0);
     const closeHit = scene.add
       .zone(widthPx - CLOSE_HIT_SIZE_PX, 0, CLOSE_HIT_SIZE_PX, CLOSE_HIT_SIZE_PX)
       .setOrigin(0, 0);
@@ -144,9 +153,13 @@ export class AchievementToasts {
         label,
         ...nameTexts,
         closeIcon,
+        cardHit,
         closeHit,
       ])
       .setAlpha(0);
+    cardHit.setInteractive();
+    cardHit.on(Phaser.Input.Events.GAMEOBJECT_POINTER_OVER, () => onCardHover(id));
+    cardHit.on(Phaser.Input.Events.GAMEOBJECT_POINTER_OUT, () => onCardUnhover(id));
     bindHoverTarget(closeHit, {
       onOver: () => onHover(id),
       onOut: () => onUnhover(id),
@@ -155,6 +168,7 @@ export class AchievementToasts {
     this.views.set(id, {
       container,
       closeIcon,
+      expiry: scene.time.delayedCall(VISIBLE_MS, () => onExpire(id)),
     });
     this.slide(container, toast.slot);
     scene.tweens.add({
@@ -162,7 +176,6 @@ export class AchievementToasts {
       alpha: 1,
       duration: ENTER_MS,
     });
-    scene.time.delayedCall(VISIBLE_MS, () => onExpire(id));
   }
 
   move(id: number, slot: number): void {

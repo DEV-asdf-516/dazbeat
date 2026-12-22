@@ -1,10 +1,10 @@
 import { readFile } from 'node:fs/promises';
+import { createAuth, createRecords } from 'pb-query/sdk';
 import PocketBase from 'pocketbase';
 import { z } from 'zod';
-import { toParseIssue } from '../../src/data/parseIssue.js';
+import { parseOrThrow } from '../../src/data/parseIssue.js';
 import { parseJson } from '../../src/json.js';
-import { SONGS } from '../../src/pbCollections.js';
-import { select } from '../../src/pbQuery.js';
+import { SONGS, SUPERUSERS } from '../../src/pbSchema.js';
 import { readLocalTarget } from './seed.js';
 import { requireDefined } from '../../src/invariant.js';
 
@@ -24,26 +24,24 @@ async function patchPreviewStarts(
     'Invalid preview starts, not JSON',
     filePath,
   );
-  const result = previewStarts.safeParse(input);
-  if (!result.success) {
-    const { path, reason } = toParseIssue(result.error, 'previewStarts');
-    throw new Error(`Invalid preview starts: ${filePath}: ${path} ${reason}`);
-  }
+  const starts = parseOrThrow(previewStarts, input, 'previewStarts', `preview starts: ${filePath}`);
 
   const pb = new PocketBase(url);
-  await pb.collection('_superusers').authWithPassword(email, password);
-  const songs = await pb
-    .collection(SONGS.name)
-    .getFullList(select(SONGS, ['id', 'key', 'previewStartMs']));
+  await createAuth(pb).authWithPassword(SUPERUSERS, email, password);
+  const records = createRecords(pb);
+  const songs = await records
+    .select(SONGS.id, SONGS.key, SONGS.previewStartMs)
+    .from(SONGS)
+    .fetchAll();
   const missingKeys: string[] = [];
-  for (const [key, { previewStartMs }] of Object.entries(result.data)) {
-    const song = songs.find((record) => record['key'] === key);
+  for (const [key, { previewStartMs }] of Object.entries(starts)) {
+    const song = songs.find((record) => record.key === key);
     if (song === undefined) {
       missingKeys.push(key);
       continue;
     }
-    if (song['previewStartMs'] !== previewStartMs) {
-      await pb.collection(SONGS.name).update(song.id, { previewStartMs });
+    if (song.previewStartMs !== previewStartMs) {
+      await records.update(SONGS, song.id, { previewStartMs });
     }
   }
   if (missingKeys.length > 0) {

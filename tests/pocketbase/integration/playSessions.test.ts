@@ -1,10 +1,11 @@
+import { and, META } from 'pb-query';
+import { compileFilter } from 'pb-query/filter';
 import type PocketBase from 'pocketbase';
 import type { RecordModel } from 'pocketbase';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { SESSION_GRACE_MS } from '../../../pocketbase/lib/session/service/issue.js';
 import type { PlayReview } from '../../../src/data/ranking.js';
-import { PLAY_RESULTS, PLAY_SESSIONS, SCORES } from '../../../src/pbCollections.js';
-import { where } from '../../../src/pbQuery.js';
+import { PLAY_RESULTS, PLAY_SESSIONS, SCORES } from '../../../src/pbSchema.js';
 import { JUDGMENT_WINDOWS } from '../../../src/rhythm/judgment.js';
 import { getPlayDurationMs } from '../../../src/rhythm/playTiming.js';
 import type { Chart, Difficulty, InputEvent, LaneCount } from '../../../src/rhythm/types.js';
@@ -263,13 +264,8 @@ async function startRankedPlay(player: TestUser, chart: Chart): Promise<string> 
 }
 
 function findScores(userId: string, chart: Chart): Promise<RecordModel[]> {
-  const filter = where(SCORES, [
-    {
-      user: userId,
-      chart: recordOf(chart).id,
-    },
-  ]);
-  return server.superuser.collection(SCORES.name).getFullList({
+  const filter = compileFilter(and(SCORES.user.eq(userId), SCORES.chart.eq(recordOf(chart).id)));
+  return server.superuser.collection(SCORES[META].name).getFullList({
     filter: server.superuser.filter(filter.expression, filter.params),
   });
 }
@@ -402,8 +398,8 @@ describe('POST /api/dazbeat/play', () => {
     const second = await issueSession(player.client, sessionBodyOf(recordOf(holdChart)));
 
     expect(await sessionExists(first.sessionId)).toBe(false);
-    const filter = where(PLAY_SESSIONS, [{ user: player.id }]);
-    const sessions = await server.superuser.collection(PLAY_SESSIONS.name).getFullList({
+    const filter = compileFilter(PLAY_SESSIONS.user.eq(player.id));
+    const sessions = await server.superuser.collection(PLAY_SESSIONS[META].name).getFullList({
       filter: server.superuser.filter(filter.expression, filter.params),
     });
     expect(sessions.map((session) => session.id)).toEqual([second.sessionId]);
@@ -453,13 +449,54 @@ describe('POST /api/dazbeat/play', () => {
     }
   });
 
-  it('requires a signed-in user', async () => {
+  it('issues a guest session without a user to a signed-out client and another collection', async () => {
+    const record = recordOf(tapChart);
+    for (const client of [createClient(server.url), server.superuser]) {
+      const beforeMs = Date.now();
+      const response = await issueSession(client, sessionBodyOf(record));
+
+      expect(Object.keys(response).sort()).toEqual(['expiresAt', 'sessionId']);
+      const session = await server.superuser.collection('play_sessions').getOne(response.sessionId);
+      expect(session).toMatchObject({
+        user: '',
+        chart: record.id,
+        chartRevision: revisionOf(record),
+      });
+      const validForMs = getPlayDurationMs(0, GAME_END_MS) + SESSION_GRACE_MS;
+      const expiresAtMs = Date.parse(response.expiresAt);
+      expect(expiresAtMs).toBeGreaterThanOrEqual(beforeMs + validForMs);
+      expect(expiresAtMs).toBeLessThanOrEqual(Date.now() + validForMs);
+    }
+  });
+
+  it('keeps several guest sessions of the same client', async () => {
+    const guest = createClient(server.url);
+    const first = await issueSession(guest, sessionBodyOf(recordOf(tapChart)));
+    const second = await issueSession(guest, sessionBodyOf(recordOf(holdChart)));
+
+    expect(await sessionExists(first.sessionId)).toBe(true);
+    expect(await sessionExists(second.sessionId)).toBe(true);
+  });
+
+  it('deletes only expired guest sessions when it issues a guest session', async () => {
+    const guest = createClient(server.url);
     const body = sessionBodyOf(recordOf(tapChart));
-    await expect(issueSession(createClient(server.url), body)).rejects.toMatchObject({
-      status: 401,
-    });
-    // requireAuth('users') answers 403 to an auth record of another collection.
-    await expect(issueSession(server.superuser, body)).rejects.toMatchObject({ status: 403 });
+    const expiredGuest = await issueSession(guest, body);
+    const activeGuest = await issueSession(guest, body);
+    const player = await newPlayer();
+    const expiredUser = await issueSession(player.client, body);
+    const expiredAt = new Date(Date.now() - 1_000).toISOString();
+    for (const { sessionId } of [expiredGuest, expiredUser]) {
+      await server.superuser
+        .collection('play_sessions')
+        .update(sessionId, { expiresAt: expiredAt });
+    }
+
+    await issueSession(guest, body);
+
+    expect(await sessionExists(expiredGuest.sessionId)).toBe(false);
+    expect(await sessionExists(activeGuest.sessionId)).toBe(true);
+    expect(await sessionExists(expiredUser.sessionId)).toBe(true);
   });
 });
 
@@ -797,6 +834,43 @@ describe('POST /api/dazbeat/play/{sessionId}/result', () => {
     expect(await findScores(owner.id, tapChart)).toHaveLength(1);
   });
 
+  it('records a guest session for the signed-in user who submits it once', async () => {
+    const player = await newPlayer();
+    const { sessionId } = await issueSession(
+      createClient(server.url),
+      sessionBodyOf(recordOf(tapChart)),
+    );
+    await backdateSession(sessionId);
+    const body = {
+      inputOffsetMs: 0,
+      events: tapPerfectInputs,
+    };
+
+    await submitResult(player.client, sessionId, body);
+
+    expect(await sessionExists(sessionId)).toBe(false);
+    expect(await findScores(player.id, tapChart)).toHaveLength(1);
+    await expectRejection(submitResult(player.client, sessionId, body), 404, 'session_not_found');
+  });
+
+  it('rejects a guest session submitted right after it was issued', async () => {
+    const player = await newPlayer();
+    const { sessionId } = await issueSession(
+      createClient(server.url),
+      sessionBodyOf(recordOf(tapChart)),
+    );
+
+    await expectRejection(
+      submitResult(player.client, sessionId, {
+        inputOffsetMs: 0,
+        events: tapPerfectInputs,
+      }),
+      422,
+      'too_short',
+    );
+    expect(await findScores(player.id, tapChart)).toEqual([]);
+  });
+
   it('verifies a play on the issued chart after the chart changed and records it on the issued revision', async () => {
     const player = await newPlayer();
     const record = recordOf(snapshotPassingChart);
@@ -941,8 +1015,8 @@ describe('POST /api/dazbeat/play/{sessionId}/result', () => {
       ...expected,
       chartRevision: revisionOf(record),
     });
-    const filter = where(PLAY_RESULTS, [{ session: sessionId }]);
-    const results = await server.superuser.collection(PLAY_RESULTS.name).getFullList({
+    const filter = compileFilter(PLAY_RESULTS.session.eq(sessionId));
+    const results = await server.superuser.collection(PLAY_RESULTS[META].name).getFullList({
       filter: server.superuser.filter(filter.expression, filter.params),
     });
     expect(results).toEqual([

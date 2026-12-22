@@ -119,9 +119,9 @@ export class NebulaTrail {
         puff.yPx,
         radiusPx,
       );
-      for (const stop of NEBULA_STOPS) {
-        gradient.addColorStop(stop.offset, rgba(stop.color, lerp(alpha, 0, stop.offset)));
-      }
+      NEBULA_STOPS.forEach((stop) =>
+        gradient.addColorStop(stop.offset, rgba(stop.color, lerp(alpha, 0, stop.offset))),
+      );
       context.fillStyle = gradient;
       context.fillRect(puff.xPx - radiusPx, puff.yPx - radiusPx, radiusPx * 2, radiusPx * 2);
       if (puff.hasSpark) {

@@ -3,11 +3,11 @@ import { getProgress } from '../range.js';
 import { msToSec } from '../time.js';
 
 const PREVIEW_SPAN_MS = 20000;
-const FADE_IN_MS = 1000;
+const FADE_IN_MS = 300;
 const FADE_OUT_MS = 1500;
 
 export class PreviewLoop {
-  private readonly player: Pick<YouTubePlayer, 'requestPlay' | 'setVolume'>;
+  private readonly player: Pick<YouTubePlayer, 'load' | 'requestPlay' | 'setVolume'>;
   private readonly now: () => number;
   private readonly startSec: number;
   private readonly volume: number;
@@ -16,9 +16,10 @@ export class PreviewLoop {
   private sentVolume = 0;
 
   constructor(
-    player: Pick<YouTubePlayer, 'requestPlay' | 'setVolume'>,
+    player: Pick<YouTubePlayer, 'load' | 'requestPlay' | 'setVolume'>,
     now: () => number,
     plan: {
+      readonly videoId: string;
       readonly startMs: number;
       readonly volume: number;
     },
@@ -28,7 +29,7 @@ export class PreviewLoop {
     this.startSec = msToSec(plan.startMs);
     this.volume = plan.volume;
     player.setVolume(0);
-    player.requestPlay(this.startSec);
+    player.load(plan.videoId, this.startSec);
   }
 
   handleStateChange(state: YouTubePlayerState): void {

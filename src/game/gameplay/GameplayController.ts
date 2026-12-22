@@ -697,11 +697,25 @@ export class GameplayController {
         console.error('Failed to save result', error);
         upload = getUnsavedUpload(record.upload);
       }
+      const submission = {
+        inputOffsetMs: this.settings.inputOffsetMs,
+        events: run.session.getInputs(),
+      };
       switch (upload.kind) {
         case 'none':
           break;
         case 'local':
           ranking = { kind: 'local' };
+          this.reportGuestPlayer(chartId, upload.chartRevision);
+          break;
+        case 'guest':
+          ranking = {
+            kind: 'guest',
+            claim: {
+              sessionId: upload.sessionId,
+              submission,
+            },
+          };
           this.reportGuestPlayer(chartId, upload.chartRevision);
           break;
         case 'issueFailed':
@@ -711,10 +725,7 @@ export class GameplayController {
           ranking = {
             kind: 'submitted',
             submission: this.ports.rankedPlay
-              .submit(upload.sessionId, {
-                inputOffsetMs: this.settings.inputOffsetMs,
-                events: run.session.getInputs(),
-              })
+              .submit(upload.sessionId, submission)
               .catch((error: unknown): RankingSubmission => {
                 console.warn('Failed to submit ranked play', error);
                 return { kind: 'unknown' };

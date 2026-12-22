@@ -1,0 +1,4 @@
+@outsideAllowedIps not client_ip {$DAZBEAT_ALLOWED_CLIENT_IPS} {$DAZBEAT_INTERNAL_SUBNET}
+route @outsideAllowedIps {
+	respond 403
+}

@@ -51,9 +51,9 @@ export function queueCelestialTextures(
         () => undefined,
       );
       const texture = scene.textures.get(key);
-      for (const { frameName, widthPx, heightPx } of atlas.frames) {
-        texture.add(frameName, 0, 0, 0, widthPx, heightPx);
-      }
+      atlas.frames.forEach(({ frameName, widthPx, heightPx }) =>
+        texture.add(frameName, 0, 0, 0, widthPx, heightPx),
+      );
     },
   );
 }
@@ -66,9 +66,9 @@ export function registerCelestialAnimations(scene: Phaser.Scene, catalog: Celest
       continue;
     }
     const texture = scene.textures.get(textureKey);
-    for (const { frameName, xPx, yPx, widthPx, heightPx } of frames) {
-      texture.add(frameName, 0, xPx, yPx, widthPx, heightPx);
-    }
+    frames.forEach(({ frameName, xPx, yPx, widthPx, heightPx }) =>
+      texture.add(frameName, 0, xPx, yPx, widthPx, heightPx),
+    );
   }
   const presentations = [
     ...Object.values(catalog.atlasPresentations),

@@ -10,6 +10,10 @@ export type MvMode = 'normal' | 'dim' | 'blur';
 
 export const MV_MODES: readonly MvMode[] = ['normal', 'dim', 'blur'];
 
+export type ScrollSpeedUnit = 'pixel' | 'multiplier';
+
+export const SCROLL_SPEED_UNITS: readonly ScrollSpeedUnit[] = ['pixel', 'multiplier'];
+
 export type KeyBindings = Readonly<Record<LaneCount, readonly string[]>>;
 
 export type VolumeField = 'backgroundVolume' | 'musicVolume' | 'effectVolume';
@@ -24,6 +28,7 @@ export interface Settings {
   mutedVolumes: readonly VolumeField[];
   inputOffsetMs: number;
   scrollSpeedPxPerSecond: number;
+  scrollSpeedUnit: ScrollSpeedUnit;
   laneMode: LaneCount;
   keyBindings: KeyBindings;
   mvMode: MvMode;
@@ -37,6 +42,7 @@ export const DEFAULT_SETTINGS: Settings = {
   mutedVolumes: [],
   inputOffsetMs: 0,
   scrollSpeedPxPerSecond: 800,
+  scrollSpeedUnit: 'multiplier',
   laneMode: 4,
   keyBindings: {
     4: ['KeyD', 'KeyF', 'KeyJ', 'KeyK'],
@@ -92,6 +98,10 @@ function parseMutedVolumes(value: unknown = []): readonly VolumeField[] | undefi
   return fields.every(isVolumeField) && new Set(fields).size === fields.length ? fields : undefined;
 }
 
+function parseScrollSpeedUnit(value: unknown = 'multiplier'): ScrollSpeedUnit | undefined {
+  return SCROLL_SPEED_UNITS.find((unit) => unit === value);
+}
+
 function isKeyCode(value: unknown): value is string {
   return isString(value) && value !== '';
 }
@@ -136,6 +146,7 @@ export const SETTINGS_PARSERS: {
   mutedVolumes: parseMutedVolumes,
   inputOffsetMs: (value) => parseInRange(value, SETTINGS_LIMITS.inputOffsetMs),
   scrollSpeedPxPerSecond: (value) => parseInRange(value, SETTINGS_LIMITS.scrollSpeedPxPerSecond),
+  scrollSpeedUnit: parseScrollSpeedUnit,
   laneMode: (value) => (isLaneCount(value) ? value : undefined),
   keyBindings: parseKeyBindings,
   mvMode: (value) => MV_MODES.find((mode) => mode === value),

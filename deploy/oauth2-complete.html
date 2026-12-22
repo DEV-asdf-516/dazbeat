@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Authentication complete</title>
+    <style>
+      body {
+        display: grid;
+        min-height: 100vh;
+        margin: 0;
+        place-items: center;
+        background: #090b18;
+        color: #f4f2ff;
+        font:
+          16px system-ui,
+          sans-serif;
+      }
+    </style>
+  </head>
+  <body>
+    <p id="message"></p>
+    <script>
+      window.close();
+      const failed = location.hash === '#/auth/oauth2-redirect-failure';
+      document.getElementById('message').textContent = failed
+        ? 'Auth failed. You can close this window and go back to the app to try again.'
+        : 'Auth completed. You can close this window and go back to the app.';
+    </script>
+  </body>
+</html>

@@ -1,5 +1,6 @@
 .agent-work/
 node_modules/
+.venv-chartgen/
 dist/
 dist-ssr/
 coverage/
@@ -46,3 +47,6 @@ docs/screenshots/
 # local investigation notes (not shipped)
 docs/*.md
 !docs/release-checklist.md
+
+# python
+__pycache__/

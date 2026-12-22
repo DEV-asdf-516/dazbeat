@@ -1,3 +1,5 @@
+import type { MaintenanceWindow } from '../../../maintenance.js';
+import type { Language } from '../../../i18n/language.js';
 import type { LaneCount } from '../../../rhythm/types.js';
 import { msToSec } from '../../../time.js';
 
@@ -29,4 +31,38 @@ export function formatKeyCode(code: string): string {
     return match[1] ?? match[2] ?? code;
   }
   return code === 'Space' ? 'SPACE' : code;
+}
+
+function formatMaintenanceDate(atMs: number, language: Language): string {
+  return new Intl.DateTimeFormat(language, {
+    month: 'long',
+    day: 'numeric',
+    weekday: 'short',
+  }).format(atMs);
+}
+
+export function formatMaintenanceTime(atMs: number, language: Language): string {
+  return new Intl.DateTimeFormat(language, {
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).format(atMs);
+}
+
+export function formatMaintenanceEnd(endsAtMs: number, language: Language): string {
+  return new Intl.DateTimeFormat(language, {
+    month: 'long',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).format(endsAtMs);
+}
+
+export function formatMaintenanceRange(maintenance: MaintenanceWindow, language: Language): string {
+  const startDate = formatMaintenanceDate(maintenance.startsAtMs, language);
+  const endDate = formatMaintenanceDate(maintenance.endsAtMs, language);
+  const start = `${startDate} ${formatMaintenanceTime(maintenance.startsAtMs, language)}`;
+  const end = formatMaintenanceTime(maintenance.endsAtMs, language);
+  return startDate === endDate ? `${start} ~ ${end}` : `${start} ~ ${endDate} ${end}`;
 }

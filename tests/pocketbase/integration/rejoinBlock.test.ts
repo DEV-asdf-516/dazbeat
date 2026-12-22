@@ -1,8 +1,10 @@
+import { and, META } from 'pb-query';
+import { compileFilter } from 'pb-query/filter';
 import { cp } from 'node:fs/promises';
 import { join } from 'node:path';
 import type PocketBase from 'pocketbase';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { DELETED_ACCOUNT_IDENTITIES } from '../../../src/pbCollections.js';
+import { DELETED_ACCOUNT_IDENTITIES, EXTERNAL_AUTHS, USERS } from '../../../src/pbSchema.js';
 import {
   OTHER_REJOIN_TEST_KEY,
   REJOIN_TEST_KEY,
@@ -37,7 +39,7 @@ interface OAuthServer {
   tempDir: string;
 }
 
-async function startOAuthServer(keys: KeyEnv): Promise<OAuthServer> {
+async function startOAuthServer(keys: KeyEnv, allowedEmails = ''): Promise<OAuthServer> {
   const dir = await createTempDir('rejoin-block');
   // Changing the users OAuth settings or deleting a collection makes PocketBase write automigrate
   // files, so they go to a copy.
@@ -46,8 +48,9 @@ async function startOAuthServer(keys: KeyEnv): Promise<OAuthServer> {
   const server = await startPocketBase({
     dataDir: join(dir, 'data'),
     migrationsDir,
-    // Both variables are always given so the developer's shell values never leak in.
+    // These variables are always given so the developer's shell values never leak in.
     env: {
+      DAZBEAT_SIGN_IN_ALLOWED_EMAILS: allowedEmails,
       DAZBEAT_REJOIN_BLOCK_HMAC_KEY: keys.current,
       DAZBEAT_REJOIN_BLOCK_HMAC_RETIRED_KEYS: keys.retired ?? '',
     },
@@ -85,17 +88,21 @@ function signIn(
 }
 
 async function countUsers(superuser: PocketBase, email: string): Promise<number> {
+  const { expression, params } = compileFilter(USERS.email.eq(email));
   return (
-    await superuser.collection('users').getList(1, 1, {
-      filter: superuser.filter('email = {:email}', { email }),
+    await superuser.collection(USERS[META].name).getList(1, 1, {
+      filter: superuser.filter(expression, params),
     })
   ).totalItems;
 }
 
 async function countLinks(superuser: PocketBase, providerId: string): Promise<number> {
+  const { expression, params } = compileFilter(
+    and(EXTERNAL_AUTHS.provider.eq('google'), EXTERNAL_AUTHS.providerId.eq(providerId)),
+  );
   return (
-    await superuser.collection('_externalAuths').getList(1, 1, {
-      filter: superuser.filter('provider = "google" && providerId = {:providerId}', { providerId }),
+    await superuser.collection(EXTERNAL_AUTHS[META].name).getList(1, 1, {
+      filter: superuser.filter(expression, params),
     })
   ).totalItems;
 }
@@ -105,7 +112,7 @@ async function countAllUsers(superuser: PocketBase): Promise<number> {
 }
 
 function block(superuser: PocketBase, key: string, identity: GoogleIdentity) {
-  return superuser.collection(DELETED_ACCOUNT_IDENTITIES.name).create({
+  return superuser.collection(DELETED_ACCOUNT_IDENTITIES[META].name).create({
     provider: 'google',
     identityDigest: rejoinDigest(key, identity.sub),
     keyId: rejoinKeyId(key),
@@ -133,8 +140,8 @@ async function expectRejected(
 
 const instances: OAuthServer[] = [];
 
-async function startSeparate(keys: KeyEnv): Promise<OAuthServer> {
-  const instance = await startOAuthServer(keys);
+async function startSeparate(keys: KeyEnv, allowedEmails = ''): Promise<OAuthServer> {
+  const instance = await startOAuthServer(keys, allowedEmails);
   instances.push(instance);
   return instance;
 }
@@ -239,9 +246,10 @@ describe('Google OAuth rejoin block', () => {
     const identity = newIdentity();
     const client = createClient(instance.server.url);
     const { record } = await signIn(instance, identity, client);
+    const { expression, params } = compileFilter(EXTERNAL_AUTHS.recordRef.eq(record.id));
     const link = await superuser
-      .collection('_externalAuths')
-      .getFirstListItem(superuser.filter('recordRef = {:userId}', { userId: record.id }));
+      .collection(EXTERNAL_AUTHS[META].name)
+      .getFirstListItem(superuser.filter(expression, params));
 
     await expect(client.collection('_externalAuths').delete(link.id)).rejects.toMatchObject({
       status: 403,
@@ -254,6 +262,35 @@ describe('Google OAuth rejoin block', () => {
 
     await superuser.collection('_externalAuths').delete(link.id);
     expect(await countLinks(superuser, identity.sub)).toBe(0);
+  });
+});
+
+describe('Google OAuth sign-in allowlist', () => {
+  it('normalizes allowed emails and rejects other accounts without creating records', async () => {
+    const instance = await startSeparate(
+      { current: REJOIN_TEST_KEY },
+      ' Allowed@Example.com , second@example.com ',
+    );
+    const { superuser } = instance.server;
+    const allowed = {
+      ...newIdentity(),
+      email: 'allowed@example.com',
+    };
+
+    const first = await signIn(instance, allowed);
+    const again = await signIn(instance, allowed);
+
+    expect(first.token).not.toBe('');
+    expect(again.record.id).toBe(first.record.id);
+    expect(await countUsers(superuser, allowed.email)).toBe(1);
+    expect(await countLinks(superuser, allowed.sub)).toBe(1);
+
+    const rejected = newIdentity();
+
+    await expectRejected(signIn(instance, rejected), 403, 'sign_in_not_allowed');
+
+    expect(await countUsers(superuser, rejected.email)).toBe(0);
+    expect(await countLinks(superuser, rejected.sub)).toBe(0);
   });
 });
 
@@ -304,7 +341,7 @@ describe('Google OAuth rejoin block keys', () => {
 
   it('fails without creating a user when the block list cannot be read', async () => {
     const instance = await startSeparate({ current: REJOIN_TEST_KEY });
-    await instance.server.superuser.collections.delete(DELETED_ACCOUNT_IDENTITIES.name);
+    await instance.server.superuser.collections.delete(DELETED_ACCOUNT_IDENTITIES[META].name);
 
     await expect(signIn(instance, newIdentity())).rejects.toBeDefined();
 

@@ -1,5 +1,6 @@
 import type Phaser from 'phaser';
 import type { AchievementCatalog } from '../../../../data/achievements.js';
+import { publicAssetUrl } from '../../../../publicAsset.js';
 import { GOOGLE_SIGN_IN_LABEL } from '../../state/accountIdentity.js';
 import type { AccountIdentity, AccountPanelButton } from '../../state/accountIdentity.js';
 import type { ButtonAppearance, ButtonView } from '../../state/buttonPointer.js';
@@ -34,8 +35,8 @@ const IDENTITY_NAME_TYPE = {
 } as const;
 const IDENTITY_TEXT_MAX_WIDTH_PX = 280;
 // 판 없이 배경 그림 위에 바로 올리므로 밝은 성운 위에서도 읽히게 그림자를 깐다.
-const IDENTITY_TEXT_SHADOW_COLOR = rgba(CELESTIAL_COLORS.background, 0.85);
-const IDENTITY_TEXT_SHADOW_BLUR_PX = 10;
+export const IDENTITY_TEXT_SHADOW_COLOR = rgba(CELESTIAL_COLORS.background, 0.85);
+export const IDENTITY_TEXT_SHADOW_BLUR_PX = 10;
 const UNDERLINE_SHOWN: Record<ButtonAppearance, boolean> = {
   disabled: false,
   idle: false,
@@ -55,7 +56,7 @@ const UNDERLINE_LOOK = {
 const CARD_ICON_SIZE_PX = 32;
 export const GOOGLE_ICON_IMAGE = {
   key: 'ui:google-g',
-  url: '/assets/ui/google-g.svg',
+  url: publicAssetUrl('/assets/ui/google-g.svg'),
 } as const;
 export const GOOGLE_ICON_SIZE_PX = 48;
 const CARD_ICON_GAP_PX = 20;

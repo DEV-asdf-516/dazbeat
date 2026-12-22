@@ -117,7 +117,11 @@ export class RankingController {
         }
         this.screen.playSound('click');
         // 확인한 뒤로는 랭킹에 다시 들어와도 같은 채보 버전의 안내를 띄우지 않는다.
-        this.ports.saveRevisionNotice(state.chart.chartId, state.load.board.chartRevision);
+        try {
+          this.ports.saveRevisionNotice(state.chart.chartId, state.load.board.chartRevision);
+        } catch (error) {
+          console.error('Failed to save revision notice', error);
+        }
         return;
       case 'back':
         this.screen.playSound('close');
@@ -239,10 +243,14 @@ export class RankingController {
             }
             this.screen.playSound('click');
             // 확인한 뒤로는 랭킹에 다시 들어와도 같은 채보 버전의 안내를 띄우지 않는다.
-            this.ports.saveRevisionNotice(
-              released.chart.chartId,
-              released.load.board.chartRevision,
-            );
+            try {
+              this.ports.saveRevisionNotice(
+                released.chart.chartId,
+                released.load.board.chartRevision,
+              );
+            } catch (error) {
+              console.error('Failed to save revision notice', error);
+            }
             return;
           case 'back':
             this.apply(released);

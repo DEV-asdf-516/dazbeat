@@ -1,5 +1,6 @@
 import Phaser from 'phaser';
 import { requireDefined } from '../../../invariant.js';
+import { publicAssetUrl } from '../../../publicAsset.js';
 import { getAudibleVolume } from '../../../storage/settings.js';
 import type { Settings } from '../../../storage/settings.js';
 import { warnOnLoadError } from './textures/loadWarning.js';
@@ -20,55 +21,55 @@ type SoundEffectGroup = 'lane' | 'judgment' | 'menu';
 const SOUND_EFFECTS: Record<SoundEffect, { key: string; url: string; group: SoundEffectGroup }> = {
   lanePress: {
     key: 'sfx-lane-press',
-    url: '/assets/audio/sfx/lane-press.wav',
+    url: publicAssetUrl('/assets/audio/sfx/lane-press.wav'),
     group: 'lane',
   },
   judgeGood: {
     key: 'sfx-judge-good',
-    url: '/assets/audio/sfx/judge-good.wav',
+    url: publicAssetUrl('/assets/audio/sfx/judge-good.wav'),
     group: 'judgment',
   },
   judgeBad: {
     key: 'sfx-judge-bad',
-    url: '/assets/audio/sfx/judge-bad.wav',
+    url: publicAssetUrl('/assets/audio/sfx/judge-bad.wav'),
     group: 'judgment',
   },
   judgeMiss: {
     key: 'sfx-judge-miss',
-    url: '/assets/audio/sfx/judge-miss.wav',
+    url: publicAssetUrl('/assets/audio/sfx/judge-miss.wav'),
     group: 'judgment',
   },
   menuFocus: {
     key: 'sfx-menu-focus',
-    url: '/assets/audio/sfx/menu-focus.wav',
+    url: publicAssetUrl('/assets/audio/sfx/menu-focus.wav'),
     group: 'menu',
   },
   equip: {
     key: 'sfx-equip',
-    url: '/assets/audio/sfx/equip.wav',
+    url: publicAssetUrl('/assets/audio/sfx/equip.wav'),
     group: 'menu',
   },
   unequip: {
     key: 'sfx-unequip',
-    url: '/assets/audio/sfx/unequip.wav',
+    url: publicAssetUrl('/assets/audio/sfx/unequip.wav'),
     group: 'menu',
   },
   close: {
     key: 'sfx-close',
-    url: '/assets/audio/sfx/close.wav',
+    url: publicAssetUrl('/assets/audio/sfx/close.wav'),
     group: 'menu',
   },
   click: {
     key: 'sfx-click',
-    url: '/assets/audio/sfx/click.wav',
+    url: publicAssetUrl('/assets/audio/sfx/click.wav'),
     group: 'menu',
   },
 };
 
 const GROUP_KEYS = new Map<SoundEffectGroup, Set<string>>();
-for (const { key, group } of Object.values(SOUND_EFFECTS)) {
-  GROUP_KEYS.set(group, (GROUP_KEYS.get(group) ?? new Set()).add(key));
-}
+Object.values(SOUND_EFFECTS).forEach(({ key, group }) =>
+  GROUP_KEYS.set(group, (GROUP_KEYS.get(group) ?? new Set()).add(key)),
+);
 
 const MAX_PLAYING_PER_GROUP = 4;
 // 짧은 음원이 작게(피크 -4 ~ -8 dBFS) 마스터링돼 있어 음악에 묻히므로, 가장 큰 음원이 클리핑 직전에 닿을 만큼 키운다.

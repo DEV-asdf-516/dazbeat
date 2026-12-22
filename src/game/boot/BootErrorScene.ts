@@ -22,6 +22,7 @@ import { COLORS, SCREEN_LAYOUT, textStyle } from '../ui/view/theme.js';
 import { BootErrorController } from './BootErrorController.js';
 import type { BootErrorPorts } from './BootErrorController.js';
 import { getChangedRegions, getRetryButtonView } from './state/bootErrorState.js';
+import { getBootFailureLines } from './view/bootFailureLines.js';
 
 const TITLE_Y_PX = 572;
 const MESSAGE_Y_PX = 648;
@@ -51,30 +52,37 @@ export class BootErrorScene extends Phaser.Scene {
   create(): void {
     const controller = new BootErrorController(this.ports, {
       render: (previous, next) => {
-        if (getChangedRegions(previous, next).includes('retryButton')) {
-          retryButton.render(getRetryButtonView(next));
+        for (const region of getChangedRegions(previous, next)) {
+          if (region === 'failure') {
+            const [message, hint] = getBootFailureLines(this.i18n, next.failure);
+            titleText.setText(next.failure.kind === 'maintenance' ? 'MAINTENANCE' : 'LOAD FAILED');
+            messageText.setText(message);
+            hintText.setText(hint);
+          } else {
+            retryButton.render(getRetryButtonView(next));
+          }
         }
       },
     });
     addCelestialAtmosphere(this, this.celestial, 'main');
     this.cameras.main.fadeIn(MOTION.mediumMs);
     addTitleBackdrop(this, this.celestial);
-    this.add.text(
+    const titleText = this.add.text(
       SCREEN_LAYOUT.leftXPx,
       TITLE_Y_PX,
-      'LOAD FAILED',
+      '',
       textStyle('heading', COLORS.textPrimary),
     );
-    this.add.text(
+    const messageText = this.add.text(
       SCREEN_LAYOUT.leftXPx,
       MESSAGE_Y_PX,
-      this.i18n.t('boot.loadFailed'),
+      '',
       textStyle('secondary', COLORS.textSecondary, MESSAGE_WEIGHT),
     );
-    this.add.text(
+    const hintText = this.add.text(
       SCREEN_LAYOUT.leftXPx,
       HINT_Y_PX,
-      this.i18n.t('boot.checkConnection'),
+      '',
       textStyle('secondary', COLORS.textSecondary, MESSAGE_WEIGHT),
     );
     const retryButton = new Button(this, SCREEN_LAYOUT.leftXPx, RETRY_TOP_Y_PX, {

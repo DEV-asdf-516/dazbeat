@@ -92,6 +92,7 @@ function createHarness(
   isSignedIn = true,
   notices = new Map<string, string>(),
   signIn: () => Promise<AuthUser | null> = () => Promise.resolve(null),
+  isRevisionNoticeSaveFailing = false,
 ) {
   const requests: PendingRequest[] = [];
   const renders: RankingState[] = [];
@@ -112,6 +113,9 @@ function createHarness(
       isSignedIn: () => isSignedIn,
       loadRevisionNotices: () => notices,
       saveRevisionNotice: (chartId, chartRevision) => {
+        if (isRevisionNoticeSaveFailing) {
+          throw new Error('storage full');
+        }
         notices.set(chartId, chartRevision);
       },
       signIn,
@@ -273,6 +277,33 @@ describe('RankingController', () => {
       expect(harness.backCount()).toBe(1);
       expect(harness.requests).toHaveLength(1);
     });
+
+    it.each([
+      ['key', (controller: RankingController) => controller.handleMenuKey('confirm')],
+      [
+        'pointer',
+        (controller: RankingController) => {
+          controller.pointerDown('dialogAccept');
+          controller.pointerUp('dialogAccept');
+        },
+      ],
+    ])(
+      'closes the revision notice and logs when saving it fails on the %s path',
+      async (_label, closeDialog) => {
+        const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        const harness = createHarness(true, new Map(), undefined, true);
+        harness.request(0).resolve(boardOf('easy-4', { hasPreviousRevisionRecord: true }));
+        await flush();
+        expect(harness.last().dialog).toBe('revised');
+
+        closeDialog(harness.controller);
+
+        expect(harness.last().dialog).toBe('none');
+        expect(harness.sounds).toEqual(['click']);
+        expect(error).toHaveBeenCalledWith('Failed to save revision notice', expect.any(Error));
+        error.mockRestore();
+      },
+    );
 
     it('notices a revised chart once per visit', async () => {
       const revised = boardOf('easy-4', { hasPreviousRevisionRecord: true });

@@ -81,9 +81,7 @@ export function evaluateAchievements(snapshot: AchievementSnapshot): Achievement
     fc: new Set(),
     ap: new Set(),
   };
-  for (const songMark of snapshot.songMarks) {
-    songMarkedSongs[songMark.kind].add(songMark.song);
-  }
+  snapshot.songMarks.forEach((songMark) => songMarkedSongs[songMark.kind].add(songMark.song));
   const newSongMarks: { song: string; kind: AchievementMark }[] = [];
 
   for (const mark of ACHIEVEMENT_MARK_KINDS) {

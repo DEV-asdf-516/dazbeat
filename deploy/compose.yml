@@ -1,0 +1,52 @@
+name: dazbeat
+
+services:
+  pocketbase:
+    build: ../pocketbase
+    command:
+      - /pb/pocketbase
+      - serve
+      - --http=0.0.0.0:8090
+      - --dir=/pb/pb_data
+      - --migrationsDir=/srv/dazbeat/current/pb_migrations
+      - --hooksDir=/srv/dazbeat/current/pb_hooks
+      - --automigrate=false
+    ports:
+      - 127.0.0.1:8090:8090
+    volumes:
+      - ${DAZBEAT_DEPLOY_ROOT:-/srv/dazbeat}:/srv/dazbeat:ro
+      - ${DAZBEAT_DATA_ROOT:-/var/lib/dazbeat}/pb_data:/pb/pb_data
+    environment:
+      DAZBEAT_ALLOWED_ORIGINS: https://${DAZBEAT_SITE_ADDRESS:?DAZBEAT_SITE_ADDRESS is required}
+      DAZBEAT_GOOGLE_CLIENT_ID: ${DAZBEAT_GOOGLE_CLIENT_ID:-}
+      DAZBEAT_GOOGLE_CLIENT_SECRET: ${DAZBEAT_GOOGLE_CLIENT_SECRET:-}
+      DAZBEAT_REJOIN_BLOCK_HMAC_KEY: ${DAZBEAT_REJOIN_BLOCK_HMAC_KEY:-}
+      DAZBEAT_REJOIN_BLOCK_HMAC_RETIRED_KEYS: ${DAZBEAT_REJOIN_BLOCK_HMAC_RETIRED_KEYS:-}
+      DAZBEAT_SIGN_IN_ALLOWED_EMAILS: ${DAZBEAT_SIGN_IN_ALLOWED_EMAILS:-}
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2.11.9-alpine
+    command: caddy run --config /srv/dazbeat/current/deploy/Caddyfile --adapter caddyfile
+    ports:
+      - 80:80
+      - 443:443
+    volumes:
+      - ${DAZBEAT_DEPLOY_ROOT:-/srv/dazbeat}:/srv/dazbeat:ro
+      - ${DAZBEAT_DATA_ROOT:-/var/lib/dazbeat}/caddy/data:/data
+      - ${DAZBEAT_DATA_ROOT:-/var/lib/dazbeat}/caddy/config:/config
+    environment:
+      DAZBEAT_SITE_ADDRESS: ${DAZBEAT_SITE_ADDRESS:?DAZBEAT_SITE_ADDRESS is required}
+      DAZBEAT_ENVIRONMENT: ${DAZBEAT_ENVIRONMENT:?DAZBEAT_ENVIRONMENT is required}
+      DAZBEAT_ACME_EMAIL: ${DAZBEAT_ACME_EMAIL:?DAZBEAT_ACME_EMAIL is required}
+      DAZBEAT_ALLOWED_CLIENT_IPS: ${DAZBEAT_ALLOWED_CLIENT_IPS:-}
+      DAZBEAT_INTERNAL_SUBNET: ${DAZBEAT_INTERNAL_SUBNET:-172.30.0.0/24}
+    depends_on:
+      - pocketbase
+    restart: unless-stopped
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${DAZBEAT_INTERNAL_SUBNET:-172.30.0.0/24}

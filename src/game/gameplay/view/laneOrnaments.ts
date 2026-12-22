@@ -1,4 +1,5 @@
 import type Phaser from 'phaser';
+import { publicAssetUrl } from '../../../publicAsset.js';
 import { getLanes } from '../../../rhythm/lanes.js';
 import type { LaneCount } from '../../../rhythm/types.js';
 import { GAMEPLAY_DEPTH } from '../../ui/view/theme.js';
@@ -8,11 +9,11 @@ import type { PlayfieldLayout } from '../state/playfieldLayout.js';
 // 레일 텍스처는 위끝이 옅고 판정선 쪽으로 또렷해지도록 alpha 가 구워져 있어 아래끝을 판정선에 맞춘다.
 const LANE_RAIL = {
   key: 'lane-rail',
-  url: '/assets/ui/gameplay/lane-rail.png',
+  url: publicAssetUrl('/assets/ui/gameplay/lane-rail.png'),
 } as const;
 const LANE_JUDGE_BAR = {
   key: 'lane-judge-bar',
-  url: '/assets/ui/gameplay/lane-judge-bar.png',
+  url: publicAssetUrl('/assets/ui/gameplay/lane-judge-bar.png'),
 } as const;
 export const LANE_ORNAMENT_IMAGES = [LANE_RAIL, LANE_JUDGE_BAR] as const;
 

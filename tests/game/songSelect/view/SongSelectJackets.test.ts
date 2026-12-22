@@ -141,7 +141,7 @@ describe('SongSelectJackets', () => {
     expect(fake.starts()).toBe(0);
   });
 
-  it('does not request songs again after they failed in preload or in a batch', () => {
+  it('does not request songs again after they failed in preload or in a batch while the range stays', () => {
     const fake = createTextures();
     const jackets = new SongSelectJackets(fake.textures);
     jackets.preload(rangeOf([0, 1], [2, 3]));
@@ -152,11 +152,34 @@ describe('SongSelectJackets', () => {
 
     fake.failLast();
     jackets.complete([]);
-    jackets.show(rangeOf([2, 3], [0, 1]), []);
+    jackets.show(rangeOf([0, 1], [2, 3]), []);
     jackets.complete([]);
 
     expect(fake.queued.map((call) => call.songIds)).toEqual([idsOf(0, 1), idsOf(2, 3)]);
     expect(fake.starts()).toBe(1);
+  });
+
+  it('requests failed songs again once the range changes', () => {
+    const fake = createTextures();
+    const jackets = new SongSelectJackets(fake.textures);
+    jackets.show(rangeOf([0, 1], [2, 3]), []);
+    fake.failLast();
+    jackets.complete([]);
+    fake.failLast();
+    jackets.complete([]);
+    expect(fake.queued.map((call) => call.songIds)).toEqual([idsOf(0, 1), idsOf(2, 3)]);
+
+    jackets.show(rangeOf([2, 3], [0, 1]), []);
+    fake.loadLast();
+    jackets.complete([]);
+
+    expect(fake.queued.map((call) => call.songIds)).toEqual([
+      idsOf(0, 1),
+      idsOf(2, 3),
+      idsOf(2, 3),
+      idsOf(0, 1),
+    ]);
+    expect(fake.starts()).toBe(4);
   });
 
   it('removes loaded jackets outside the range while keeping the range and in-use songs', () => {

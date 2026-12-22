@@ -28,7 +28,7 @@ export const ROW_X_PX = LIST_PANEL.xPx + 72;
 export const ROW_Y_PX = 200;
 export const ROW_WIDTH_PX = 640;
 export const ROW_HEIGHT_PX = 81;
-export const ROWS_PER_PAGE = 8;
+export const VISIBLE_ROW_COUNT = 8;
 export const PAGE_X_PX = ROW_X_PX;
 export const PAGE_Y_PX = 872;
 // 바깥 여백을 넓히고 목록·자켓·정보 사이는 좁혀 화면 가운데로 한 덩어리처럼 모이게 한다.
@@ -168,11 +168,11 @@ export function renderLaneMarks(
   const dividerXPx = categoryText.x + categoryText.width + INFO_DIVIDER_GAP_PX;
   marks.divider.setPosition(dividerXPx, centerYPx).setVisible(true);
   const firstStarXPx = dividerXPx + INFO_DIVIDER_GAP_PX + LANE_STAR_STEP_PX / 2;
-  for (const [index, star] of marks.stars.entries()) {
+  marks.stars.forEach((star, index) =>
     star
       .setPosition(firstStarXPx + index * LANE_STAR_STEP_PX, centerYPx)
-      .setVisible(index < laneCount);
-  }
+      .setVisible(index < laneCount),
+  );
   marks.text
     .setText(formatLaneCount(laneCount))
     .setPosition(firstStarXPx + (laneCount - 1) * LANE_STAR_STEP_PX + LANE_TEXT_GAP_PX, centerYPx)

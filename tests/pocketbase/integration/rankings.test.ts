@@ -1,11 +1,23 @@
 import { MY_RANK_LIMIT } from '../../../src/data/ranking.js';
+import { META } from 'pb-query';
+import { compileFilter } from 'pb-query/filter';
+import { cp, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import type PocketBase from 'pocketbase';
 import type { RecordModel } from 'pocketbase';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Leaderboard } from '../../../src/data/ranking.js';
+import { GUEST_PLAYER_COUNTS } from '../../../src/pbSchema.js';
 import type { Chart, Difficulty, InputEvent, LaneCount } from '../../../src/rhythm/types.js';
-import { createClient, createTempDir, removeTempDir, startPocketBase } from './pocketBaseServer.js';
+import {
+  REPO_HOOKS_DIR,
+  createClient,
+  createTempDir,
+  removeTempDir,
+  startPocketBase,
+} from './pocketBaseServer.js';
 import type { PocketBaseServer } from './pocketBaseServer.js';
+import { EXPLAIN_STATEMENTS_SOURCE, writeStatistics } from './queryPlans.js';
 import { createChart, createSong, createUser, excludeLoopbackFromRateLimits } from './testData.js';
 import type { TestUser } from './testData.js';
 
@@ -171,9 +183,10 @@ async function reportGuestPlayer(
 }
 
 async function readGuestPlayerRows(chartId: string): Promise<RecordModel[]> {
+  const { expression, params } = compileFilter(GUEST_PLAYER_COUNTS.chart.eq(chartId));
   return server.superuser
-    .collection('guest_player_counts')
-    .getFullList({ filter: server.superuser.filter('chart = {:chartId}', { chartId }) });
+    .collection(GUEST_PLAYER_COUNTS[META].name)
+    .getFullList({ filter: server.superuser.filter(expression, params) });
 }
 
 async function readRevision(chartId: string): Promise<string> {
@@ -374,9 +387,7 @@ describe('GET /api/dazbeat/leaderboards/{chartId}', () => {
       'FIRST_CLEAR',
       null,
     ]);
-    for (const entry of board.top) {
-      expect(Object.keys(entry).sort()).toEqual(TOP_ENTRY_KEYS);
-    }
+    board.top.forEach((entry) => expect(Object.keys(entry).sort()).toEqual(TOP_ENTRY_KEYS));
     const body = JSON.stringify(board);
     for (const player of [featuring, plain]) {
       expect(body).not.toContain(player.id);
@@ -965,5 +976,194 @@ describe('GET /api/dazbeat/me/records', () => {
     await server.superuser.collection('charts').delete(deleted.record.id);
 
     expect((await readMyRecords(player.client)).items).toEqual([recordOf(kept, played)]);
+  });
+});
+
+const PLANS_ROUTE = '/api/test/ranking-plans';
+const PLANS_ROUTE_HOOK = `/// <reference path="../pb_data/types.d.ts" />
+routerAdd(
+  'POST',
+  '${PLANS_ROUTE}',
+  (e) => {
+    const { createContext } = require(\`\${__hooks}/lib/context.cjs\`);
+    const { readUserRank, readUserRankedChartPage, readUserTopRanks } = require(
+      \`\${__hooks}/lib/ranking/repository.cjs\`,
+    );
+    ${EXPLAIN_STATEMENTS_SOURCE}
+    const { userId, partition, cursors } = e.requestInfo().body;
+    const explainPage = (sort, cursor) =>
+      explainStatements((app) =>
+        readUserRankedChartPage(
+          createContext(app),
+          userId,
+          { sort, laneCount: null, difficulty: null, cursor },
+          21,
+        ),
+      );
+    return e.json(200, {
+      rank: explainStatements((app) => readUserRank(createContext(app), partition, userId)),
+      topRanks: explainStatements((app) => readUserTopRanks(createContext(app), userId)),
+      scorePage: explainPage('score', null),
+      scorePageAfter: explainPage('score', cursors.score),
+      achievedPage: explainPage('achieved', null),
+      achievedPageAfter: explainPage('achieved', cursors.achieved),
+    });
+  },
+  $apis.requireSuperuserAuth(),
+);
+`;
+
+const PRODUCTION_STATISTICS = [
+  {
+    table: 'scores',
+    index: 'idx_scores_user_chart_revision',
+    stat: '200000 3000 1 1',
+  },
+  {
+    table: 'scores',
+    index: 'idx_scores_chart_revision_rank',
+    stat: '200000 70 70 2 1 1 1',
+  },
+  {
+    table: 'scores',
+    index: 'idx_scores_user_score_chart_lane_difficulty',
+    stat: '200000 3000 1 1 1 1',
+  },
+  {
+    table: 'scores',
+    index: 'idx_scores_user_achieved_chart_lane_difficulty',
+    stat: '200000 3000 1 1 1 1',
+  },
+  {
+    table: 'scores',
+    index: 'idx_scores_user_chart_best_fields',
+    stat: '200000 3000 1 1 1 1',
+  },
+  {
+    table: 'scores',
+    index: 'sqlite_autoindex_scores_1',
+    stat: '200000 1',
+  },
+  {
+    table: 'charts',
+    index: 'idx_charts_song_lane_count_level',
+    stat: '2856 12 4 1',
+  },
+  {
+    table: 'charts',
+    index: 'idx_charts_id_revision_song_lane_difficulty',
+    stat: '2856 1 1 1 1 1',
+  },
+  {
+    table: 'charts',
+    index: 'sqlite_autoindex_charts_1',
+    stat: '2856 1',
+  },
+  {
+    table: 'songs',
+    index: 'idx_songs_released_on_id',
+    stat: '238 1 1',
+  },
+  {
+    table: 'songs',
+    index: 'sqlite_autoindex_songs_1',
+    stat: '238 1',
+  },
+];
+
+describe('ranking query plans', () => {
+  const dirs: string[] = [];
+  let planServer: PocketBaseServer | undefined;
+
+  afterAll(async () => {
+    await planServer?.stop();
+    await Promise.all(dirs.map((dir) => removeTempDir(dir)));
+  });
+
+  it('reads my records first and counts ahead on the rank index with production statistics', async () => {
+    const planDataDir = await createTempDir('ranking-plans');
+    const hooksDir = await createTempDir('hooks-ranking-plans');
+    dirs.push(planDataDir, hooksDir);
+    await cp(REPO_HOOKS_DIR, hooksDir, { recursive: true });
+    await writeFile(join(hooksDir, 'testRankingPlans.pb.js'), PLANS_ROUTE_HOOK);
+    const start = async () => {
+      planServer = await startPocketBase({
+        dataDir: planDataDir,
+        hooksDir,
+      });
+      return planServer;
+    };
+    const seeded = await start();
+    const player = await createUser(seeded, 'planner@example.com');
+    const song = await createSong(seeded.superuser, 'planned', GAME_END_MS);
+    const chart = await createChart(seeded.superuser, song.id, 'easy', chartOf('planned', 'easy'));
+    const partition = {
+      chart: chart.id,
+      chartRevision: String(chart['revision']),
+    };
+    await seeded.superuser.collection('scores').create({
+      user: player.id,
+      ...partition,
+      score: 900_000,
+      accuracy: 0.95,
+      maxCombo: 4,
+      counts: {
+        perfect: 4,
+        great: 0,
+        good: 0,
+        bad: 0,
+        miss: 0,
+      },
+      achievedAt: '2026-03-01T00:00:00.000Z',
+    });
+    await seeded.stop();
+    writeStatistics(planDataDir, PRODUCTION_STATISTICS);
+    const { superuser } = await start();
+
+    const plans = await superuser.send<Record<string, string[][]>>(PLANS_ROUTE, {
+      method: 'POST',
+      body: {
+        userId: player.id,
+        partition,
+        cursors: {
+          score: {
+            value: 950_000,
+            chartId: chart.id,
+          },
+          achieved: {
+            value: Date.UTC(2026, 3, 1),
+            chartId: chart.id,
+          },
+        },
+      },
+    });
+
+    const userIndex = /^SEARCH ranked USING (COVERING )?INDEX idx_scores_user_/;
+    const scoreIndex = 'INDEX idx_scores_user_score_chart_lane_difficulty';
+    const achievedIndex = 'INDEX idx_scores_user_achieved_chart_lane_difficulty';
+    const expectedFirstSearches = {
+      rank: userIndex,
+      topRanks: userIndex,
+      scorePage: `${scoreIndex} (user=?)`,
+      scorePageAfter: `${scoreIndex} (user=? AND score<?)`,
+      achievedPage: `${achievedIndex} (user=?)`,
+      achievedPageAfter: `${achievedIndex} (user=? AND achievedAt<?)`,
+    };
+    for (const [name, firstSearch] of Object.entries(expectedFirstSearches)) {
+      expect(plans[name], name).toHaveLength(1);
+      const [plan = []] = plans[name] ?? [];
+      expect(plan[0], name).toMatch(userIndex);
+      expect(plan[0], name).toMatch(firstSearch);
+      expect(plan, name).toContain(
+        'SEARCH ahead USING COVERING INDEX idx_scores_chart_revision_rank (chart=? AND chartRevision=? AND score>?)',
+      );
+      const text = plan.join('\n');
+      expect(text, name).not.toMatch(/SCAN (ranked|ahead|charts|songs|users)/);
+      if (name !== 'rank') {
+        expect(text, name).toMatch(/SEARCH charts USING .*\(id=\?/);
+        expect(text, name).toMatch(/SEARCH songs USING .*\(id=\?/);
+      }
+      expect(text, name).not.toContain('TEMP B-TREE');
+    }
   });
 });

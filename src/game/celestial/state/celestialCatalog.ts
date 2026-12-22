@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { toParseIssue } from '../../../data/parseIssue.js';
+import { parseOrThrow } from '../../../data/parseIssue.js';
+import { publicAssetUrl } from '../../../publicAsset.js';
 
 /** 화면 코드가 id 마다 종류(이미지·정적·animation)에 기대므로 이 분류는 코드 쪽 계약이고, 로드할 때 manifest 와 정확히 같은지 확인한다. */
 const IMAGE_ROLE_IDS = ['R01', 'R02', 'R03', 'R05', 'R50'] as const;
@@ -114,7 +115,7 @@ export interface CelestialCatalog {
   nodeOnlyFinish: readonly CelestialSequenceStep[];
 }
 
-const MANIFEST_URL = '/assets/ui/celestial-manifest.json';
+const MANIFEST_URL = publicAssetUrl('/assets/ui/celestial-manifest.json');
 const PUBLIC_PREFIX = 'public/';
 const FINISH_SEQUENCE = 'constellation-finish';
 const ATLAS_FAMILIES = ['S', 'A', 'C', 'G', 'R', 'T'] as const;
@@ -260,15 +261,6 @@ interface ExpandedSequence {
   steps: readonly CelestialSequenceStep[];
 }
 
-function parseJson<T>(schema: z.ZodType<T>, input: unknown, url: string): T {
-  const result = schema.safeParse(input);
-  if (!result.success) {
-    const { path, reason } = toParseIssue(result.error, '');
-    throw new Error(`Invalid celestial metadata ${url}: ${path} ${reason}`);
-  }
-  return result.data;
-}
-
 function invalid(url: string, reason: string): Error {
   return new Error(`Invalid celestial metadata ${url}: ${reason}`);
 }
@@ -285,7 +277,7 @@ function toUrl(filePath: string): string {
   if (!filePath.startsWith(PUBLIC_PREFIX)) {
     throw invalid(MANIFEST_URL, `path ${filePath} does not start with ${PUBLIC_PREFIX}`);
   }
-  return `/${filePath.slice(PUBLIC_PREFIX.length)}`;
+  return publicAssetUrl(`/${filePath.slice(PUBLIC_PREFIX.length)}`);
 }
 
 function textureKeyOf(url: string): string {
@@ -480,7 +472,12 @@ function toRoleSequenceStep(
 export async function loadCelestialCatalog(
   fetchJson: (url: string) => Promise<unknown>,
 ): Promise<CelestialCatalog> {
-  const manifest = parseJson(manifestSchema, await fetchJson(MANIFEST_URL), MANIFEST_URL);
+  const manifest = parseOrThrow(
+    manifestSchema,
+    await fetchJson(MANIFEST_URL),
+    '',
+    `celestial metadata ${MANIFEST_URL}`,
+  );
   const atlasEntries = ATLAS_FAMILIES.map((family) => ({
     family,
     imageUrl: toUrl(manifest.atlases[family].image.path),
@@ -497,13 +494,18 @@ export async function loadCelestialCatalog(
       family,
       {
         textureKey: textureKeyOf(imageUrl),
-        states: parseJson(regionsSchema, regionsJson[index], regionsUrl).states,
+        states: parseOrThrow(
+          regionsSchema,
+          regionsJson[index],
+          '',
+          `celestial metadata ${regionsUrl}`,
+        ).states,
       },
     ]),
   );
 
   // 종류별 id 가 코드의 목록과 정확히 같아야 하므로 enum key record 로 빠짐·남는 id 를 함께 거른다.
-  const rolesById = parseJson(
+  const rolesById = parseOrThrow(
     z.object({
       image: z.record(
         z.enum(IMAGE_ROLE_IDS),
@@ -525,7 +527,8 @@ export async function loadCelestialCatalog(
       'composed-sequence': z.record(z.enum(SEQUENCE_ROLE_IDS), sequenceRole),
     }),
     groupRolesByKind(manifest.roles),
-    MANIFEST_URL,
+    '',
+    `celestial metadata ${MANIFEST_URL}`,
   );
   const imageUrls = new Set(
     manifest.roles.flatMap((manifestRole) =>
@@ -568,7 +571,7 @@ export async function loadCelestialCatalog(
       ...child,
     })),
   ]);
-  const sequences = parseJson(
+  const sequences = parseOrThrow(
     z.object({
       sequences: z.record(
         z.string(),
@@ -579,7 +582,8 @@ export async function loadCelestialCatalog(
       ),
     }),
     sequencesJson,
-    sequencesUrl,
+    '',
+    `celestial metadata ${sequencesUrl}`,
   ).sequences;
 
   // 관계 데이터가 없으므로 sequence child 는 fallback sequence 로 펼친다.

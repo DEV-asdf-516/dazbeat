@@ -1,15 +1,17 @@
+import { META } from 'pb-query';
+import { compileFilter } from 'pb-query/filter';
 import type PocketBase from 'pocketbase';
 import type { RecordModel } from 'pocketbase';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { PlayReview } from '../../../src/data/ranking.js';
 import {
+  ACHIEVEMENTS,
   EARNED_CHART_MARKS,
   EARNED_ACHIEVEMENTS,
   PLAY_RESULTS,
   SCORES,
   EARNED_SONG_MARKS,
-} from '../../../src/pbCollections.js';
-import { where } from '../../../src/pbQuery.js';
+} from '../../../src/pbSchema.js';
 import type { Chart, InputEvent } from '../../../src/rhythm/types.js';
 import { simulateClientPlay } from '../../rhythm/playSimulation.js';
 import { createTempDir, removeTempDir, startPocketBase } from './pocketBaseServer.js';
@@ -172,24 +174,27 @@ function listOwn(
 }
 
 const findPlayResults = (userId: string) =>
-  listOwn(PLAY_RESULTS.name, where(PLAY_RESULTS, [{ user: userId }]));
+  listOwn(PLAY_RESULTS[META].name, compileFilter(PLAY_RESULTS.user.eq(userId)));
 const findMarks = (userId: string) =>
-  listOwn(EARNED_CHART_MARKS.name, where(EARNED_CHART_MARKS, [{ user: userId }]));
+  listOwn(EARNED_CHART_MARKS[META].name, compileFilter(EARNED_CHART_MARKS.user.eq(userId)));
 const findSongMarks = async (userId: string) =>
-  (await listOwn(EARNED_SONG_MARKS.name, where(EARNED_SONG_MARKS, [{ user: userId }]))).map(
-    (record) => ({
-      song: String(record['song']),
-      kind: String(record['kind']),
-    }),
-  );
+  (
+    await listOwn(EARNED_SONG_MARKS[META].name, compileFilter(EARNED_SONG_MARKS.user.eq(userId)))
+  ).map((record) => ({
+    song: String(record['song']),
+    kind: String(record['kind']),
+  }));
 function getProfile(client: PocketBase): Promise<ProfileResponse> {
   return client.send<ProfileResponse>('/api/dazbeat/me/profile', { method: 'GET' });
 }
 
 const findEarned = async (userId: string): Promise<string[]> =>
-  (await listOwn(EARNED_ACHIEVEMENTS.name, where(EARNED_ACHIEVEMENTS, [{ user: userId }]))).map(
-    (record) => String(record['achievement']),
-  );
+  (
+    await listOwn(
+      EARNED_ACHIEVEMENTS[META].name,
+      compileFilter(EARNED_ACHIEVEMENTS.user.eq(userId)),
+    )
+  ).map((record) => String(record['achievement']));
 
 beforeAll(async () => {
   dataDir = await createTempDir('achievements');
@@ -237,7 +242,7 @@ describe('POST /api/dazbeat/play/{sessionId}/result achievements', () => {
     ]);
     const marks = await findMarks(player.id);
     expect(marks.map((mark) => String(mark['kind'])).sort()).toEqual(['ap', 'clear', 'fc', 's']);
-    for (const mark of marks) {
+    marks.forEach((mark) =>
       expect(mark).toMatchObject({
         song: leoSong.id,
         difficulty: 'easy',
@@ -245,8 +250,8 @@ describe('POST /api/dazbeat/play/{sessionId}/result achievements', () => {
         chartRevision: revision,
         constellation: 'leo',
         source: 'play',
-      });
-    }
+      }),
+    );
     expect((await findEarned(player.id)).sort()).toEqual(
       [...FIRST_PERFECT_LEO_ACHIEVEMENTS].sort(),
     );
@@ -303,11 +308,9 @@ describe('POST /api/dazbeat/play/{sessionId}/result achievements', () => {
     ]);
     const marks = await findMarks(player.id);
     expect(marks).toHaveLength(4);
-    for (const mark of marks) {
-      expect(mark['chartRevision']).toBe(issuedRevision);
-    }
-    const scoreFilter = where(SCORES, [{ user: player.id }]);
-    const [score] = await listOwn(SCORES.name, scoreFilter);
+    marks.forEach((mark) => expect(mark['chartRevision']).toBe(issuedRevision));
+    const scoreFilter = compileFilter(SCORES.user.eq(player.id));
+    const [score] = await listOwn(SCORES[META].name, scoreFilter);
     expect(score?.['chartRevision']).toBe(issuedRevision);
   });
 
@@ -386,7 +389,7 @@ describe('GET /api/dazbeat/me/profile achievements', () => {
   it('grants an album achievement from stored marks once', async () => {
     const player = await newPlayer();
     for (const chart of albumCharts) {
-      await server.superuser.collection(EARNED_CHART_MARKS.name).create({
+      await server.superuser.collection(EARNED_CHART_MARKS[META].name).create({
         user: player.id,
         kind: 'clear',
         song: String(chart['song']),
@@ -438,7 +441,7 @@ describe('GET /api/dazbeat/me/profile achievements', () => {
 
   it('keeps a retired featured achievement and its earned row out of the catalog', async () => {
     const player = await newPlayer();
-    await server.superuser.collection(EARNED_ACHIEVEMENTS.name).create({
+    await server.superuser.collection(EARNED_ACHIEVEMENTS[META].name).create({
       user: player.id,
       achievement: 'S_20_CHARTS',
     });
@@ -469,7 +472,7 @@ describe('GET /api/dazbeat/me/profile achievements', () => {
       nameJa: '消す実績',
       nameEn: 'Deleted Later',
     });
-    await server.superuser.collection(EARNED_ACHIEVEMENTS.name).create({
+    await server.superuser.collection(EARNED_ACHIEVEMENTS[META].name).create({
       user: player.id,
       achievement: 'DELETED_LATER',
     });
@@ -553,9 +556,7 @@ describe('saving achievements from the dashboard', () => {
   }
 
   async function findDefinitions(key: string): Promise<RecordModel[]> {
-    return server.superuser
-      .collection('achievements')
-      .getFullList({ filter: server.superuser.filter('key = {:key}', { key }) });
+    return listOwn(ACHIEVEMENTS[META].name, compileFilter(ACHIEVEMENTS.key.eq(key)));
   }
 
   it.each<[string, Record<string, string | number>, string, string]>([

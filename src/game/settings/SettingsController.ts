@@ -29,10 +29,13 @@ import {
   hoverSettingsButton,
   moveFocus,
   pointRowButton,
+  dragSpeedSlider,
   pressBack,
   pressSettingsButton,
+  pressSpeedSlider,
   readSettingsKey,
   releaseSettingsButton,
+  releaseSpeedSlider,
   requestReset,
   unhoverRow,
   unhoverSettingsButton,
@@ -116,6 +119,30 @@ export class SettingsController {
       return;
     }
     this.apply(applyPointer(state, (current) => focusRow(current, index)));
+  }
+
+  pressSpeedSlider(index: number, progress: number): void {
+    const state = this.open;
+    if (state === null) {
+      return;
+    }
+    this.apply(applyPointer(state, (current) => pressSpeedSlider(current, index, progress)));
+  }
+
+  dragSpeedSlider(progress: number): void {
+    const state = this.open;
+    if (state === null) {
+      return;
+    }
+    this.apply(applyPointer(state, (current) => dragSpeedSlider(current, progress)));
+  }
+
+  releaseSpeedSlider(): void {
+    const state = this.open;
+    if (state === null) {
+      return;
+    }
+    this.apply(releaseSpeedSlider(state));
   }
 
   captureKey(event: Pick<KeyboardEvent, 'code' | 'repeat'>): boolean {
@@ -321,9 +348,7 @@ export class SettingsController {
       return;
     }
     this.state = next;
-    for (const effect of getSettingsEffects(previous, next)) {
-      this.runEffect(effect);
-    }
+    getSettingsEffects(previous, next).forEach((effect) => this.runEffect(effect));
     this.screen.render(previous, next);
   }
 

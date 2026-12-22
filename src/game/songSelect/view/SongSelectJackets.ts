@@ -40,6 +40,9 @@ export class SongSelectJackets {
     ) {
       return;
     }
+    if (state.kind !== 'unranged') {
+      this.failedSongIds.clear();
+    }
     this.removeOutside(range, inUse);
     if (state.kind === 'loading') {
       this.state = {

@@ -1,3 +1,7 @@
+import { cp, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { META } from 'pb-query';
+import { compileFilter } from 'pb-query/filter';
 import type PocketBase from 'pocketbase';
 import type { RecordModel } from 'pocketbase';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -6,10 +10,17 @@ import {
   EARNED_ACHIEVEMENTS,
   PLAY_RESULTS,
   EARNED_SONG_MARKS,
-} from '../../../src/pbCollections.js';
-import { where } from '../../../src/pbQuery.js';
-import { createClient, createTempDir, removeTempDir, startPocketBase } from './pocketBaseServer.js';
+  USERS,
+} from '../../../src/pbSchema.js';
+import {
+  REPO_HOOKS_DIR,
+  createClient,
+  createTempDir,
+  removeTempDir,
+  startPocketBase,
+} from './pocketBaseServer.js';
 import type { PocketBaseServer } from './pocketBaseServer.js';
+import { EXPLAIN_STATEMENTS_SOURCE, writeStatistics } from './queryPlans.js';
 import {
   createChart,
   createSong,
@@ -115,7 +126,7 @@ async function storedFeatured(userId: string): Promise<string> {
 }
 
 function storeClearMark(userId: string): Promise<RecordModel> {
-  return server.superuser.collection(EARNED_CHART_MARKS.name).create({
+  return server.superuser.collection(EARNED_CHART_MARKS[META].name).create({
     user: userId,
     kind: 'clear',
     song: song.id,
@@ -128,7 +139,7 @@ function storeClearMark(userId: string): Promise<RecordModel> {
 }
 
 function earn(userId: string, achievement: string): Promise<RecordModel> {
-  return server.superuser.collection(EARNED_ACHIEVEMENTS.name).create({
+  return server.superuser.collection(EARNED_ACHIEVEMENTS[META].name).create({
     user: userId,
     achievement,
   });
@@ -214,8 +225,8 @@ describe('GET /api/dazbeat/me/profile', () => {
 
     expect(second.newAchievements).toEqual([]);
     expect(second.achievements).toEqual(first.achievements);
-    const earnedFilter = where(EARNED_ACHIEVEMENTS, [{ user: player.id }]);
-    const stored = await server.superuser.collection(EARNED_ACHIEVEMENTS.name).getFullList({
+    const earnedFilter = compileFilter(EARNED_ACHIEVEMENTS.user.eq(player.id));
+    const stored = await server.superuser.collection(EARNED_ACHIEVEMENTS[META].name).getFullList({
       filter: server.superuser.filter(earnedFilter.expression, earnedFilter.params),
     });
     expect(stored).toHaveLength(STORED_CLEAR_ACHIEVEMENTS.length);
@@ -398,8 +409,8 @@ describe('saving the featured achievement through the users API', () => {
     await updateOwnUser(player, { featuredAchievement: 'FIRST_AP' });
 
     expect(await storedFeatured(player.id)).toBe('FIRST_AP');
-    const earnedFilter = where(EARNED_ACHIEVEMENTS, [{ user: player.id }]);
-    const stored = await server.superuser.collection(EARNED_ACHIEVEMENTS.name).getFullList({
+    const earnedFilter = compileFilter(EARNED_ACHIEVEMENTS.user.eq(player.id));
+    const stored = await server.superuser.collection(EARNED_ACHIEVEMENTS[META].name).getFullList({
       filter: server.superuser.filter(earnedFilter.expression, earnedFilter.params),
     });
     expect(stored).toHaveLength(1);
@@ -463,9 +474,7 @@ describe('accounts', () => {
 
     const nicknames = await Promise.all(players.map((player) => storedNickname(player.id)));
 
-    for (const nickname of nicknames) {
-      expect(nickname).toMatch(DEFAULT_NICKNAME);
-    }
+    nicknames.forEach((nickname) => expect(nickname).toMatch(DEFAULT_NICKNAME));
     expect(new Set(nicknames).size).toBe(nicknames.length);
   });
 
@@ -482,7 +491,7 @@ describe('accounts', () => {
     await storeClearMark(player.id);
     // 저장된 mark 로 프로필을 조회하면 그 곡의 마스터와 업적이 기록된다.
     await getProfile(player.client);
-    await server.superuser.collection(PLAY_RESULTS.name).create({
+    await server.superuser.collection(PLAY_RESULTS[META].name).create({
       user: player.id,
       session: `session-${player.id}`,
       song: song.id,
@@ -505,10 +514,10 @@ describe('accounts', () => {
       achievedAt: new Date().toISOString(),
     });
     const ownFilters = [
-      [PLAY_RESULTS.name, where(PLAY_RESULTS, [{ user: player.id }])],
-      [EARNED_CHART_MARKS.name, where(EARNED_CHART_MARKS, [{ user: player.id }])],
-      [EARNED_SONG_MARKS.name, where(EARNED_SONG_MARKS, [{ user: player.id }])],
-      [EARNED_ACHIEVEMENTS.name, where(EARNED_ACHIEVEMENTS, [{ user: player.id }])],
+      [PLAY_RESULTS[META].name, compileFilter(PLAY_RESULTS.user.eq(player.id))],
+      [EARNED_CHART_MARKS[META].name, compileFilter(EARNED_CHART_MARKS.user.eq(player.id))],
+      [EARNED_SONG_MARKS[META].name, compileFilter(EARNED_SONG_MARKS.user.eq(player.id))],
+      [EARNED_ACHIEVEMENTS[META].name, compileFilter(EARNED_ACHIEVEMENTS.user.eq(player.id))],
     ] as const;
     const countOwn = () =>
       Promise.all(
@@ -526,5 +535,176 @@ describe('accounts', () => {
     await server.superuser.collection('users').delete(player.id);
 
     expect(await countOwn()).toEqual([0, 0, 0, 0]);
+  });
+});
+
+const NICKNAME_PLANS_ROUTE = '/api/test/nickname-plans';
+const NICKNAME_PLANS_ROUTE_HOOK = `/// <reference path="../pb_data/types.d.ts" />
+routerAdd(
+  'POST',
+  '${NICKNAME_PLANS_ROUTE}',
+  (e) => {
+    const { createContext } = require(\`\${__hooks}/lib/context.cjs\`);
+    const { isNicknameTaken, readTakenNicknames, readNumberedNicknames } = require(
+      \`\${__hooks}/lib/profile/repository.cjs\`,
+    );
+    ${EXPLAIN_STATEMENTS_SOURCE}
+    const { nickname, holderId, otherId, candidates, numbered } = e.requestInfo().body;
+    const explainRead = (read) => {
+      let value;
+      const plans = explainStatements((app) => {
+        value = read(createContext(app));
+      });
+      return { plans, value };
+    };
+    return e.json(200, {
+      takenByOther: explainRead((ctx) => isNicknameTaken(ctx, nickname, otherId)),
+      takenByHolder: explainRead((ctx) => isNicknameTaken(ctx, nickname, holderId)),
+      taken: explainRead((ctx) => Array.from(readTakenNicknames(ctx, candidates))),
+      numbered: numbered.map(({ prefix, digits }) =>
+        explainRead((ctx) => readNumberedNicknames(ctx, prefix, digits)),
+      ),
+    });
+  },
+  $apis.requireSuperuserAuth(),
+);
+`;
+
+const USER_STATISTICS = [
+  {
+    table: 'users',
+    index: 'idx_users_nickname_nocase',
+    stat: '20000 1',
+  },
+  {
+    table: 'users',
+    index: 'idx_tokenKey__pb_users_auth_',
+    stat: '20000 1',
+  },
+  {
+    table: 'users',
+    index: 'idx_email__pb_users_auth_',
+    stat: '20000 1',
+  },
+  {
+    table: 'users',
+    index: 'idx_users_email',
+    stat: '20000 1',
+  },
+  {
+    table: 'users',
+    index: 'sqlite_autoindex_users_1',
+    stat: '20000 1',
+  },
+];
+
+interface ExplainedRead<T> {
+  plans: string[][];
+  value: T;
+}
+
+interface NicknamePlans {
+  takenByOther: ExplainedRead<boolean>;
+  takenByHolder: ExplainedRead<boolean>;
+  taken: ExplainedRead<string[]>;
+  numbered: ExplainedRead<string[]>[];
+}
+
+describe('nickname reads', () => {
+  const dirs: string[] = [];
+  let planServer: PocketBaseServer | undefined;
+
+  afterAll(async () => {
+    await planServer?.stop();
+    await Promise.all(dirs.map((dir) => removeTempDir(dir)));
+  });
+
+  it('search the case-insensitive nickname index with production statistics', async () => {
+    const planDataDir = await createTempDir('nickname-plans');
+    const hooksDir = await createTempDir('hooks-nickname-plans');
+    dirs.push(planDataDir, hooksDir);
+    await cp(REPO_HOOKS_DIR, hooksDir, { recursive: true });
+    await writeFile(join(hooksDir, 'testNicknamePlans.pb.js'), NICKNAME_PLANS_ROUTE_HOOK);
+    const start = async () => {
+      planServer = await startPocketBase({
+        dataDir: planDataDir,
+        hooksDir,
+      });
+      return planServer;
+    };
+    const seeded = await start();
+    const nicknames = [
+      '과즙이0001',
+      '과즙이0002',
+      '과즙이0010',
+      '과즙이00a1',
+      '과즙이00001',
+      'Orion',
+      'vEGA',
+      'Star0001',
+      'Star0002',
+      'star0003',
+    ];
+    const ids = new Map<string, string>();
+    for (const [index, nickname] of nicknames.entries()) {
+      const record = await seeded.superuser.collection(USERS[META].name).create({
+        email: `nickname${index}@example.com`,
+        password: 'user-password',
+        passwordConfirm: 'user-password',
+        nickname,
+      });
+      ids.set(nickname, record.id);
+    }
+    await seeded.stop();
+    writeStatistics(planDataDir, USER_STATISTICS);
+    const { superuser } = await start();
+
+    const reads = await superuser.send<NicknamePlans>(NICKNAME_PLANS_ROUTE, {
+      method: 'POST',
+      body: {
+        nickname: 'ORION',
+        holderId: ids.get('Orion'),
+        otherId: ids.get('vEGA'),
+        candidates: ['과즙이0001', '과즙이0003', '과즙이0010', 'ORION', 'Vega', 'Nobody'],
+        numbered: [
+          {
+            prefix: '과즙이',
+            digits: 4,
+          },
+          {
+            prefix: 'Star',
+            digits: 4,
+          },
+        ],
+      },
+    });
+
+    expect(reads.takenByOther.value).toBe(true);
+    expect(reads.takenByHolder.value).toBe(false);
+    expect([...reads.taken.value].sort()).toEqual(['Orion', 'vEGA', '과즙이0001', '과즙이0010']);
+    expect(reads.numbered.map(({ value }) => value)).toEqual([
+      ['과즙이0001', '과즙이0002', '과즙이0010'],
+      ['Star0001', 'Star0002'],
+    ]);
+    const explained = {
+      takenByOther: reads.takenByOther,
+      takenByHolder: reads.takenByHolder,
+      numberedDefault: reads.numbered[0],
+      numberedAscii: reads.numbered[1],
+    };
+    for (const [name, read] of Object.entries(explained)) {
+      expect(read?.plans, name).toHaveLength(1);
+      const text = (read?.plans[0] ?? []).join('\n');
+      expect(text, name).toMatch(
+        /SEARCH users USING (COVERING )?INDEX idx_users_nickname_nocase \(/,
+      );
+      expect(text, name).not.toMatch(/SCAN users/);
+    }
+    expect(reads.taken.plans).toHaveLength(1);
+    expect(reads.taken.plans[0]?.join('\n')).toMatch(
+      /SEARCH users USING (COVERING )?INDEX idx_users_nickname_nocase \(nickname=\?\)/,
+    );
+    expect(explained.numberedDefault?.plans.join('\n')).not.toContain('TEMP B-TREE');
+    expect(explained.numberedAscii?.plans.join('\n')).not.toContain('TEMP B-TREE');
   });
 });

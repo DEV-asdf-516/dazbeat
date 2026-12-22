@@ -8,13 +8,10 @@ routerAdd(
       `${__hooks}/lib/account/dto.cjs`,
     );
     const { deleteAccount } = require(`${__hooks}/lib/account/service.cjs`);
-    const { HTTP_STATUS } = require(`${__hooks}/lib/pbQuery.cjs`);
+    const { HTTP_STATUS } = require(`${__hooks}/lib/httpStatus.cjs`);
+    const fail = (status, code, message) => e.json(status, { status, code, message });
     const reject = (code) =>
-      e.json(ACCOUNT_REJECTIONS[code].status, {
-        status: ACCOUNT_REJECTIONS[code].status,
-        code,
-        message: ACCOUNT_REJECTIONS[code].message,
-      });
+      fail(ACCOUNT_REJECTIONS[code].status, code, ACCOUNT_REJECTIONS[code].message);
 
     let keys;
     try {
@@ -28,12 +25,7 @@ routerAdd(
       }
       throw error;
     }
-    const deletion = deleteAccount(
-      { Record, DynamicModel, arrayOf, dbx: $dbx, security: $security },
-      e.app,
-      keys,
-      e.auth.id,
-    );
+    const deletion = deleteAccount({ security: $security }, e.app, keys, e.auth.id);
     if (deletion.kind === 'rejected') {
       return reject(deletion.code);
     }
@@ -43,19 +35,29 @@ routerAdd(
   $apis.bodyLimit(4096),
 );
 
-// 기존 로그인, 이메일로 기존 계정에 연결, 신규 가입 모두 이 확인을 지난다. 확인과 e.next() 를 한
-// 트랜잭션에 두어 계정 삭제와 끼어들지 못하게 한다.
+// 기존 로그인, 이메일로 기존 계정에 연결, 신규 가입 모두 허용 목록과 재가입 차단 확인을 지난다.
+// 재가입 차단 확인과 e.next() 를 한 트랜잭션에 두어 계정 삭제와 끼어들지 못하게 한다.
 onRecordAuthWithOAuth2Request((e) => {
-  const { parseRejoinBlockKeys, InvalidRejoinBlockKeysError, ACCOUNT_REJECTIONS } = require(
-    `${__hooks}/lib/account/dto.cjs`,
-  );
-  const { checkRejoin } = require(`${__hooks}/lib/account/service.cjs`);
+  const {
+    parseRejoinBlockKeys,
+    parseSignInAllowedEmails,
+    parseSignInEmail,
+    InvalidRejoinBlockKeysError,
+    ACCOUNT_REJECTIONS,
+  } = require(`${__hooks}/lib/account/dto.cjs`);
+  const { createContext } = require(`${__hooks}/lib/context.cjs`);
+  const { checkRejoin, checkSignInAllowed } = require(`${__hooks}/lib/account/service.cjs`);
+  const fail = (status, code, message) => e.json(status, { status, code, message });
   const reject = (code) =>
-    e.json(ACCOUNT_REJECTIONS[code].status, {
-      status: ACCOUNT_REJECTIONS[code].status,
-      code,
-      message: ACCOUNT_REJECTIONS[code].message,
-    });
+    fail(ACCOUNT_REJECTIONS[code].status, code, ACCOUNT_REJECTIONS[code].message);
+
+  const signInCheck = checkSignInAllowed(
+    parseSignInAllowedEmails($os.getenv('DAZBEAT_SIGN_IN_ALLOWED_EMAILS')),
+    parseSignInEmail(e.oAuth2User.email),
+  );
+  if (signInCheck.kind === 'rejected') {
+    return reject(signInCheck.code);
+  }
 
   let keys;
   try {
@@ -71,7 +73,7 @@ onRecordAuthWithOAuth2Request((e) => {
   }
   let check;
   e.app.runInTransaction((txApp) => {
-    check = checkRejoin({ DynamicModel, arrayOf, dbx: $dbx, security: $security }, txApp, keys, {
+    check = checkRejoin({ security: $security }, createContext(txApp), keys, {
       provider: e.providerName,
       providerId: e.oAuth2User.id,
     });
@@ -94,6 +96,7 @@ onRecordDeleteRequest((e) => {
     return;
   }
   const { ACCOUNT_REJECTIONS } = require(`${__hooks}/lib/account/dto.cjs`);
+  const fail = (status, code, message) => e.json(status, { status, code, message });
   const { status, message } = ACCOUNT_REJECTIONS.external_auth_locked;
-  return e.json(status, { status, code: 'external_auth_locked', message });
+  return fail(status, 'external_auth_locked', message);
 }, '_externalAuths');

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { YouTubePlayerHandlers } from '../../../src/audio/YouTubePlayer.js';
+import type { MaintenanceWindow } from '../../../src/maintenance.js';
 import type { ChartTopRank, MyChartRecord } from '../../../src/data/ranking.js';
 import { ALL_SONGS_QUERY, getAvailableCharts } from '../../../src/data/songs.js';
 import type {
@@ -8,32 +9,37 @@ import type {
   SongBatch,
   SongBatchCursor,
   SongCategory,
+  SongFilter,
   SongQuery,
 } from '../../../src/data/songs.js';
 import { requireDefined } from '../../../src/invariant.js';
+import { isInRange } from '../../../src/range.js';
 import { AccountRejoinBlockedError } from '../../../src/data/account.js';
 import type { AuthUser } from '../../../src/data/account.js';
 import { parseNickname } from '../../../src/data/nickname.js';
 import { isShallowEqual } from '../../../src/shallowEqual.js';
 import type { Difficulty, LaneCount } from '../../../src/rhythm/types.js';
-import type { SongSelectRestore } from '../../../src/game/app/sceneRoutes.js';
-import { SongFeed } from '../../../src/game/app/SongFeed.js';
+import type { PlayMode, SongSelectRestore } from '../../../src/game/app/sceneRoutes.js';
+import { getPlayDurationMs } from '../../../src/rhythm/playTiming.js';
+import { SharedSongFeeds, SongFeed } from '../../../src/game/app/SongFeed.js';
 import { isControlsHelpShown } from '../../../src/game/app/controlsGuide.js';
 import { SongSelectController } from '../../../src/game/songSelect/SongSelectController.js';
 import {
   getChangedRegions,
-  getChangedRowSlots,
+  getChangedRowIndices,
   getRetryButtonView,
   getSelectedRecordView,
-  getSongPage,
-  getSongRows,
+  getSongRow,
 } from '../../../src/game/songSelect/state/songSelectState.js';
-import type { SongSelectView } from '../../../src/game/songSelect/state/songSelectState.js';
+import type {
+  SongRowView,
+  SongSelectView,
+} from '../../../src/game/songSelect/state/songSelectState.js';
 import type { ChartRecords } from '../../../src/storage/chartRecords.js';
 import type { SoundEffect } from '../../../src/game/ui/view/soundEffects.js';
 
 const PAGE_SIZE = 2;
-const ROWS_PER_PAGE = 3;
+const VISIBLE_ROW_COUNT = 3;
 const CATALOG_SIZE = 6;
 const RELEASED_ON = '2026-05-01';
 const WHEEL_STEP_PX = 100;
@@ -101,8 +107,8 @@ function createServer(songs: readonly Song[]) {
       (song) =>
         (query.category === 'all' || song.category === query.category) &&
         (level === null ||
-          getAvailableCharts(song, level.laneCount).some(
-            (chart) => chart.level >= level.min && chart.level <= level.max,
+          getAvailableCharts(song, level.laneCount).some((chart) =>
+            isInRange(chart.level, level.min, level.max),
           )),
     );
     const matched = inQuery
@@ -112,7 +118,6 @@ function createServer(songs: readonly Song[]) {
     const batch: SongBatch = {
       songs: matched,
       next: matched.length === PAGE_SIZE && last !== undefined ? cursorOf(last) : null,
-      totalCount: after === null ? inQuery.length : null,
     };
     return new Promise<SongBatch>((resolve, reject) => {
       calls.push({
@@ -129,6 +134,13 @@ function createServer(songs: readonly Song[]) {
     loadBatch,
     cursorOf,
   };
+}
+
+function windowRows(view: SongSelectView): SongRowView[] {
+  const { state } = view;
+  return Array.from({ length: state.visibleRowCount }, (_, slot) =>
+    getSongRow(state, state.topIndex + slot),
+  );
 }
 
 async function settle(
@@ -150,11 +162,15 @@ async function settle(
 interface FakePlayer {
   readonly videoId: string;
   readonly handlers: YouTubePlayerHandlers;
+  readonly videoLoads: { readonly videoId: string; readonly fromSec: number }[];
   readonly playsSec: number[];
   readonly volumes: number[];
+  pauseCount: number;
   isDestroyed: boolean;
+  load(videoId: string, fromSec: number): void;
   requestPlay(fromSec: number): void;
   setVolume(volume: number): void;
+  pause(): void;
   destroy(): void;
 }
 
@@ -190,11 +206,21 @@ function createPreview(volume: number) {
           const player: FakePlayer = {
             videoId,
             handlers,
+            videoLoads: [],
             playsSec: [],
             volumes: [],
+            pauseCount: 0,
             isDestroyed: false,
+            load: (loadedVideoId, fromSec) =>
+              player.videoLoads.push({
+                videoId: loadedVideoId,
+                fromSec,
+              }),
             requestPlay: (fromSec) => player.playsSec.push(fromSec),
             setVolume: (value) => player.volumes.push(value),
+            pause: () => {
+              player.pauseCount += 1;
+            },
             destroy: () => {
               player.isDestroyed = true;
             },
@@ -220,7 +246,8 @@ function createEmptyCatalogHarness(
 ) {
   const preview = createPreview(volume);
   const server = createServer(songs);
-  const catalog = new SongFeed(ALL_SONGS_QUERY, server.loadBatch);
+  const sharedFeeds = new SharedSongFeeds(server.loadBatch);
+  const { catalog } = sharedFeeds;
   const created: SongFeed[] = [];
   const renders: { view: SongSelectView; previous: SongSelectView | null }[] = [];
   const plays: { chart: ChartRef; restore: SongSelectRestore }[] = [];
@@ -235,25 +262,34 @@ function createEmptyCatalogHarness(
     resolve: (items: readonly MyChartRecord[]) => void;
     reject: (error: unknown) => void;
   }[] = [];
+  const maintenanceLoads: ((loaded: MaintenanceWindow | null) => void)[] = [];
+  const wallClock = { nowMs: 0 };
   let localRecordReads = 0;
   let mainExits = 0;
   let profileOpens = 0;
   let accountRenders = 0;
   let controller: SongSelectController | undefined;
-  const open = (restore?: SongSelectRestore): SongSelectController => {
+  const open = (
+    restore?: SongSelectRestore,
+    feeds: 'fake' | 'shared' = 'fake',
+    mode: PlayMode = 'standard',
+  ): SongSelectController => {
     controller = new SongSelectController(
       {
-        feeds: {
-          catalog,
-          create: (query) => {
-            if (isShallowEqual(query, ALL_SONGS_QUERY)) {
-              return catalog;
-            }
-            const feed = new SongFeed(query, server.loadBatch);
-            created.push(feed);
-            return feed;
-          },
-        },
+        feeds:
+          feeds === 'shared'
+            ? sharedFeeds
+            : {
+                catalog,
+                create: (query) => {
+                  if (isShallowEqual(query, ALL_SONGS_QUERY)) {
+                    return catalog;
+                  }
+                  const feed = new SongFeed(query, server.loadBatch);
+                  created.push(feed);
+                  return feed;
+                },
+              },
         random,
         preview: preview.ports,
         rankings: {
@@ -277,6 +313,11 @@ function createEmptyCatalogHarness(
           localRecordReads += 1;
           return RECORDS;
         },
+        loadMaintenanceWindow: () =>
+          new Promise((resolve) => {
+            maintenanceLoads.push(resolve);
+          }),
+        clock: () => wallClock.nowMs,
         signIn,
       },
       {
@@ -307,10 +348,11 @@ function createEmptyCatalogHarness(
         },
         playSound: (sound) => sounds.push(sound),
       },
-      ROWS_PER_PAGE,
+      VISIBLE_ROW_COUNT,
       laneCount,
       restore,
       WHEEL_STEP_PX,
+      mode,
     );
     controller.start();
     return controller;
@@ -326,6 +368,8 @@ function createEmptyCatalogHarness(
     rankingOpens,
     myRankingRequests,
     myRecordRequests,
+    maintenanceLoads,
+    wallClock,
     open,
     get localRecordReads(): number {
       return localRecordReads;
@@ -374,7 +418,6 @@ async function createHarness(
   await settle(server.calls[0], 'resolve', {
     songs: loaded,
     next: songs.length > CATALOG_SIZE && last !== undefined ? server.cursorOf(last) : null,
-    totalCount: songs.length,
   });
   await request;
   server.calls.length = 0;
@@ -412,7 +455,7 @@ const covers = songs.filter((song) => song.category === 'cover');
 const coverIds = covers.map((song) => song.id);
 
 describe('SongSelectController categories', () => {
-  it('opens ALL with the shared catalog and no request when it already holds two pages', async () => {
+  it('opens ALL with the shared catalog and no request when it already holds two windows of songs', async () => {
     const harness = await openHarness(songs);
 
     expect(harness.server.calls).toHaveLength(0);
@@ -503,7 +546,6 @@ describe('SongSelectController categories', () => {
     await settle(harness.server.calls[0], 'resolve', {
       songs: served,
       next: null,
-      totalCount: served.length,
     });
 
     expect(harness.view.state.songs).toEqual(served);
@@ -630,13 +672,15 @@ describe('SongSelectController notices', () => {
 });
 
 describe('SongSelectController batches', () => {
-  it('requests the next batch only when the selection reaches the last loaded page', async () => {
+  it('requests the next batch only when fewer songs than a window are left below the window', async () => {
     const harness = await openHarness(songs);
 
-    harness.controller.moveSong(2);
+    harness.controller.moveSong(1);
+    expect(harness.view.state.topIndex).toBe(0);
     expect(harness.server.calls).toHaveLength(0);
     harness.controller.moveSong(1);
 
+    expect(harness.view.state.topIndex).toBe(1);
     expect(harness.server.calls).toHaveLength(1);
     expect(harness.server.calls[0]?.after).toEqual(
       harness.server.cursorOf(requireDefined(songs[5], 'Missing song', 5)),
@@ -645,21 +689,8 @@ describe('SongSelectController batches', () => {
     await settle(harness.server.calls[0]);
 
     expect(harness.view.state.songs).toHaveLength(CATALOG_SIZE + PAGE_SIZE);
-    expect(selectedId(harness.view)).toBe('song-003');
+    expect(selectedId(harness.view)).toBe('song-002');
     expect(harness.server.calls).toHaveLength(1);
-  });
-
-  it('reports the whole list size before every song is received', async () => {
-    const harness = await openHarness(songs);
-
-    expect(harness.view.state.songs).toHaveLength(CATALOG_SIZE);
-    expect(harness.view.songCount).toBe(songs.length);
-
-    harness.controller.selectFilter('cover');
-    await settle(harness.server.calls[0]);
-
-    expect(harness.view.state.songs).toHaveLength(PAGE_SIZE);
-    expect(harness.view.songCount).toBe(covers.length);
   });
 
   it('shows loading more only while the next batch of a listed category is on its way', async () => {
@@ -674,6 +705,11 @@ describe('SongSelectController batches', () => {
 
     await settle(harness.server.calls[0]);
 
+    expect(harness.server.calls).toHaveLength(2);
+    expect(harness.view.isLoadingMore).toBe(true);
+
+    await settle(harness.server.calls[1]);
+
     expect(harness.view.isLoadingMore).toBe(false);
 
     harness.controller.selectFilter('cover');
@@ -682,7 +718,7 @@ describe('SongSelectController batches', () => {
     expect(harness.view.isLoadingMore).toBe(false);
   });
 
-  it('requests the next batch after a response that leaves the selection on the last page', async () => {
+  it('requests the next batch after a response that leaves fewer songs than a window below the window', async () => {
     const harness = await openHarness(songs);
     harness.controller.selectFilter('cover');
 
@@ -696,14 +732,31 @@ describe('SongSelectController batches', () => {
 });
 
 describe('SongSelectController selection', () => {
-  it('selects a row of the current page', async () => {
+  it('selects the song in the clicked slot of the window', async () => {
     const harness = await openHarness(songs);
     harness.controller.moveSong(3);
+    expect(harness.view.state.topIndex).toBe(2);
 
-    harness.controller.selectRow(1);
+    harness.controller.selectRow(0);
 
-    expect(selectedId(harness.view)).toBe('song-004');
+    expect(selectedId(harness.view)).toBe('song-002');
     expect(harness.renders.at(-1)?.previous?.state.current).toMatchObject({ index: 3 });
+  });
+
+  it('moves the window with key and wheel moves and renders the moved window', async () => {
+    const harness = await openHarness(songs);
+    harness.controller.moveSong(1);
+    const renderCount = harness.renders.length;
+
+    harness.controller.moveSong(1);
+
+    expect(harness.renders[renderCount]?.previous?.state.topIndex).toBe(0);
+    expect(harness.renders[renderCount]?.view.state.topIndex).toBe(1);
+
+    harness.controller.scrollByWheel(WHEEL_STEP_PX, 0);
+
+    expect(selectedId(harness.view)).toBe('song-003');
+    expect(harness.renders.at(-1)?.view.state.topIndex).toBe(2);
   });
 
   it('plays only a playable selection', async () => {
@@ -731,7 +784,6 @@ describe('SongSelectController selection', () => {
     await settle(harness.server.calls[0], 'resolve', {
       songs: [],
       next: null,
-      totalCount: 0,
     });
     harness.controller.play();
     expect(harness.plays).toHaveLength(1);
@@ -841,9 +893,7 @@ describe('SongSelectController click sound', () => {
       () => harness.controller.play(),
     ];
 
-    for (const action of actions) {
-      action();
-    }
+    actions.forEach((action) => action());
 
     expect(harness.clickSounds).toBe(8);
     expect(harness.settings).toHaveLength(2);
@@ -1127,8 +1177,10 @@ describe('SongSelectController ranking', () => {
       restore: {
         feed: harness.catalog,
         index: 0,
+        topIndex: 0,
         songId: 'song-000',
         difficulty: 'easy',
+        tabPositions: new Map(),
       },
     };
     expect(harness.rankingOpens).toEqual([opened, opened]);
@@ -1165,9 +1217,7 @@ describe('SongSelectController TOP ranks', () => {
   }
 
   function topRanksOf(view: SongSelectView): (number | null)[] {
-    return getSongRows(view.state, ROWS_PER_PAGE).map((row) =>
-      row.kind === 'song' ? row.topRank : null,
-    );
+    return windowRows(view).map((row) => (row.kind === 'song' ? row.topRank : null));
   }
 
   async function signedInHarness() {
@@ -1405,12 +1455,12 @@ describe('SongSelectController records', () => {
     await flush();
 
     const { previous, view } = requireDefined(harness.renders.at(-1), 'No render');
-    const regions = getChangedRegions(previous, view, ROWS_PER_PAGE);
+    const regions = getChangedRegions(previous, view);
     expect(regions).toEqual(expect.arrayContaining(['rows', 'songInfo']));
-    for (const region of ['jacket', 'filterTabs', 'notice', 'actions'] as const) {
-      expect(regions).not.toContain(region);
-    }
-    expect(getChangedRowSlots(previous, view, ROWS_PER_PAGE)).toEqual([1]);
+    (['jacket', 'filterTabs', 'notice', 'actions'] as const).forEach((region) =>
+      expect(regions).not.toContain(region),
+    );
+    expect(getChangedRowIndices(previous, view)).toEqual([1]);
   });
 
   it('keeps the records when the filter changes', async () => {
@@ -1460,7 +1510,7 @@ function requireRestore(restore: SongSelectRestore | undefined): SongSelectResto
 }
 
 describe('SongSelectController restore', () => {
-  it('restores the song, difficulty, page and row after moving past two pages without requests', async () => {
+  it('restores the song, difficulty and window after moving down the list without requests', async () => {
     const harness = await openHarness(songs);
     harness.controller.moveSong(4);
     await settle(harness.server.calls[0]);
@@ -1473,8 +1523,10 @@ describe('SongSelectController restore', () => {
     expect(restore).toEqual({
       feed: harness.catalog,
       index: 7,
+      topIndex: 5,
       songId: 'song-007',
       difficulty: 'hard',
+      tabPositions: new Map(),
     });
 
     const reopened = reopen(harness, restore);
@@ -1487,10 +1539,7 @@ describe('SongSelectController restore', () => {
     expect(harness.view.state.songs).toBe(harness.catalog.songs);
     expect(selectedId(harness.view)).toBe('song-007');
     expect(difficultyOf(harness.view)).toBe('hard');
-    expect(getSongPage(harness.view.state, ROWS_PER_PAGE)).toMatchObject({
-      pageNumber: 3,
-      selectedSlot: 1,
-    });
+    expect(harness.view.state.topIndex).toBe(5);
   });
 
   it('restores the COVER feed and its category from settings', async () => {
@@ -1507,8 +1556,19 @@ describe('SongSelectController restore', () => {
     expect(restore).toEqual({
       feed: coverFeed,
       index: 2,
+      topIndex: 1,
       songId: coverIds[2],
       difficulty: 'easy',
+      tabPositions: new Map([
+        [
+          'all',
+          {
+            index: 0,
+            topIndex: 0,
+            songId: 'song-000',
+          },
+        ],
+      ]),
     });
 
     const reopened = reopen(harness, restore);
@@ -1526,8 +1586,10 @@ describe('SongSelectController restore', () => {
     reopen(harness, {
       feed: harness.catalog,
       index: 99,
+      topIndex: 0,
       songId: 'missing',
       difficulty: 'hard',
+      tabPositions: new Map(),
     });
 
     expect(selectedId(harness.view)).toBe('song-005');
@@ -1541,7 +1603,6 @@ describe('SongSelectController restore', () => {
     await settle(harness.server.calls[0], 'resolve', {
       songs: [],
       next: null,
-      totalCount: 0,
     });
 
     harness.controller.openSettings();
@@ -1550,8 +1611,19 @@ describe('SongSelectController restore', () => {
     expect(restore).toEqual({
       feed: harness.created[0],
       index: 0,
+      topIndex: 0,
       songId: null,
       difficulty: 'hard',
+      tabPositions: new Map([
+        [
+          'all',
+          {
+            index: 0,
+            topIndex: 0,
+            songId: 'song-000',
+          },
+        ],
+      ]),
     });
 
     const reopened = reopen(harness, restore);
@@ -1646,14 +1718,14 @@ async function readyPreview(harness: ReturnType<typeof createEmptyCatalogHarness
 }
 
 describe('SongSelectController preview timing', () => {
-  it('creates one player for the focused song only after it stays 200ms', async () => {
+  it('creates one player for the focused song only after it stays 100ms', async () => {
     const harness = await createHarness(previewSongs);
     harness.open();
 
-    tickAt(harness, 199);
+    tickAt(harness, 99);
     expect(harness.preview.loads).toHaveLength(0);
 
-    tickAt(harness, 200);
+    tickAt(harness, 100);
     expect(harness.preview.loads).toHaveLength(1);
     requireDefined(harness.preview.loads[0], 'Missing load').resolve();
     await flush();
@@ -1667,52 +1739,50 @@ describe('SongSelectController preview timing', () => {
     const harness = await createHarness(previewSongs);
     harness.open();
 
-    harness.preview.clock.nowMs = 100;
+    harness.preview.clock.nowMs = 50;
     harness.controller.moveSong(1);
-    tickAt(harness, 250);
+    tickAt(harness, 120);
     harness.controller.moveSong(1);
-    tickAt(harness, 449);
+    tickAt(harness, 219);
     expect(harness.preview.loads).toHaveLength(0);
 
-    tickAt(harness, 450);
+    tickAt(harness, 220);
     requireDefined(harness.preview.loads[0], 'Missing load').resolve();
     await flush();
 
     expect(harness.preview.players.map((player) => player.videoId)).toEqual(['video-2']);
   });
 
-  it('destroys the playing player at once on a focus change and waits 200ms for the next song', async () => {
+  it('pauses the player at once on a focus change and loads the next song into it after 100ms', async () => {
     const harness = await createHarness(previewSongs);
     harness.open();
-    const first = await readyPreview(harness, 400);
+    const player = await readyPreview(harness, 400);
 
     harness.preview.clock.nowMs = 2000;
     harness.controller.moveSong(1);
 
-    expect(first.isDestroyed).toBe(true);
-    tickAt(harness, 2199);
+    expect(player.pauseCount).toBe(1);
+    expect(player.isDestroyed).toBe(false);
+    tickAt(harness, 2099);
+    expect(player.videoLoads).toHaveLength(1);
+
+    tickAt(harness, 2100);
+
+    expect(player.videoLoads).toEqual([
+      {
+        videoId: 'video-0',
+        fromSec: 5,
+      },
+      {
+        videoId: 'video-1',
+        fromSec: 5,
+      },
+    ]);
+    expect(harness.preview.players).toHaveLength(1);
     expect(harness.preview.loads).toHaveLength(1);
-
-    tickAt(harness, 2200);
-    requireDefined(harness.preview.loads[1], 'Missing load').resolve();
-    await flush();
-
-    expect(harness.preview.players.map((player) => player.videoId)).toEqual(['video-0', 'video-1']);
   });
 
-  it('drops a late API load of a previous focus', async () => {
-    const harness = await createHarness(previewSongs);
-    harness.open();
-    tickAt(harness, 400);
-
-    harness.controller.moveSong(1);
-    requireDefined(harness.preview.loads[0], 'Missing load').resolve();
-    await flush();
-
-    expect(harness.preview.players).toHaveLength(0);
-  });
-
-  it('ignores ready and state reports of a destroyed player', async () => {
+  it('plays the last focused song when the player gets ready after a focus change while creating', async () => {
     const harness = await createHarness(previewSongs);
     harness.open();
     tickAt(harness, 400);
@@ -1721,30 +1791,81 @@ describe('SongSelectController preview timing', () => {
     const player = requirePlayer(harness, 0);
 
     harness.controller.moveSong(1);
-    player.handlers.onReady();
-    player.handlers.onStateChange('playing');
     tickAt(harness, 500);
+    player.handlers.onReady();
 
-    expect(player.isDestroyed).toBe(true);
-    expect(player.playsSec).toEqual([]);
-    expect(player.volumes).toEqual([]);
+    expect(player.videoLoads).toEqual([
+      {
+        videoId: 'video-1',
+        fromSec: 5,
+      },
+    ]);
+    expect(harness.preview.players).toHaveLength(1);
+  });
+
+  it('plays the last focused song when the player gets ready after a focus change while loading the API', async () => {
+    const harness = await createHarness(previewSongs);
+    harness.open();
+    tickAt(harness, 400);
+
+    harness.controller.moveSong(1);
+    tickAt(harness, 500);
+    requireDefined(harness.preview.loads[0], 'Missing load').resolve();
+    await flush();
+    const player = requirePlayer(harness, 0);
+    player.handlers.onReady();
+
+    expect(harness.preview.loads).toHaveLength(1);
+    expect(harness.preview.players).toHaveLength(1);
+    expect(player.videoLoads).toEqual([
+      {
+        videoId: 'video-1',
+        fromSec: 5,
+      },
+    ]);
+  });
+
+  it('ignores late playing and error events of the previous video', async () => {
+    const harness = await createHarness(previewSongs);
+    harness.open();
+    const player = await readyPreview(harness, 400);
+    player.handlers.onStateChange('playing', 'video-0');
+    harness.preview.clock.nowMs = 1000;
+    harness.controller.moveSong(1);
+    tickAt(harness, 1100);
+
+    player.handlers.onStateChange('playing', 'video-0');
+    player.handlers.onError('videoNotFound', 100, 'video-0');
+    tickAt(harness, 1500);
+    expect(player.volumes).toEqual([0, 0]);
+
+    player.handlers.onStateChange('playing', 'video-1');
+    tickAt(harness, 1650);
+
+    expect(player.volumes).toEqual([0, 0, 0.25]);
   });
 });
 
 describe('SongSelectController preview loop', () => {
-  it('starts muted at the chart start and fades in to the target volume', async () => {
+  it('starts muted at the chart start and fades in to the target volume over 300ms', async () => {
     const harness = await createHarness(previewSongs);
     harness.open();
     const player = await readyPreview(harness, 400);
 
-    expect(player.playsSec).toEqual([5]);
+    expect(player.videoLoads).toEqual([
+      {
+        videoId: 'video-0',
+        fromSec: 5,
+      },
+    ]);
+    expect(player.playsSec).toEqual([]);
     expect(player.volumes).toEqual([0]);
 
     harness.preview.clock.nowMs = 1000;
-    player.handlers.onStateChange('playing');
+    player.handlers.onStateChange('playing', 'video-0');
+    tickAt(harness, 1150);
+    tickAt(harness, 1300);
     tickAt(harness, 1500);
-    tickAt(harness, 2000);
-    tickAt(harness, 3000);
 
     expect(player.volumes).toEqual([0, 0.25, 0.5]);
   });
@@ -1754,18 +1875,18 @@ describe('SongSelectController preview loop', () => {
     harness.open();
     const player = await readyPreview(harness, 400);
     harness.preview.clock.nowMs = 0;
-    player.handlers.onStateChange('playing');
+    player.handlers.onStateChange('playing', 'video-0');
 
     tickAt(harness, 19250);
     expect(player.volumes.at(-1)).toBe(0.25);
     tickAt(harness, 19999);
-    expect(player.playsSec).toEqual([5]);
+    expect(player.playsSec).toEqual([]);
 
     tickAt(harness, 20000);
-    expect(player.playsSec).toEqual([5, 5]);
+    expect(player.playsSec).toEqual([5]);
     expect(player.volumes.at(-1)).toBe(0);
 
-    tickAt(harness, 20500);
+    tickAt(harness, 20150);
     expect(player.volumes.at(-1)).toBe(0.25);
   });
 
@@ -1774,23 +1895,23 @@ describe('SongSelectController preview loop', () => {
     harness.open();
     const player = await readyPreview(harness, 400);
     harness.preview.clock.nowMs = 0;
-    player.handlers.onStateChange('playing');
+    player.handlers.onStateChange('playing', 'video-0');
 
     harness.preview.clock.nowMs = 19999;
-    player.handlers.onPositionReport?.(24.999);
-    expect(player.playsSec).toEqual([5]);
+    player.handlers.onPositionReport?.(24.999, 'video-0');
+    expect(player.playsSec).toEqual([]);
 
     harness.preview.clock.nowMs = 20000;
-    player.handlers.onPositionReport?.(25);
-    expect(player.playsSec).toEqual([5, 5]);
+    player.handlers.onPositionReport?.(25, 'video-0');
+    expect(player.playsSec).toEqual([5]);
     expect(player.volumes.at(-1)).toBe(0);
 
     harness.preview.clock.nowMs = 39999;
-    player.handlers.onPositionReport?.(24.999);
-    expect(player.playsSec).toEqual([5, 5]);
+    player.handlers.onPositionReport?.(24.999, 'video-0');
+    expect(player.playsSec).toEqual([5]);
     harness.preview.clock.nowMs = 40000;
-    player.handlers.onPositionReport?.(25);
-    expect(player.playsSec).toEqual([5, 5, 5]);
+    player.handlers.onPositionReport?.(25, 'video-0');
+    expect(player.playsSec).toEqual([5, 5]);
   });
 
   it('replays a song shorter than 20 seconds after the full 20 second span', async () => {
@@ -1802,14 +1923,14 @@ describe('SongSelectController preview loop', () => {
     harness.open();
     const player = await readyPreview(harness, 400);
     harness.preview.clock.nowMs = 0;
-    player.handlers.onStateChange('playing');
+    player.handlers.onStateChange('playing', 'video-0');
 
     tickAt(harness, 6000);
     tickAt(harness, 19999);
-    expect(player.playsSec).toEqual([5]);
+    expect(player.playsSec).toEqual([]);
 
     tickAt(harness, 20000);
-    expect(player.playsSec).toEqual([5, 5]);
+    expect(player.playsSec).toEqual([5]);
   });
 
   it('plays from the preview start for 20 seconds past the game end', async () => {
@@ -1821,15 +1942,20 @@ describe('SongSelectController preview loop', () => {
     harness.open();
     const player = await readyPreview(harness, 400);
     harness.preview.clock.nowMs = 0;
-    player.handlers.onStateChange('playing');
-    expect(player.playsSec).toEqual([50]);
+    player.handlers.onStateChange('playing', 'video-0');
+    expect(player.videoLoads).toEqual([
+      {
+        videoId: 'video-0',
+        fromSec: 50,
+      },
+    ]);
 
     tickAt(harness, 10000);
     tickAt(harness, 19999);
-    expect(player.playsSec).toEqual([50]);
+    expect(player.playsSec).toEqual([]);
 
     tickAt(harness, 20000);
-    expect(player.playsSec).toEqual([50, 50]);
+    expect(player.playsSec).toEqual([50]);
   });
 
   it('does not count time while buffering', async () => {
@@ -1837,18 +1963,18 @@ describe('SongSelectController preview loop', () => {
     harness.open();
     const player = await readyPreview(harness, 400);
     harness.preview.clock.nowMs = 0;
-    player.handlers.onStateChange('playing');
+    player.handlers.onStateChange('playing', 'video-0');
     harness.preview.clock.nowMs = 3000;
-    player.handlers.onStateChange('buffering');
+    player.handlers.onStateChange('buffering', 'video-0');
 
     tickAt(harness, 20000);
-    expect(player.playsSec).toEqual([5]);
+    expect(player.playsSec).toEqual([]);
 
-    player.handlers.onStateChange('playing');
+    player.handlers.onStateChange('playing', 'video-0');
     tickAt(harness, 36999);
-    expect(player.playsSec).toEqual([5]);
+    expect(player.playsSec).toEqual([]);
     tickAt(harness, 37000);
-    expect(player.playsSec).toEqual([5, 5]);
+    expect(player.playsSec).toEqual([5]);
   });
 
   it('replays at once when the video ends', async () => {
@@ -1856,12 +1982,12 @@ describe('SongSelectController preview loop', () => {
     harness.open();
     const player = await readyPreview(harness, 400);
     harness.preview.clock.nowMs = 0;
-    player.handlers.onStateChange('playing');
+    player.handlers.onStateChange('playing', 'video-0');
     tickAt(harness, 5000);
 
-    player.handlers.onStateChange('ended');
+    player.handlers.onStateChange('ended', 'video-0');
 
-    expect(player.playsSec).toEqual([5, 5]);
+    expect(player.playsSec).toEqual([5]);
     expect(player.volumes.at(-1)).toBe(0);
   });
 
@@ -1870,10 +1996,10 @@ describe('SongSelectController preview loop', () => {
     harness.open();
     const player = await readyPreview(harness, 400);
     harness.preview.clock.nowMs = 0;
-    player.handlers.onStateChange('playing');
+    player.handlers.onStateChange('playing', 'video-0');
     tickAt(harness, 5000);
 
-    expect(player.playsSec).toEqual([5]);
+    expect(player.videoLoads).toHaveLength(1);
     expect(player.volumes).toEqual([0]);
   });
 });
@@ -1901,7 +2027,7 @@ describe('SongSelectController preview focus', () => {
     expect(harness.preview.players).toHaveLength(0);
   });
 
-  it('destroys the player when the focused song disappears', async () => {
+  it('pauses the player without destroying it when the focused song disappears', async () => {
     const harness = await createHarness(previewSongs);
     harness.open();
     const player = await readyPreview(harness, 400);
@@ -1910,7 +2036,9 @@ describe('SongSelectController preview focus', () => {
     tickAt(harness, 5000);
 
     expect(harness.view.notice).toBe('loading');
-    expect(player.isDestroyed).toBe(true);
+    expect(player.pauseCount).toBe(1);
+    expect(player.isDestroyed).toBe(false);
+    expect(player.videoLoads).toHaveLength(1);
     expect(harness.preview.loads).toHaveLength(1);
   });
 
@@ -1927,7 +2055,8 @@ describe('SongSelectController preview focus', () => {
 
     expect(harness.renders.length).toBeGreaterThan(renderCount + 1);
     expect(selectedId(harness.view)).toBe('song-003');
-    expect(player.isDestroyed).toBe(false);
+    expect(player.pauseCount).toBe(0);
+    expect(player.videoLoads).toHaveLength(1);
     expect(harness.preview.loads).toHaveLength(1);
   });
 });
@@ -1967,13 +2096,15 @@ describe('SongSelectController preview close', () => {
 
     harness.controller.close();
     player.handlers.onReady();
-    player.handlers.onStateChange('playing');
+    player.handlers.onStateChange('playing', 'video-0');
     tickAt(harness, 5000);
 
+    expect(player.isDestroyed).toBe(true);
+    expect(player.videoLoads).toEqual([]);
     expect(player.playsSec).toEqual([]);
   });
 
-  it('plays the restored song 200ms after reopening', async () => {
+  it('plays the restored song 100ms after reopening', async () => {
     const harness = await createHarness(previewSongs);
     harness.open();
     harness.controller.moveSong(2);
@@ -1983,10 +2114,10 @@ describe('SongSelectController preview close', () => {
 
     harness.preview.clock.nowMs = 1000;
     harness.open(restore);
-    tickAt(harness, 1199);
+    tickAt(harness, 1099);
     expect(harness.preview.loads).toHaveLength(0);
 
-    tickAt(harness, 1200);
+    tickAt(harness, 1100);
     requireDefined(harness.preview.loads[0], 'Missing load').resolve();
     await flush();
 
@@ -2027,21 +2158,99 @@ describe('SongSelectController preview failures', () => {
     expect(harness.preview.loads).toHaveLength(1);
   });
 
-  it('destroys the player on a player error and does not retry the same focus', async () => {
+  it('destroys a player that fails before ready and creates a new one for the next song', async () => {
+    const harness = await createHarness(previewSongs);
+    harness.open();
+    tickAt(harness, 400);
+    requireDefined(harness.preview.loads[0], 'Missing load').resolve();
+    await flush();
+    const player = requirePlayer(harness, 0);
+
+    player.handlers.onError('videoNotFound', 100, 'video-0');
+    player.handlers.onReady();
+    tickAt(harness, 5000);
+
+    expect(player.isDestroyed).toBe(true);
+    expect(player.videoLoads).toEqual([]);
+    expect(harness.preview.loads).toHaveLength(1);
+
+    harness.controller.moveSong(1);
+    tickAt(harness, 5400);
+    expect(harness.preview.loads).toHaveLength(2);
+  });
+
+  it('keeps the player on a video error, does not retry the same focus, and plays the next song with it', async () => {
     const harness = await createHarness(previewSongs);
     harness.open();
     const player = await readyPreview(harness, 400);
 
-    player.handlers.onError('videoNotFound', 100);
+    player.handlers.onError('videoNotFound', 100, 'video-0');
     tickAt(harness, 5000);
 
-    expect(player.isDestroyed).toBe(true);
-    expect(harness.preview.loads).toHaveLength(1);
+    expect(player.isDestroyed).toBe(false);
+    expect(player.videoLoads).toHaveLength(1);
 
     harness.controller.moveSong(1);
-    harness.controller.moveSong(-1);
     tickAt(harness, 5400);
-    expect(harness.preview.loads).toHaveLength(2);
+
+    expect(player.videoLoads).toEqual([
+      {
+        videoId: 'video-0',
+        fromSec: 5,
+      },
+      {
+        videoId: 'video-1',
+        fromSec: 5,
+      },
+    ]);
+    expect(harness.preview.players).toHaveLength(1);
+    expect(harness.preview.loads).toHaveLength(1);
+  });
+});
+
+describe('SongSelectController maintenance', () => {
+  const maintenance: MaintenanceWindow = {
+    startsAtMs: Date.UTC(2026, 11, 3, 2, 0),
+    endsAtMs: Date.UTC(2026, 11, 3, 2, 30),
+  };
+
+  async function loadMaintenance(
+    harness: Awaited<ReturnType<typeof openHarness>>,
+    loaded: MaintenanceWindow | null,
+  ) {
+    requireDefined(harness.maintenanceLoads[0], 'Missing maintenance load')(loaded);
+    await flush();
+  }
+
+  it('loads the maintenance window once on entry and keeps it in the state', async () => {
+    const harness = await openHarness(songs);
+
+    expect(harness.maintenanceLoads).toHaveLength(1);
+    expect(harness.view.state.maintenance).toBeNull();
+    await loadMaintenance(harness, maintenance);
+
+    expect(harness.maintenanceLoads).toHaveLength(1);
+    expect(harness.view.state.maintenance).toEqual(maintenance);
+  });
+
+  it('keeps no maintenance when none is loaded', async () => {
+    const harness = await openHarness(songs);
+    const renderCount = harness.renders.length;
+
+    await loadMaintenance(harness, null);
+
+    expect(harness.renders).toHaveLength(renderCount);
+    expect(harness.view.state.maintenance).toBeNull();
+  });
+
+  it('ignores a maintenance window loaded after close', async () => {
+    const harness = await openHarness(songs);
+    const renderCount = harness.renders.length;
+
+    harness.controller.close();
+    await loadMaintenance(harness, maintenance);
+
+    expect(harness.renders).toHaveLength(renderCount);
   });
 });
 
@@ -2053,6 +2262,159 @@ describe('SongSelectController view', () => {
     harness.controller.moveSong(1);
 
     expect(harness.renders.at(-1)?.previous).toBe(first);
+  });
+});
+
+describe('SongSelectController maintenance confirm', () => {
+  const maintenance: MaintenanceWindow = {
+    startsAtMs: Date.UTC(2026, 11, 3, 2, 0),
+    endsAtMs: Date.UTC(2026, 11, 3, 2, 30),
+  };
+  const song = requireDefined(songs[0], 'Missing song');
+  const playDurationMs = getPlayDurationMs(song.gameStartMs, song.gameEndMs);
+  const overlappingNowMs = maintenance.startsAtMs - playDurationMs + 1;
+  const enterKey = {
+    code: 'Enter',
+    repeat: false,
+  };
+
+  async function openAt(
+    nowMs: number,
+    loaded: MaintenanceWindow | null = maintenance,
+    mode: PlayMode = 'standard',
+  ) {
+    const harness = await createHarness(songs);
+    harness.wallClock.nowMs = nowMs;
+    harness.open(undefined, 'fake', mode);
+    requireDefined(harness.maintenanceLoads[0], 'Missing maintenance load')(loaded);
+    await flush();
+    return harness;
+  }
+
+  async function openConfirm() {
+    const harness = await openAt(overlappingNowMs);
+    harness.controller.play();
+    return harness;
+  }
+
+  it.each([
+    ['the maintenance starts before the song ends', overlappingNowMs],
+    ['the maintenance is running', maintenance.startsAtMs],
+    ['the maintenance is about to end', maintenance.endsAtMs - 1],
+  ])('opens the confirm instead of playing when %s', async (_label, nowMs) => {
+    const harness = await openAt(nowMs);
+
+    harness.controller.play();
+
+    expect(harness.plays).toEqual([]);
+    expect(harness.view.state.maintenanceConfirm).toBe('open');
+  });
+
+  it.each([
+    ['the song ends exactly when the maintenance starts', maintenance.startsAtMs - playDurationMs],
+    ['the maintenance has ended', maintenance.endsAtMs],
+  ])('plays at once when %s', async (_label, nowMs) => {
+    const harness = await openAt(nowMs);
+
+    harness.controller.play();
+
+    expect(harness.plays).toHaveLength(1);
+    expect(harness.view.state.maintenanceConfirm).toBe('closed');
+  });
+
+  it('plays at once without a maintenance', async () => {
+    const harness = await openAt(overlappingNowMs, null);
+
+    harness.controller.play();
+
+    expect(harness.plays).toHaveLength(1);
+  });
+
+  it('plays at once in practice', async () => {
+    const harness = await openAt(overlappingNowMs, maintenance, 'practice');
+
+    harness.controller.play();
+
+    expect(harness.plays).toHaveLength(1);
+  });
+
+  it('plays the selected chart and closes on the play button', async () => {
+    const harness = await openConfirm();
+
+    harness.controller.pointerOver('maintenancePlay');
+    harness.controller.pointerDown('maintenancePlay');
+    harness.controller.pointerUp('maintenancePlay');
+
+    expect(harness.plays.map(({ chart }) => chart.song.id)).toEqual([song.id]);
+    expect(harness.view.state.maintenanceConfirm).toBe('closed');
+    expect(harness.view.state.hover).toBeNull();
+  });
+
+  it('plays and closes on the confirm key', async () => {
+    const harness = await openConfirm();
+
+    expect(harness.controller.captureKey(enterKey)).toBe(true);
+
+    expect(harness.plays).toHaveLength(1);
+    expect(harness.view.state.maintenanceConfirm).toBe('closed');
+  });
+
+  it('closes without playing on the cancel button', async () => {
+    const harness = await openConfirm();
+
+    harness.controller.pointerOver('maintenanceCancel');
+    harness.controller.pointerDown('maintenanceCancel');
+    harness.controller.pointerUp('maintenanceCancel');
+
+    expect(harness.plays).toEqual([]);
+    expect(harness.view.state.maintenanceConfirm).toBe('closed');
+    expect(harness.closeSounds).toBe(1);
+  });
+
+  it('closes without playing on the back key', async () => {
+    const harness = await openConfirm();
+
+    expect(
+      harness.controller.captureKey({
+        code: 'Escape',
+        repeat: false,
+      }),
+    ).toBe(true);
+
+    expect(harness.plays).toEqual([]);
+    expect(harness.view.state.maintenanceConfirm).toBe('closed');
+  });
+
+  it.each([
+    [
+      'a repeated confirm key',
+      {
+        code: 'Enter',
+        repeat: true,
+      },
+    ],
+    [
+      'another key',
+      {
+        code: 'ArrowDown',
+        repeat: false,
+      },
+    ],
+  ])('consumes %s while open without playing', async (_label, key) => {
+    const harness = await openConfirm();
+
+    expect(harness.controller.captureKey(key)).toBe(true);
+
+    expect(harness.plays).toEqual([]);
+    expect(harness.view.state.maintenanceConfirm).toBe('open');
+  });
+
+  it('does not move the list with the wheel while open', async () => {
+    const harness = await openConfirm();
+
+    harness.controller.scrollByWheel(WHEEL_STEP_PX, 0);
+
+    expect(selectedId(harness.view)).toBe(song.id);
   });
 });
 
@@ -2533,11 +2895,9 @@ describe('SongSelectController level slider', () => {
 
     expect(songIds(harness.view)).toEqual(['song-000', 'song-001']);
     expect(difficultyOf(harness.view)).toBe('hard');
-    expect(
-      getSongRows(harness.view.state, ROWS_PER_PAGE).map((row) =>
-        row.kind === 'song' ? row.level : null,
-      ),
-    ).toEqual([3, 4, null]);
+    expect(windowRows(harness.view).map((row) => (row.kind === 'song' ? row.level : null))).toEqual(
+      [3, 4, null],
+    );
 
     harness.controller.moveSong(1);
 
@@ -2555,11 +2915,9 @@ describe('SongSelectController level slider', () => {
     expect(rangeOf(harness.view)).toEqual([1, 2]);
     expect(songIds(harness.view)).toEqual(['song-000', 'song-001']);
     expect(difficultyOf(harness.view)).toBe('easy');
-    expect(
-      getSongRows(harness.view.state, ROWS_PER_PAGE).map((row) =>
-        row.kind === 'song' ? row.level : null,
-      ),
-    ).toEqual([1, 2, null]);
+    expect(windowRows(harness.view).map((row) => (row.kind === 'song' ? row.level : null))).toEqual(
+      [1, 2, null],
+    );
   });
 
   it('drops the focus on a row click, a wheel and RANDOM', async () => {
@@ -2608,6 +2966,152 @@ describe('SongSelectController level slider', () => {
     });
     await settle(sixLanes.server.calls[0]);
     expect(songIds(sixLanes.view)).toEqual(['song-002']);
+  });
+});
+
+async function openShared(restore?: SongSelectRestore) {
+  const harness = await createHarness(songs);
+  harness.open(restore, 'shared');
+  await settleAll(harness);
+  return harness;
+}
+
+async function settleAll(harness: ReturnType<typeof createEmptyCatalogHarness>) {
+  const { calls } = harness.server;
+  for (let index = 0; index < calls.length; index += 1) {
+    await settle(calls[index]);
+  }
+}
+
+async function selectTab(
+  harness: ReturnType<typeof createEmptyCatalogHarness>,
+  filter: SongFilter,
+) {
+  harness.controller.selectFilter(filter);
+  await settleAll(harness);
+}
+
+async function moveTo(harness: ReturnType<typeof createEmptyCatalogHarness>, delta: number) {
+  harness.controller.moveSong(delta);
+  await settleAll(harness);
+}
+
+const originalIds = songs.filter((song) => song.category === 'original').map((song) => song.id);
+
+describe('SongSelectController tab positions', () => {
+  it('restores the song and window row of each tab on its own', async () => {
+    const harness = await openShared();
+    await moveTo(harness, 4);
+    await selectTab(harness, 'original');
+    await moveTo(harness, 1);
+
+    await selectTab(harness, 'all');
+
+    expect(selectedId(harness.view)).toBe('song-004');
+    expect(harness.view.state.topIndex).toBe(3);
+
+    await selectTab(harness, 'original');
+
+    expect(selectedId(harness.view)).toBe(originalIds[1]);
+    expect(harness.view.state.topIndex).toBe(0);
+  });
+
+  it('starts a tab it has not visited on the first song with the previous difficulty', async () => {
+    const harness = await openShared();
+    await moveTo(harness, 4);
+    harness.controller.moveDifficulty('next');
+
+    await selectTab(harness, 'cover');
+
+    expect(selectedId(harness.view)).toBe(coverIds[0]);
+    expect(difficultyOf(harness.view)).toBe('hard');
+  });
+
+  it('forgets every tab after the level range changes', async () => {
+    const harness = await openShared();
+    await moveTo(harness, 4);
+    await selectTab(harness, 'original');
+    await moveTo(harness, 1);
+    await selectTab(harness, 'all');
+
+    harness.controller.pressLevelSlider(4);
+    harness.controller.releaseLevelSlider();
+    await settleAll(harness);
+
+    expect(selectedId(harness.view)).toBe('song-000');
+
+    await selectTab(harness, 'original');
+
+    expect(selectedId(harness.view)).toBe(originalIds[0]);
+  });
+
+  it('forgets every tab including the one it leaves when the tab changes before the range is applied', async () => {
+    const harness = await openShared();
+    await moveTo(harness, 4);
+    await selectTab(harness, 'original');
+    await moveTo(harness, 1);
+
+    harness.controller.pressLevelSlider(4);
+    await selectTab(harness, 'all');
+
+    expect(selectedId(harness.view)).toBe('song-000');
+
+    await selectTab(harness, 'original');
+
+    expect(selectedId(harness.view)).toBe(originalIds[0]);
+  });
+
+  it('restores the tabs of a level range without requesting their lists again', async () => {
+    const harness = await openShared();
+    harness.controller.pressLevelSlider(4);
+    harness.controller.releaseLevelSlider();
+    await settleAll(harness);
+    await moveTo(harness, 1);
+    await selectTab(harness, 'original');
+    await moveTo(harness, 1);
+    const callCount = harness.server.calls.length;
+
+    await selectTab(harness, 'all');
+
+    expect(selectedId(harness.view)).toBe('song-001');
+
+    await selectTab(harness, 'original');
+
+    expect(selectedId(harness.view)).toBe(originalIds[1]);
+    expect(harness.server.calls).toHaveLength(callCount);
+  });
+
+  it('restores the shown tab and the other tabs after coming back from a play', async () => {
+    const harness = await openShared();
+    await moveTo(harness, 4);
+    await selectTab(harness, 'original');
+    await moveTo(harness, 1);
+
+    harness.controller.play();
+
+    const restore = requireRestore(harness.plays[0]?.restore);
+    expect(restore.tabPositions).toEqual(
+      new Map([
+        [
+          'all',
+          {
+            index: 4,
+            topIndex: 3,
+            songId: 'song-004',
+          },
+        ],
+      ]),
+    );
+
+    harness.controller.close();
+    harness.open(restore, 'shared');
+
+    expect(harness.view.state.filter).toBe('original');
+    expect(selectedId(harness.view)).toBe(originalIds[1]);
+
+    await selectTab(harness, 'all');
+
+    expect(selectedId(harness.view)).toBe('song-004');
   });
 });
 

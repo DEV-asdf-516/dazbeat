@@ -1,6 +1,11 @@
 import { filterChangedRegions } from '../../../changedRegions.js';
+import { countUnicodeCodePoints } from '../../../codePoints.js';
+import { FEEDBACK_KINDS } from '../../../data/feedback.js';
+import type { FeedbackKind } from '../../../data/feedback.js';
 import type { StateReader } from '../../../changedRegions.js';
-import type { Notice } from '../../../data/notices.js';
+import type { MaintenanceWindow } from '../../../maintenance.js';
+import type { Notice, NoticeCursor, NoticePage } from '../../../data/notices.js';
+import { isShallowEqual } from '../../../shallowEqual.js';
 import { clamp, cycleItem } from '../../../range.js';
 import type { ListDirection } from '../../../range.js';
 import { canOpenChartEditor, clearSignInFailure } from '../../app/accountState.js';
@@ -25,10 +30,36 @@ import {
   leaveControlsButton,
 } from '../../app/controlsGuide.js';
 import type { ControlsButton, ControlsPanel } from '../../app/controlsGuide.js';
+import { isComposingKey } from '../../ui/state/composingKey.js';
+import { failLoadingMore, startLoadingMore, toPageMore } from '../../ui/state/pageMore.js';
 import { readAccelerationNoticeKey } from './accelerationNotice.js';
 import type { AccelerationNotice } from './accelerationNotice.js';
-import { NOTICE_VIEWPORT_HEIGHT_PX } from './noticeBoard.js';
-import type { NoticeBoard, NoticeFeed } from './noticeBoard.js';
+import {
+  CLOSED_FEEDBACK_PANEL,
+  canSendFeedback,
+  changeFeedbackBody,
+  closeFeedbackDraft,
+  failFeedbackSend,
+  isFeedbackSending,
+  openFeedbackDraft,
+  pickFeedbackKind,
+  startFeedbackSend,
+} from './feedbackPanel.js';
+import type { FeedbackPanel, FeedbackPhase, FeedbackSending } from './feedbackPanel.js';
+import {
+  NOTICE_VIEWPORT_HEIGHT_PX,
+  getNoticeLinkButton,
+  isNoticeLinkButton,
+} from './noticeBoard.js';
+import type {
+  NoticeBoard,
+  NoticeFeed,
+  NoticeLayout,
+  NoticeLinkAppearance,
+  NoticeLinkButton,
+  NoticeLinkCopy,
+  NoticeRequest,
+} from './noticeBoard.js';
 
 export type MainMenuItem = 'play' | 'practice' | 'chartEditor' | 'settings' | 'credits';
 
@@ -47,7 +78,26 @@ export function getMainMenuItems(account: AccountState): readonly MainMenuItem[]
     : MENU_ITEMS;
 }
 
-export type MainFocus = MainMenuItem | 'profile' | 'notice' | 'youtube';
+export type MainFocus = MainMenuItem | 'profile' | 'feedback' | 'notice' | 'youtube';
+
+export type FeedbackKindButton = `feedbackKind:${FeedbackKind}`;
+
+export function getFeedbackKindButton(kind: FeedbackKind): FeedbackKindButton {
+  return `feedbackKind:${kind}`;
+}
+
+export const FEEDBACK_KIND_OF_BUTTON: Readonly<Record<FeedbackKindButton, FeedbackKind>> = {
+  'feedbackKind:bug': 'bug',
+  'feedbackKind:improvement': 'improvement',
+  'feedbackKind:other': 'other',
+};
+
+const FEEDBACK_PANEL_BUTTONS: readonly MainButton[] = [
+  'feedbackCancel',
+  'feedbackBackdrop',
+  'feedbackSend',
+  ...FEEDBACK_KINDS.map(getFeedbackKindButton),
+];
 
 export type MainButton =
   | MainFocus
@@ -58,7 +108,12 @@ export type MainButton =
   | SignInFailureButton
   | 'noticeBoardDismiss'
   | 'noticeBoardClose'
-  | 'noticeBoardCloseIcon';
+  | 'noticeBoardCloseIcon'
+  | NoticeLinkButton
+  | 'feedbackCancel'
+  | 'feedbackBackdrop'
+  | 'feedbackSend'
+  | FeedbackKindButton;
 
 export interface MainState {
   readonly account: AccountState;
@@ -67,6 +122,8 @@ export interface MainState {
   readonly accelerationNotice: AccelerationNotice;
   readonly notices: NoticeFeed;
   readonly noticeBoard: NoticeBoard;
+  readonly maintenance: MaintenanceWindow | null;
+  readonly feedbackPanel: FeedbackPanel;
   readonly hover: ButtonHover<MainButton> | null;
 }
 
@@ -83,6 +140,8 @@ export function createMainState(
     accelerationNotice,
     notices: { kind: 'none' },
     noticeBoard: { kind: 'closed' },
+    maintenance: null,
+    feedbackPanel: CLOSED_FEEDBACK_PANEL,
     hover: null,
   };
 }
@@ -93,6 +152,7 @@ function getFocusOrder(account: AccountState, notices: NoticeFeed): readonly Mai
   return [
     ...getMainMenuItems(account),
     ...(account.kind === 'signedIn' ? (['profile'] as const) : []),
+    'feedback',
     ...(notices.kind === 'ready' ? (['notice'] as const) : []),
     'youtube',
   ];
@@ -181,28 +241,197 @@ export function closeAccelerationNotice(state: MainState): MainState {
 const OPENED_NOTICE_BOARD: NoticeBoard = {
   kind: 'open',
   scrollPx: 0,
+  copied: null,
 };
 
 export function receiveNotices(
   state: MainState,
-  items: readonly Notice[],
-  contentHeightPx: number,
+  { notices: items, next }: NoticePage,
+  layout: NoticeLayout,
   isAutoOpenDue: boolean,
 ): MainState {
   if (items.length === 0) {
     return state;
   }
   const autoOpened: NoticeBoard =
-    state.accelerationNotice.kind === 'open' ? { kind: 'due' } : OPENED_NOTICE_BOARD;
+    state.accelerationNotice.kind === 'open' || state.feedbackPanel.kind === 'open'
+      ? { kind: 'due' }
+      : OPENED_NOTICE_BOARD;
   return {
     ...state,
     notices: {
       kind: 'ready',
       items,
-      contentHeightPx,
+      contentHeightPx: layout.contentHeightPx,
+      links: layout.links,
+      more: toPageMore(next),
     },
     noticeBoard: isAutoOpenDue ? autoOpened : state.noticeBoard,
   };
+}
+
+export function getStartedNoticeRequest(
+  previous: MainState,
+  next: MainState,
+): NoticeRequest | null {
+  const feed = next.notices;
+  if (feed.kind !== 'ready' || feed.more.kind !== 'loading') {
+    return null;
+  }
+  return previous.notices.kind === 'ready' && previous.notices.more === feed.more
+    ? null
+    : {
+        feed,
+        after: feed.more.cursor,
+      };
+}
+
+export function getAppendedNotices({ feed }: NoticeRequest, page: NoticePage): readonly Notice[] {
+  return [...feed.items, ...page.notices];
+}
+
+export function receiveMoreNotices(
+  state: MainState,
+  items: readonly Notice[],
+  layout: NoticeLayout,
+  next: NoticeCursor | null,
+): MainState {
+  return {
+    ...state,
+    notices: {
+      kind: 'ready',
+      items,
+      contentHeightPx: layout.contentHeightPx,
+      links: layout.links,
+      more: toPageMore(next),
+    },
+  };
+}
+
+export function failNoticeRequest(state: MainState, { feed }: NoticeRequest): MainState {
+  return {
+    ...state,
+    notices: {
+      ...feed,
+      more: failLoadingMore(feed.more),
+    },
+  };
+}
+
+export function openFeedbackPanel(state: MainState): MainState {
+  if (getMainTopPopup(state) !== 'none') {
+    return state;
+  }
+  return {
+    ...state,
+    feedbackPanel: openFeedbackDraft(state.feedbackPanel),
+  };
+}
+
+function withFeedbackPanelClosed(state: MainState, feedbackPanel: FeedbackPanel): MainState {
+  return {
+    ...state,
+    feedbackPanel,
+    noticeBoard: state.noticeBoard.kind === 'due' ? OPENED_NOTICE_BOARD : state.noticeBoard,
+    hover: FEEDBACK_PANEL_BUTTONS.reduce<MainState['hover']>(
+      (hover, button) => unhoverButton(hover, button),
+      state.hover,
+    ),
+  };
+}
+
+export function cancelFeedbackPanel(state: MainState): MainState {
+  if (state.feedbackPanel.kind !== 'open' || isFeedbackSending(state.feedbackPanel)) {
+    return state;
+  }
+  return withFeedbackPanelClosed(state, closeFeedbackDraft(state.feedbackPanel));
+}
+
+function withFeedbackPanel(state: MainState, feedbackPanel: FeedbackPanel): MainState {
+  return feedbackPanel === state.feedbackPanel
+    ? state
+    : {
+        ...state,
+        feedbackPanel,
+      };
+}
+
+export function pickMainFeedbackKind(state: MainState, kind: FeedbackKind): MainState {
+  return withFeedbackPanel(state, pickFeedbackKind(state.feedbackPanel, kind));
+}
+
+export function changeMainFeedbackBody(state: MainState, body: string): MainState {
+  return withFeedbackPanel(state, changeFeedbackBody(state.feedbackPanel, body));
+}
+
+export function startMainFeedbackSend(state: MainState): {
+  readonly state: MainState;
+  readonly sending: FeedbackSending | null;
+} {
+  const started = startFeedbackSend(state.feedbackPanel);
+  return {
+    state: withFeedbackPanel(state, started.panel),
+    sending: started.sending,
+  };
+}
+
+export function completeMainFeedbackSend(state: MainState): MainState {
+  return isFeedbackSending(state.feedbackPanel)
+    ? withFeedbackPanelClosed(state, CLOSED_FEEDBACK_PANEL)
+    : state;
+}
+
+export function failMainFeedbackSend(state: MainState): MainState {
+  return withFeedbackPanel(state, failFeedbackSend(state.feedbackPanel));
+}
+
+export function getFeedbackPanelButtonViews(state: MainState): {
+  readonly cancel: ButtonView;
+  readonly send: ButtonView;
+  readonly selectedKind: FeedbackKind | null;
+} {
+  const panel = state.feedbackPanel;
+  const isOpen = panel.kind === 'open';
+  return {
+    cancel: getButtonView(
+      state.hover,
+      'feedbackCancel',
+      isOpen && !isFeedbackSending(panel),
+      false,
+    ),
+    send: getButtonView(state.hover, 'feedbackSend', canSendFeedback(panel), false),
+    selectedKind: isOpen ? panel.selectedKind : null,
+  };
+}
+
+export function getFeedbackPanelView(state: MainState): {
+  readonly body: string;
+  readonly charCount: number;
+  readonly phase: FeedbackPhase;
+  readonly isInputCovered: boolean;
+} | null {
+  const panel = state.feedbackPanel;
+  if (panel.kind !== 'open') {
+    return null;
+  }
+  return {
+    body: panel.body,
+    charCount: countUnicodeCodePoints(panel.body),
+    phase: panel.phase,
+    isInputCovered: getMainSignInFailure(state) !== 'none',
+  };
+}
+
+export function receiveMaintenanceWindow(
+  state: MainState,
+  loaded: MaintenanceWindow | null,
+): MainState {
+  return isShallowEqual(loaded, state.maintenance)
+    ? state
+    : {
+        ...state,
+        maintenance: loaded,
+      };
 }
 
 export function openNoticeBoard(state: MainState): MainState {
@@ -220,14 +449,19 @@ export function closeNoticeBoard(state: MainState): MainState {
   if (state.noticeBoard.kind === 'closed') {
     return state;
   }
+  const hover = unhoverButton(
+    unhoverButton(unhoverButton(state.hover, 'noticeBoardDismiss'), 'noticeBoardClose'),
+    'noticeBoardCloseIcon',
+  );
   return {
     ...state,
     noticeBoard: { kind: 'closed' },
-    hover: unhoverButton(
-      unhoverButton(unhoverButton(state.hover, 'noticeBoardDismiss'), 'noticeBoardClose'),
-      'noticeBoardCloseIcon',
-    ),
+    hover: getHoveredNoticeLink(hover) === null ? hover : null,
   };
+}
+
+function getHoveredNoticeLink(hover: ButtonHover<MainButton> | null): NoticeLinkButton | null {
+  return hover?.kind === 'button' && isNoticeLinkButton(hover.button) ? hover.button : null;
 }
 
 // 실패 팝업이 공지 창 위에 있는 동안에는 창을 움직이지 않는다.
@@ -240,20 +474,74 @@ export function scrollNoticeBoard(state: MainState, deltaPx: number): MainState 
   ) {
     return state;
   }
-  const scrollPx = clamp(
-    noticeBoard.scrollPx + deltaPx,
-    0,
-    Math.max(0, notices.contentHeightPx - NOTICE_VIEWPORT_HEIGHT_PX),
-  );
-  return scrollPx === noticeBoard.scrollPx
-    ? state
-    : {
+  const maxScrollPx = Math.max(0, notices.contentHeightPx - NOTICE_VIEWPORT_HEIGHT_PX);
+  const scrollPx = clamp(noticeBoard.scrollPx + deltaPx, 0, maxScrollPx);
+  const more =
+    deltaPx > 0 && scrollPx === maxScrollPx ? startLoadingMore(notices.more) : notices.more;
+  if (scrollPx === noticeBoard.scrollPx && more === notices.more) {
+    return state;
+  }
+  return {
+    ...state,
+    notices:
+      more === notices.more
+        ? notices
+        : {
+            ...notices,
+            more,
+          },
+    noticeBoard:
+      scrollPx === noticeBoard.scrollPx
+        ? noticeBoard
+        : {
+            ...noticeBoard,
+            scrollPx,
+          },
+  };
+}
+
+export function getNoticeLinkText(state: MainState, link: NoticeLinkButton): string | undefined {
+  return state.notices.kind === 'ready'
+    ? state.notices.links.find((_, index) => getNoticeLinkButton(index) === link)
+    : undefined;
+}
+
+export function markNoticeLinkCopied(state: MainState, copy: NoticeLinkCopy): MainState {
+  return state.noticeBoard.kind === 'open'
+    ? {
         ...state,
         noticeBoard: {
-          kind: 'open',
-          scrollPx,
+          ...state.noticeBoard,
+          copied: copy,
         },
-      };
+      }
+    : state;
+}
+
+export function expireNoticeLinkCopy(state: MainState, copy: NoticeLinkCopy): MainState {
+  return state.noticeBoard.kind === 'open' && state.noticeBoard.copied === copy
+    ? {
+        ...state,
+        noticeBoard: {
+          ...state.noticeBoard,
+          copied: null,
+        },
+      }
+    : state;
+}
+
+export function getNoticeLinkAppearances(state: MainState): readonly NoticeLinkAppearance[] {
+  if (state.notices.kind !== 'ready') {
+    return [];
+  }
+  const copied = state.noticeBoard.kind === 'open' ? state.noticeBoard.copied : null;
+  return state.notices.links.map((_, index) => {
+    const button = getNoticeLinkButton(index);
+    if (copied?.link === button) {
+      return 'copied';
+    }
+    return isButtonHovered(state.hover, button) ? 'hovered' : 'idle';
+  });
 }
 
 export function getMainSignInFailure(state: MainState): SignInFailure | 'none' {
@@ -271,47 +559,65 @@ export type MainPopupKey =
   | { readonly kind: 'closeNoticeBoard' }
   | { readonly kind: 'scrollNoticeBoard'; readonly direction: ListDirection }
   | { readonly kind: 'closeAccelerationNotice' }
+  | { readonly kind: 'cancelFeedbackPanel' }
   | { readonly kind: 'block' }
   | { readonly kind: 'pass' };
 
-// 위에 그려진 팝업부터 키를 받는다: 실패 팝업, 공지 창, 가속 안내 순서다.
-export function readMainPopupKey(
-  state: MainState,
-  event: Pick<KeyboardEvent, 'code' | 'repeat'>,
-): MainPopupKey {
-  switch (readSignInFailureKey(getMainSignInFailure(state), event)) {
-    case 'close':
-      return { kind: 'closeSignInFailure' };
-    case 'block':
-      return { kind: 'block' };
-    case 'pass':
-      break;
+export type MainKeyEvent = Pick<KeyboardEvent, 'code' | 'repeat' | 'isComposing' | 'keyCode'>;
+
+type MainPopup = 'signInFailure' | 'feedback' | 'notice' | 'acceleration' | 'none';
+
+function getMainTopPopup(state: MainState): MainPopup {
+  if (getMainSignInFailure(state) !== 'none') {
+    return 'signInFailure';
+  }
+  if (state.feedbackPanel.kind === 'open') {
+    return 'feedback';
   }
   if (state.noticeBoard.kind === 'open') {
-    switch (readMenuAction(event)) {
-      case 'up':
-        return {
-          kind: 'scrollNoticeBoard',
-          direction: 'previous',
-        };
-      case 'down':
-        return {
-          kind: 'scrollNoticeBoard',
-          direction: 'next',
-        };
-      case 'confirm':
-      case 'back':
-        return { kind: 'closeNoticeBoard' };
-      default:
-        return { kind: 'block' };
-    }
+    return 'notice';
   }
-  switch (readAccelerationNoticeKey(state.accelerationNotice, event)) {
-    case 'close':
-      return { kind: 'closeAccelerationNotice' };
-    case 'block':
-      return { kind: 'block' };
-    case 'pass':
+  if (state.accelerationNotice.kind === 'open') {
+    return 'acceleration';
+  }
+  return 'none';
+}
+
+export function readMainPopupKey(state: MainState, event: MainKeyEvent): MainPopupKey {
+  switch (getMainTopPopup(state)) {
+    case 'signInFailure':
+      return readSignInFailureKey(getMainSignInFailure(state), event) === 'close'
+        ? { kind: 'closeSignInFailure' }
+        : { kind: 'block' };
+    case 'feedback':
+      return readMenuAction(event) === 'back' &&
+        !isComposingKey(event) &&
+        !isFeedbackSending(state.feedbackPanel)
+        ? { kind: 'cancelFeedbackPanel' }
+        : { kind: 'block' };
+    case 'notice':
+      switch (readMenuAction(event)) {
+        case 'up':
+          return {
+            kind: 'scrollNoticeBoard',
+            direction: 'previous',
+          };
+        case 'down':
+          return {
+            kind: 'scrollNoticeBoard',
+            direction: 'next',
+          };
+        case 'confirm':
+        case 'back':
+          return { kind: 'closeNoticeBoard' };
+        default:
+          return { kind: 'block' };
+      }
+    case 'acceleration':
+      return readAccelerationNoticeKey(state.accelerationNotice, event) === 'close'
+        ? { kind: 'closeAccelerationNotice' }
+        : { kind: 'block' };
+    case 'none':
       return { kind: 'pass' };
   }
 }
@@ -320,12 +626,19 @@ export function readMainConfirm(
   state: MainState,
 ):
   | { readonly kind: 'openNoticeBoard'; readonly state: MainState }
-  | { readonly kind: 'activate'; readonly item: Exclude<MainFocus, 'notice'> } {
+  | { readonly kind: 'openFeedbackPanel'; readonly state: MainState }
+  | { readonly kind: 'activate'; readonly item: Exclude<MainFocus, 'notice' | 'feedback'> } {
   const { focus } = state;
   if (focus === 'notice') {
     return {
       kind: 'openNoticeBoard',
       state: openNoticeBoard(state),
+    };
+  }
+  if (focus === 'feedback') {
+    return {
+      kind: 'openFeedbackPanel',
+      state: openFeedbackPanel(state),
     };
   }
   return {
@@ -396,9 +709,15 @@ export type MainRegion =
   | 'noticeBoard'
   | 'noticeBoardScroll'
   | 'noticeBoardButtons'
+  | 'noticeBoardLinks'
+  | 'feedbackButton'
+  | 'feedbackPanel'
+  | 'feedbackPanelButtons'
+  | 'maintenanceLine'
   | 'menuFocusMotion'
   | 'menuItemsMotion'
-  | 'youtubeHearts';
+  | 'youtubeHearts'
+  | 'feedbackThanks';
 
 type MainReader = StateReader<MainState>;
 
@@ -412,11 +731,10 @@ function readButton(button: MainButton): readonly MainReader[] {
 const readAccount: MainReader = (state) => state.account;
 const readMenuItems: MainReader = (state) => getMainMenuItems(state.account);
 const readFocus: MainReader = (state) => state.focus;
-const readControlsOpen: MainReader = (state) => isControlsPanelOpen(state);
 
 const REGION_SOURCES: Readonly<
   Record<
-    Exclude<MainRegion, 'menuFocusMotion' | 'menuItemsMotion' | 'youtubeHearts'>,
+    Exclude<MainRegion, 'menuFocusMotion' | 'menuItemsMotion' | 'youtubeHearts' | 'feedbackThanks'>,
     readonly MainReader[]
   >
 > = {
@@ -426,7 +744,7 @@ const REGION_SOURCES: Readonly<
   profileButton: [readFocus, ...readButton('profile')],
   accountButton: readButton('account'),
   youtubeButton: [readFocus, ...readButton('youtube')],
-  controls: [readControlsOpen],
+  controls: [isControlsPanelOpen],
   controlsEntry: [(state) => isButtonHovered(state.hover, 'controlsEntry')],
   controlsClose: readButton('controlsClose'),
   controlsHelpCard: [isControlsHelpShown],
@@ -440,9 +758,10 @@ const REGION_SOURCES: Readonly<
   signInFailure: [getMainSignInFailure],
   signInFailureButtons: readButton('signInFailureClose'),
   noticeButton: [(state) => state.notices.kind, readFocus, ...readButton('notice')],
-  noticeBoard: [(state) => state.notices, (state) => state.noticeBoard.kind],
+  noticeBoard: [(state) => state.notices.kind, (state) => state.noticeBoard.kind],
   noticeBoardScroll: [
-    (state) => state.notices,
+    (state) => (state.notices.kind === 'ready' ? state.notices.items : null),
+    (state) => (state.notices.kind === 'ready' ? state.notices.contentHeightPx : null),
     (state) => (state.noticeBoard.kind === 'open' ? state.noticeBoard.scrollPx : null),
   ],
   noticeBoardButtons: [
@@ -451,6 +770,27 @@ const REGION_SOURCES: Readonly<
     ...readButton('noticeBoardClose'),
     ...readButton('noticeBoardCloseIcon'),
   ],
+  noticeBoardLinks: [
+    (state) => (state.notices.kind === 'ready' ? state.notices.links : null),
+    (state) => getHoveredNoticeLink(state.hover),
+    (state) => (state.noticeBoard.kind === 'open' ? state.noticeBoard.copied : null),
+  ],
+  feedbackButton: [readFocus, ...readButton('feedback')],
+  feedbackPanel: [
+    (state) => state.feedbackPanel.kind,
+    (state) => (state.feedbackPanel.kind === 'open' ? state.feedbackPanel.body : null),
+    (state) => (state.feedbackPanel.kind === 'open' ? state.feedbackPanel.phase : null),
+    (state) => getMainSignInFailure(state) !== 'none',
+  ],
+  feedbackPanelButtons: [
+    (state) => state.feedbackPanel.kind,
+    (state) => (state.feedbackPanel.kind === 'open' ? state.feedbackPanel.selectedKind : null),
+    (state) => isFeedbackSending(state.feedbackPanel),
+    (state) => canSendFeedback(state.feedbackPanel),
+    ...readButton('feedbackCancel'),
+    ...readButton('feedbackSend'),
+  ],
+  maintenanceLine: [(state) => state.maintenance],
 };
 
 export function getChangedRegions(
@@ -465,6 +805,8 @@ export function getChangedRegions(
   // 지금까지 메뉴 목록이 바뀌면 메뉴 버튼만 다시 만들어 반짝였으므로 유튜브·프로필 버튼은 다시 반짝이지 않는다.
   const isMenuItemsChanged =
     !isFocusMoved && getMainMenuItems(previous.account) !== getMainMenuItems(next.account);
+  const isFeedbackSent =
+    isFeedbackSending(previous.feedbackPanel) && next.feedbackPanel.kind === 'closed';
   const isYoutubeEntered =
     (previous.focus !== 'youtube' && next.focus === 'youtube') ||
     (!isButtonHovered(previous.hover, 'youtube') && isButtonHovered(next.hover, 'youtube'));
@@ -473,5 +815,6 @@ export function getChangedRegions(
     ...(isFocusMoved ? (['menuFocusMotion'] as const) : []),
     ...(isMenuItemsChanged ? (['menuItemsMotion'] as const) : []),
     ...(isYoutubeEntered ? (['youtubeHearts'] as const) : []),
+    ...(isFeedbackSent ? (['feedbackThanks'] as const) : []),
   ];
 }

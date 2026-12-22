@@ -1,3 +1,5 @@
+import { countUnicodeCodePoints } from '../codePoints.js';
+import { isInRange } from '../range.js';
 import { isString } from '../typeGuards.js';
 
 export const NICKNAME_MIN_LENGTH = 2;
@@ -10,9 +12,8 @@ export type Nickname = string & { readonly [nicknameBrand]: true };
 
 export function parseNickname(input: string): Nickname | undefined {
   const nickname = input.normalize('NFC').trim();
-  const length = Array.from(nickname).length;
-  return length >= NICKNAME_MIN_LENGTH &&
-    length <= NICKNAME_MAX_LENGTH &&
+  const length = countUnicodeCodePoints(nickname);
+  return isInRange(length, NICKNAME_MIN_LENGTH, NICKNAME_MAX_LENGTH) &&
     NICKNAME_CHARACTERS.test(nickname)
     ? (nickname as Nickname)
     : undefined;

@@ -1,10 +1,13 @@
 import { ALL_SONGS_QUERY, withSavedChart } from '../../data/songs.js';
+import { isShallowEqual } from '../../shallowEqual.js';
 import type {
   Song,
   SongBatch,
   SongBatchCursor,
   SongCategory,
   SongChart,
+  SongFilter,
+  SongLevelQuery,
   SongQuery,
 } from '../../data/songs.js';
 import type { Difficulty, LaneCount } from '../../rhythm/types.js';
@@ -29,7 +32,6 @@ export type SongFeedStatus = FeedProgress['kind'];
 
 export class SongFeed {
   private loaded: readonly Song[] = [];
-  private totalCount = 0;
   private progress: FeedProgress = {
     kind: 'hasMore',
     after: null,
@@ -45,12 +47,6 @@ export class SongFeed {
     return this.loaded;
   }
 
-  get songCount(): number {
-    return this.progress.kind === 'complete'
-      ? this.loaded.length
-      : Math.max(this.totalCount, this.loaded.length);
-  }
-
   get status(): SongFeedStatus {
     return this.progress.kind;
   }
@@ -59,11 +55,6 @@ export class SongFeed {
     if (this.progress.kind === 'failed') {
       return;
     }
-    return this.requestNext();
-  }
-
-  // 실패 뒤 다시 받기는 사용자 입력으로만 일어나야 실패 알림이 요청을 부르는 루프가 생기지 않는다.
-  async requestMoreFromUser(): Promise<void> {
     return this.requestNext();
   }
 
@@ -97,7 +88,8 @@ export class SongFeed {
     };
   }
 
-  private async requestNext(): Promise<void> {
+  // 실패 뒤 다시 받기는 사용자 입력으로만 일어나야 실패 알림이 요청을 부르는 루프가 생기지 않는다.
+  async requestNext(): Promise<void> {
     switch (this.progress.kind) {
       case 'complete':
         return;
@@ -124,7 +116,6 @@ export class SongFeed {
       if (batch.songs.length > 0) {
         this.loaded = [...this.loaded, ...batch.songs];
       }
-      this.totalCount = batch.totalCount ?? this.totalCount;
       this.progress = toProgress(batch.next);
     } catch (error) {
       console.warn('Failed to load song batch', error);
@@ -137,9 +128,7 @@ export class SongFeed {
   }
 
   private notify(): void {
-    for (const listener of this.listeners) {
-      listener();
-    }
+    this.listeners.forEach((listener) => listener());
   }
 }
 
@@ -157,18 +146,37 @@ export interface SongFeeds {
   create(query: SongQuery): SongFeed;
 }
 
-// 카테고리 목록은 몇 개뿐이라 앱이 켜져 있는 동안 두고 탭을 오가도 다시 받지 않는다. 제목 검색과 레벨 범위는 조합이 많아 매번 새로 받는다.
 export class SharedSongFeeds implements SongFeeds {
   readonly catalog: SongFeed;
   private readonly categories = new Map<SongCategory, SongFeed>();
+  private levelFeeds: {
+    readonly level: SongLevelQuery;
+    readonly feeds: Map<SongFilter, SongFeed>;
+  } | null = null;
 
   constructor(private readonly loadBatch: SongBatchLoader) {
     this.catalog = new SongFeed(ALL_SONGS_QUERY, loadBatch);
   }
 
   create(query: SongQuery): SongFeed {
-    if (query.title !== '' || query.level !== null) {
+    if (query.title !== '') {
       return new SongFeed(query, this.loadBatch);
+    }
+    const { level } = query;
+    if (level !== null) {
+      if (this.levelFeeds === null || !isShallowEqual(this.levelFeeds.level, level)) {
+        this.levelFeeds = {
+          level,
+          feeds: new Map(),
+        };
+      }
+      const kept = this.levelFeeds.feeds.get(query.category);
+      if (kept !== undefined) {
+        return kept;
+      }
+      const feed = new SongFeed(query, this.loadBatch);
+      this.levelFeeds.feeds.set(query.category, feed);
+      return feed;
     }
     if (query.category === 'all') {
       return this.catalog;
@@ -189,8 +197,8 @@ export class SharedSongFeeds implements SongFeeds {
     difficulty: Difficulty,
     chart: SongChart,
   ): void {
-    for (const feed of [this.catalog, ...this.categories.values()]) {
-      feed.applySavedChart(songId, laneCount, difficulty, chart);
-    }
+    [this.catalog, ...this.categories.values(), ...(this.levelFeeds?.feeds.values() ?? [])].forEach(
+      (feed) => feed.applySavedChart(songId, laneCount, difficulty, chart),
+    );
   }
 }
