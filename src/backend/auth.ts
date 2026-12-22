@@ -1,3 +1,4 @@
+import { createAuth } from 'pb-query/sdk';
 import { ClientResponseError } from 'pocketbase';
 import type PocketBase from 'pocketbase';
 import type { RecordModel } from 'pocketbase';
@@ -6,6 +7,7 @@ import { AccountDeletionError, AccountRejoinBlockedError } from '../data/account
 import type { AuthUser } from '../data/account.js';
 import { isNickname } from '../data/nickname.js';
 import { HTTP_STATUS } from '../httpStatus.js';
+import { USERS } from '../pbSchema.js';
 import { isBoolean, isString } from '../typeGuards.js';
 import { sendApiRequest } from './apiRequest.js';
 import { InvalidRecordError, readRecordField } from './recordField.js';
@@ -40,7 +42,7 @@ export async function signInWithGoogle(
   pb.cancelRequest(SESSION_REFRESH_REQUEST_KEY);
   const stopWatching = cancelWhenFocusReturns(pb, focusTarget);
   try {
-    const { record } = await pb.collection('users').authWithOAuth2({
+    const { record } = await createAuth(pb).authWithOAuth2(USERS, {
       provider: 'google',
       requestKey: GOOGLE_SIGN_IN_REQUEST_KEY,
     });
@@ -96,7 +98,7 @@ export function cancelSignInWithGoogle(pb: PocketBase): void {
 
 export async function refreshCurrentUser(pb: PocketBase): Promise<AuthUser | null> {
   try {
-    const { record } = await pb.collection('users').authRefresh({
+    const { record } = await createAuth(pb).authRefresh(USERS, {
       requestKey: SESSION_REFRESH_REQUEST_KEY,
     });
     return parseAuthUserRecord(record);
@@ -150,12 +152,13 @@ export async function deleteAccount(pb: PocketBase): Promise<void> {
   signOut(pb);
 }
 
+function readValidRecord(pb: PocketBase): RecordModel | null {
+  return pb.authStore.isValid ? pb.authStore.record : null;
+}
+
 export function getCurrentUser(pb: PocketBase): AuthUser | null {
-  const { record } = pb.authStore;
-  if (!pb.authStore.isValid || record === null) {
-    return null;
-  }
-  return parseAuthUserRecord(record);
+  const record = readValidRecord(pb);
+  return record === null ? null : parseAuthUserRecord(record);
 }
 
 export function restoreSession(pb: PocketBase): void {
@@ -168,6 +171,5 @@ export function restoreSession(pb: PocketBase): void {
 }
 
 export function getCurrentUserId(pb: PocketBase): string | null {
-  const { record } = pb.authStore;
-  return !pb.authStore.isValid || record === null ? null : record.id;
+  return readValidRecord(pb)?.id ?? null;
 }

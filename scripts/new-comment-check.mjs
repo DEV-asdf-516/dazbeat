@@ -3,7 +3,13 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 
 const SOURCE_FILE = /\.(ts|js|mjs)$/;
-const IGNORED_DIRS = ['pocketbase/pb_hooks/lib/', 'tests/lint/fixtures/', 'node_modules/', 'dist/'];
+const IGNORED_DIRS = [
+  'pocketbase/pb_hooks/lib/',
+  'tests/lint/fixtures/',
+  'node_modules/',
+  'dist/',
+  'src/pbSchema.ts',
+];
 const COMMENT_LINE = /^\s*(\/\/|\/\*|\*)/;
 const LINT_DIRECTIVE = /^\s*\/\/\/ <reference |eslint-disable|@ts-expect-error/;
 

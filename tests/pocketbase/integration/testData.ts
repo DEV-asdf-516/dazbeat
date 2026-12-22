@@ -1,5 +1,7 @@
+import { createRecords } from 'pb-query/sdk';
 import type PocketBase from 'pocketbase';
 import type { RecordModel } from 'pocketbase';
+import { ACHIEVEMENTS, ALBUMS } from '../../../src/pbSchema.js';
 import { createClient } from './pocketBaseServer.js';
 
 const PNG_BYTES = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -67,19 +69,23 @@ export function createSong(
 }
 
 export async function findAlbumId(superuser: PocketBase, key: string): Promise<string> {
-  return (
-    await superuser.collection('albums').getFirstListItem(superuser.filter('key = {:key}', { key }))
-  ).id;
+  const album = await createRecords(superuser)
+    .select(ALBUMS.id)
+    .from(ALBUMS)
+    .where(ALBUMS.key.eq(key))
+    .fetchOne();
+  return album.id;
 }
 
 /** The ids the profile answers: active definitions in sortOrder and key order. */
 export async function readActiveAchievementKeys(superuser: PocketBase): Promise<string[]> {
-  return (
-    await superuser.collection('achievements').getFullList({
-      filter: 'retired = false',
-      sort: 'sortOrder,key',
-    })
-  ).map((record) => String(record['key']));
+  const achievements = await createRecords(superuser)
+    .select(ACHIEVEMENTS.key)
+    .from(ACHIEVEMENTS)
+    .where(ACHIEVEMENTS.retired.eq(false))
+    .orderBy(ACHIEVEMENTS.sortOrder.asc(), ACHIEVEMENTS.key.asc())
+    .fetchAll();
+  return achievements.map(({ key }) => key);
 }
 
 export function fakeChartData(

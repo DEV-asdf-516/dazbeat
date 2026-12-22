@@ -512,7 +512,6 @@ const readTopRow: RankingReader = (state) => state.topRow;
 const readChart: RankingReader = (state) => state.chart;
 const readHoveredDifficulty: RankingReader = getHoveredDifficulty;
 const readDialog: RankingReader = (state) => state.dialog;
-const readControlsOpen: RankingReader = (state) => isControlsPanelOpen(state);
 const readHovered =
   (button: RankingButton): RankingReader =>
   (state) =>
@@ -537,7 +536,7 @@ const REGION_SOURCES: Readonly<Record<RankingRegion, readonly RankingReader[]>> 
     readPressed('dialogAccept'),
   ],
   backButton: [readHovered('back'), readPressed('back')],
-  controls: [readControlsOpen],
+  controls: [isControlsPanelOpen],
   controlsEntry: [readHovered('controlsEntry')],
   accountButton: [(state) => getAccountPanelPointerKey(state.hover)],
   controlsClose: [readHovered('controlsClose'), readPressed('controlsClose')],

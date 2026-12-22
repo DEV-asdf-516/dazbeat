@@ -146,7 +146,7 @@ export class ChartEditorSelectController {
         if (!canRetry(current)) {
           return false;
         }
-        void current.feed.requestMoreFromUser();
+        void current.feed.requestNext();
         // 요청이 곧바로 loading 으로 바뀌므로 그 뒤에 취소를 풀어야 팝업이 잠깐 다시 열리지 않는다.
         const loading = this.open;
         if (loading !== null) {
@@ -370,7 +370,7 @@ export class ChartEditorSelectController {
           return;
         }
         // 요청의 동기 알림이 handleFeedChange 로 다시 들어와 목록을 바꿀 수 있어 요청 뒤에 다시 읽는다.
-        void current.feed.requestMoreFromUser();
+        void current.feed.requestNext();
         const loading = this.open;
         if (loading === null) {
           return;

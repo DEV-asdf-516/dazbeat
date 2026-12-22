@@ -1,6 +1,7 @@
 import { dirname, posix, relative, resolve } from 'node:path';
 import js from '@eslint/js';
 import prettier from 'eslint-config-prettier';
+import pb from 'pb-eslint';
 import tseslint from 'typescript-eslint';
 import ts from 'typescript';
 
@@ -254,7 +255,7 @@ const paintOnly = {
   },
 };
 
-// conventions.md 5.4 이름 규칙과 5.5 테스트 선택 호출. 피처 러너의 빠른 검사(eslint.fast-check.config.mjs)도 같은 규칙을 쓴다.
+// 이름 규칙과 conventions.md 5.5 테스트 선택 호출. 피처 러너의 빠른 검사(eslint.fast-check.config.mjs)도 같은 규칙을 쓴다.
 const BOOLEAN_NAME = /^(is|has|can)[A-Z0-9]|^(IS|HAS|CAN)_/;
 const BARE_UNIT_NAMES = new Set(['time', 'offset', 'duration', 'size']);
 // PocketBase 컬렉션과 API 응답이 이름을 정한 필드. 그 값을 받는 타입 필드도 같은 이름을 쓴다.
@@ -346,8 +347,7 @@ export const booleanName = {
     type: 'suggestion',
     schema: [],
     messages: {
-      value:
-        "Boolean '{{name}}' must be named isX, hasX or canX (conventions.md 5.4: 이 코드가 이름을 정하는 Boolean 값은 `isX`·`hasX`·`canX`).",
+      value: "Boolean '{{name}}' must be named isX, hasX or canX.",
     },
   },
   create(context) {
@@ -378,7 +378,7 @@ export const bareUnitName = {
     type: 'suggestion',
     schema: [],
     messages: {
-      bare: "'{{name}}' alone is not allowed; put the unit or meaning in the name, as in timeoutMs, widthPx or sizeBytes (conventions.md 5.4: `time`·`offset`·`duration`·`size` 단독 금지).",
+      bare: "'{{name}}' alone is not allowed; put the unit or meaning in the name, as in timeoutMs, widthPx or sizeBytes.",
     },
   },
   create(context) {
@@ -436,7 +436,7 @@ export const siblingTry = {
     schema: [],
     messages: {
       sibling:
-        'Do not split one flow into consecutive try statements; keep one try and branch on the error type in its catch (conventions.md 5.5).',
+        'Do not split one flow into consecutive try statements; keep one try and branch on the error type in its catch.',
     },
   },
   create(context) {
@@ -466,8 +466,7 @@ export const manualRange = {
     type: 'suggestion',
     schema: [],
     messages: {
-      manual:
-        'Use isInRange from src/range.ts for {{name}} (conventions.md 2.1: 범위 포함 계산을 직접 쓰지 않는다).',
+      manual: 'Use isInRange from src/range.ts for {{name}}.',
     },
   },
   create(context) {
@@ -534,7 +533,7 @@ export const twoWaySwitch = {
     schema: [],
     messages: {
       twoWay:
-        'Branch on a two-value union with if-else or a ternary (conventions.md 5.3: 뜻이 두 값으로 닫힌 union(있음과 없음, 머묾과 떠남)은 `switch` 대신 if-else나 삼항). If the union will grow, disable this line with the reason.',
+        'Branch on a two-value union with if-else or a ternary. If the union will grow, disable this line with the reason.',
     },
   },
   create(context) {
@@ -591,14 +590,6 @@ export const requiredTestCall = {
   },
 };
 
-// dbx.exp 는 builder 로 못 만드는 조건 하나만 담는다. 묶기·IN·BETWEEN 은 dbx 함수로 쓰고,
-// COLLATE 를 붙인 IN·BETWEEN 은 dbx 가 열 이름째 인용하므로 문자열로 둔다.
-// 상관 EXISTS 서브쿼리는 builder 로 만들 수 없어 조건 하나로 친다.
-const DBX_EXP = "CallExpression[callee.property.name='exp']";
-const EXISTS_SUBQUERY = '[quasis.0.value.raw=/^EXISTS \\(/]';
-const SQL_IN_DBX_EXP =
-  '/\\bOR\\b|(?<!BETWEEN \\{:\\w+\\} )\\bAND\\b|(?<!COLLATE NOCASE )\\b(IN \\(|BETWEEN\\b)/i';
-
 // 같은 규칙 이름을 여러 블록에 두면 뒤 블록이 덮어쓰므로, 예외 파일마다 그 항목만 뺀 목록을 만든다.
 const FOR_EACH_BLOCK_RULE = {
   selector:
@@ -619,11 +610,6 @@ const AWAIT_LOG_ONLY_CATCH_RULE = {
     "TryStatement:has(AwaitExpression)[block.body.length=1] > CatchClause > BlockStatement[body.length=1] > ExpressionStatement > CallExpression[callee.object.name='console']",
   message:
     'Use .catch((error: unknown) => ...) on the promise when one awaited step is only logged; keep try-catch for several steps or a catch that changes flow.',
-};
-
-const MIGRATION_IMPORT_RULE = {
-  selector: "ImportDeclaration, CallExpression[callee.name='require']",
-  message: 'Migrations are snapshots and keep their helpers inside the file.',
 };
 
 const MIGRATIONS_BEFORE_FOR_EACH_RULE = [
@@ -700,9 +686,8 @@ const SYNTAX_RULES = [
   },
   {
     selector:
-      "NewExpression[callee.property.name='Record']:not(CallExpression[callee.property.name='arrayOf'] > NewExpression)",
-    message: 'Use saveRecord from jsvm.ts to create or update a record.',
-    exempt: ['pocketbase/lib/jsvm.ts'],
+      "NewExpression[callee.name='Record'], NewExpression[callee.property.name='Record'], CallExpression[callee.property.name=/^(newQuery|recordQuery|findRecordById|findRecordsByIds|findRecordsByFilter|findFirstRecordByFilter|findFirstRecordByData|findAllRecords|countRecords)$/]",
+    message: 'Read and write records through createContext from pb-query.',
   },
   {
     selector:
@@ -715,18 +700,34 @@ const SYNTAX_RULES = [
     message:
       'Bake Graphics and path Shapes into a texture instead of adding them to the display list.',
   },
-  {
-    selector: [
-      `${DBX_EXP} > TemplateLiteral:first-child:not(${EXISTS_SUBQUERY}) > TemplateElement[value.raw=${SQL_IN_DBX_EXP}]`,
-      `${DBX_EXP} > Literal:first-child[value=${SQL_IN_DBX_EXP}]`,
-      `${DBX_EXP} > BinaryExpression:first-child :matches(TemplateElement[value.raw=${SQL_IN_DBX_EXP}], Literal[value=${SQL_IN_DBX_EXP}])`,
-    ].join(', '),
-    message:
-      'Combine conditions with dbx.and, dbx.or, dbx.in or dbx.between; keep dbx.exp for one condition the builder cannot express.',
-  },
   FOR_EACH_BLOCK_RULE,
   FOR_OF_SINGLE_EXPRESSION_RULE,
   AWAIT_LOG_ONLY_CATCH_RULE,
+  {
+    selector:
+      "CallExpression[callee.property.name='send']:matches([callee.object.name='pb'], [callee.object.property.name='pb'])",
+    message: 'Call PocketBase API routes through sendApiRequest from apiRequest.ts.',
+    only: ['src/**/*.ts'],
+    exempt: ['src/backend/apiRequest.ts'],
+  },
+  {
+    selector:
+      'TemplateLiteral[expressions.length=1][expressions.0.name=/_PATH$/], Literal[value=/^\\/api\\//]:not(Program > VariableDeclaration > VariableDeclarator > Literal)',
+    message: 'Declare each fixed API route as its own *_PATH constant at the top of the module.',
+    only: ['src/backend/**/*.ts'],
+  },
+  {
+    selector:
+      "IfStatement:has(CallExpression[callee.name='toParseIssue']):has(ThrowStatement > NewExpression[callee.name='Error'])",
+    message:
+      'Use parseOrThrow from data/parseIssue.ts for a schema check that throws a plain Error.',
+    exempt: ['src/data/parseIssue.ts'],
+  },
+  {
+    selector: 'ObjectPattern > Property[key.name=/^(db|records)$/]',
+    message: 'Use ctx.db and tx.records directly instead of destructuring the JsvmContext.',
+    only: ['pocketbase/lib/**/*.ts'],
+  },
 ];
 
 const NO_VI_MOCK = {
@@ -790,7 +791,6 @@ const LIB_FUNCTION_VERBS = {
     'load',
     'pick',
     'record',
-    'verify',
   ],
   repository: ['build', 'delete', 'find', 'has', 'is', 'parse', 'read', 'save'],
 };
@@ -862,13 +862,16 @@ function libVerbBlock(files, verbs) {
 
 function syntaxRuleBlocks() {
   const exemptFiles = [...new Set(SYNTAX_RULES.flatMap(({ exempt = [] }) => exempt))];
+  const scopedFiles = [...new Set(SYNTAX_RULES.flatMap(({ only = [] }) => only))];
   const blockFor = (files, skipped) => ({
     files,
     rules: {
       'no-restricted-syntax': [
         'error',
         ...SYNTAX_RULES.filter(
-          ({ exempt = [] }) => !exempt.some((file) => skipped.includes(file)),
+          ({ exempt = [], only }) =>
+            !exempt.some((file) => skipped.includes(file)) &&
+            (only === undefined || only.some((file) => files.includes(file))),
         ).map(({ selector, message }) => ({
           selector,
           message,
@@ -876,7 +879,11 @@ function syntaxRuleBlocks() {
       ],
     },
   });
-  return [blockFor(['**/*.ts'], []), ...exemptFiles.map((file) => blockFor([file], [file]))];
+  return [
+    blockFor(['**/*.ts'], []),
+    ...scopedFiles.map((file) => blockFor([file], [])),
+    ...exemptFiles.map((file) => blockFor([file], [file])),
+  ];
 }
 
 export default tseslint.config(
@@ -890,6 +897,7 @@ export default tseslint.config(
       '.codex/**',
       'pocketbase/pb_hooks/lib/**',
       'pocketbase/pb_data/**',
+      'src/pbSchema.ts',
       // paint-only 규칙의 위반 예시라 tests/lint/paintOnlyRule.test.ts 가 직접 검사한다.
       'tests/lint/fixtures/**',
     ],
@@ -966,18 +974,34 @@ export default tseslint.config(
   ),
   libVerbBlock(['pocketbase/lib/*/repository.ts'], LIB_FUNCTION_VERBS.repository),
   {
-    files: ['pocketbase/lib/*/service.ts', 'pocketbase/lib/*/service/*.ts'],
+    files: ['pocketbase/lib/**/*.ts'],
     rules: {
       'no-restricted-imports': [
         'error',
         {
           patterns: [
             {
-              group: ['**/jsvm.js'],
-              importNames: ['saveRecord'],
-              message: 'Write records through a repository save function.',
+              group: ['pb-query/jsvm'],
+              importNames: ['createDbx', 'createRecords'],
+              message: 'Use db and records of the JsvmContext from createContext.',
             },
           ],
+        },
+      ],
+    },
+  },
+  {
+    files: ['pocketbase/lib/*/service.ts', 'pocketbase/lib/*/service/*.ts'],
+    rules: {
+      'no-restricted-properties': [
+        'error',
+        {
+          property: 'db',
+          message: 'Read rows through a repository function.',
+        },
+        {
+          property: 'records',
+          message: 'Write records through a repository save function.',
         },
       ],
     },
@@ -1016,7 +1040,6 @@ export default tseslint.config(
     rules: {
       'no-restricted-syntax': [
         'error',
-        MIGRATION_IMPORT_RULE,
         FOR_EACH_BLOCK_RULE,
         FOR_OF_SINGLE_EXPRESSION_RULE,
         AWAIT_LOG_ONLY_CATCH_RULE,
@@ -1024,20 +1047,10 @@ export default tseslint.config(
     },
   },
   {
-    files: MIGRATIONS_BEFORE_FOR_EACH_RULE,
-    rules: {
-      'no-restricted-syntax': ['error', MIGRATION_IMPORT_RULE],
-    },
-  },
-  {
     files: ['pocketbase/pb_hooks/**/*.js'],
     rules: {
       'no-restricted-syntax': [
         'error',
-        {
-          selector: "Program > VariableDeclaration CallExpression[callee.name='require']",
-          message: 'JSVM handlers cannot see the outer scope; require inside the handler.',
-        },
         {
           selector: [
             "CallExpression[callee.name='routerAdd'][arguments.1.type='Literal']:not([arguments.1.value=/^\\/api\\/dazbeat\\//])",
@@ -1070,6 +1083,17 @@ export default tseslint.config(
     rules: {
       'dazbeat/nested-try': 'error',
       'dazbeat/sibling-try': 'error',
+    },
+  },
+  ...pb.configs.recommended,
+  ...pb.configs.jsvm(['pocketbase/pb_hooks/**/*.js', 'pocketbase/pb_migrations/**/*.js']),
+  ...pb.configs.migrations(['pocketbase/pb_migrations/**/*.js']),
+  {
+    files: ['pocketbase/lib/**/*.ts', 'pocketbase/pb_hooks/**/*.js'],
+    rules: {
+      'pb/no-query-in-loop': 'error',
+      'pb/no-unsafe-bulk-write': 'error',
+      'pb/prefer-query-builder': 'error',
     },
   },
   prettier,

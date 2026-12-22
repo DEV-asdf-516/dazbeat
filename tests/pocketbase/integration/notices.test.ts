@@ -1,7 +1,7 @@
 import type PocketBase from 'pocketbase';
 import type { RecordModel } from 'pocketbase';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { loadNotices } from '../../../src/backend/notices.js';
+import { loadNoticePage } from '../../../src/backend/notices.js';
 import { createClient, createTempDir, removeTempDir, startPocketBase } from './pocketBaseServer.js';
 import type { PocketBaseServer } from './pocketBaseServer.js';
 import { createUser, excludeLoopbackFromRateLimits } from './testData.js';
@@ -12,6 +12,8 @@ const SUPERUSER_ONLY = 403;
 const VALIDATION_FAILED = 400;
 const TITLE_MAX = 60;
 const BODY_MAX = 2000;
+const NOTICE_PAGE_SIZE = 10;
+const INVALID_REQUEST = 400;
 
 type Role = 'guest' | 'user';
 
@@ -59,8 +61,9 @@ afterAll(async () => {
 
 describe.each<Role>(['guest', 'user'])('%s', (role) => {
   it('lists only the published notices, newest first', async () => {
-    const notices = await loadNotices(clientFor(role));
+    const { notices, next } = await loadNoticePage(clientFor(role), null);
 
+    expect(next).toBeNull();
     expect(notices.map((notice) => notice.id)).toEqual([newerNotice.id, olderNotice.id]);
     expect(notices[0]).toMatchObject({
       title: {
@@ -83,6 +86,46 @@ describe.each<Role>(['guest', 'user'])('%s', (role) => {
     await expectStatus(notices.create(noticeBody('forged', true)), SUPERUSER_ONLY);
     await expectStatus(notices.update(olderNotice.id, { titleEn: 'forged' }), SUPERUSER_ONLY);
     await expectStatus(notices.delete(olderNotice.id), SUPERUSER_ONLY);
+  });
+});
+
+describe('paging', () => {
+  it('pages published notices by cursor, newest first, without repeats', async () => {
+    const pageDir = await createTempDir('notice-pages');
+    const pageServer = await startPocketBase({ dataDir: pageDir });
+    try {
+      const created: string[] = [];
+      for (let index = 0; index < NOTICE_PAGE_SIZE + 2; index += 1) {
+        const notice = await pageServer.superuser
+          .collection('notices')
+          .create(noticeBody(`n${index}`, true));
+        created.push(notice.id);
+      }
+      await pageServer.superuser.collection('notices').create(noticeBody('hidden', false));
+      const client = createClient(pageServer.url);
+
+      const first = await loadNoticePage(client, null);
+      const second = await loadNoticePage(client, first.next);
+
+      expect(first.notices).toHaveLength(NOTICE_PAGE_SIZE);
+      expect(first.next).not.toBeNull();
+      expect(second.next).toBeNull();
+      expect([...first.notices, ...second.notices].map((notice) => notice.id).sort()).toEqual(
+        [...created].sort(),
+      );
+    } finally {
+      await pageServer.stop();
+      await removeTempDir(pageDir);
+    }
+  });
+
+  it('rejects a cursor with only one of its values', async () => {
+    await expectStatus(
+      createClient(server.url).send('/api/dazbeat/notices', {
+        query: { afterId: olderNotice.id },
+      }),
+      INVALID_REQUEST,
+    );
   });
 });
 

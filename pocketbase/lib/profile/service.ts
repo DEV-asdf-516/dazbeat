@@ -1,9 +1,16 @@
 import type { AchievementId } from '../../../src/data/achievements.js';
 import { NICKNAME_MAX_LENGTH } from '../../../src/data/nickname.js';
 import { readAchievements } from '../achievement/repository.js';
-import type { DbApp, JsvmRuntime } from '../jsvm.js';
-import { InvalidProfileFieldError } from './dto.js';
-import { hasEarnedAchievement, readNumberedNicknames, readTakenNicknames } from './repository.js';
+import { setField } from 'pb-query/jsvm';
+import type { JsvmContext, NativeRecord } from 'pb-query/jsvm';
+import { USERS } from '../../../src/pbSchema.js';
+import { InvalidProfileFieldError, parseNicknameField } from './dto.js';
+import {
+  hasEarnedAchievement,
+  parseUserProfileRecord,
+  readNumberedNicknames,
+  readTakenNicknames,
+} from './repository.js';
 
 const DEFAULT_NICKNAME_PREFIX = '과즙이';
 const DEFAULT_NICKNAME_MIN_DIGITS = 4;
@@ -12,8 +19,7 @@ const DEFAULT_NICKNAME_RANDOM_ATTEMPTS = 8;
 
 /** 빈 값은 대표 업적 해제라 null 이다. */
 export function loadFeaturedAchievement(
-  runtime: Pick<JsvmRuntime, 'DynamicModel' | 'arrayOf' | 'dbx'>,
-  app: DbApp,
+  ctx: JsvmContext,
   userId: string,
   value: string,
 ): AchievementId | null {
@@ -25,11 +31,8 @@ export function loadFeaturedAchievement(
     'achievement_not_earned',
     'The achievement has not been earned.',
   );
-  const [achievement] = readAchievements(runtime, app, value);
-  if (
-    achievement === undefined ||
-    !hasEarnedAchievement(runtime, app, userId, achievement.definition.id)
-  ) {
+  const [achievement] = readAchievements(ctx, value);
+  if (achievement === undefined || !hasEarnedAchievement(ctx, userId, achievement.definition.id)) {
     throw notEarned;
   }
   return achievement.definition.id;
@@ -37,8 +40,7 @@ export function loadFeaturedAchievement(
 
 // 무작위 충돌 횟수가 아니라 자릿수 공간이 다 찼을 때만 자릿수를 늘린다(사용자 결정).
 export function pickDefaultNickname(
-  runtime: Pick<JsvmRuntime, 'DynamicModel' | 'arrayOf' | 'dbx'>,
-  app: DbApp,
+  ctx: JsvmContext,
   randomInt: (maxExclusive: number) => number,
 ): string {
   for (
@@ -53,13 +55,13 @@ export function pickDefaultNickname(
     const candidates = Array.from({ length: DEFAULT_NICKNAME_RANDOM_ATTEMPTS }, () =>
       format(randomInt(space)),
     );
-    const taken = readTakenNicknames(runtime, app, candidates);
+    const taken = readTakenNicknames(ctx, candidates);
     const free = candidates.find((nickname) => !taken.has(nickname));
     if (free !== undefined) {
       return free;
     }
 
-    const usedNumbers = readNumberedNicknames(runtime, app, DEFAULT_NICKNAME_PREFIX, digits).map(
+    const usedNumbers = readNumberedNicknames(ctx, DEFAULT_NICKNAME_PREFIX, digits).map(
       (nickname) => Number(nickname.slice(DEFAULT_NICKNAME_PREFIX.length)),
     );
     const freeCount = space - usedNumbers.length;
@@ -76,4 +78,31 @@ export function pickDefaultNickname(
     return format(value);
   }
   throw new Error('No default nickname is left');
+}
+
+export function fillDefaultNickname(
+  tx: JsvmContext,
+  user: NativeRecord<typeof USERS>,
+  randomInt: (maxExclusive: number) => number,
+): void {
+  setField(user, USERS.nickname, pickDefaultNickname(tx, randomInt));
+}
+
+export function fillProfileUpdate(
+  ctx: JsvmContext,
+  original: NativeRecord<typeof USERS>,
+  user: NativeRecord<typeof USERS>,
+): void {
+  const before = parseUserProfileRecord(original);
+  const after = parseUserProfileRecord(user);
+  if (after.nickname !== before.nickname) {
+    setField(user, USERS.nickname, parseNicknameField(after.nickname));
+  }
+  if (after.featuredAchievement !== before.featuredAchievement) {
+    setField(
+      user,
+      USERS.featuredAchievement,
+      loadFeaturedAchievement(ctx, user.id, after.featuredAchievement) ?? '',
+    );
+  }
 }

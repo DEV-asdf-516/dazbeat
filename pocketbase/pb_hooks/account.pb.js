@@ -8,7 +8,7 @@ routerAdd(
       `${__hooks}/lib/account/dto.cjs`,
     );
     const { deleteAccount } = require(`${__hooks}/lib/account/service.cjs`);
-    const { HTTP_STATUS } = require(`${__hooks}/lib/pbQuery.cjs`);
+    const { HTTP_STATUS } = require(`${__hooks}/lib/httpStatus.cjs`);
     const fail = (status, code, message) => e.json(status, { status, code, message });
     const reject = (code) =>
       fail(ACCOUNT_REJECTIONS[code].status, code, ACCOUNT_REJECTIONS[code].message);
@@ -25,12 +25,7 @@ routerAdd(
       }
       throw error;
     }
-    const deletion = deleteAccount(
-      { Record, DynamicModel, arrayOf, dbx: $dbx, security: $security },
-      e.app,
-      keys,
-      e.auth.id,
-    );
+    const deletion = deleteAccount({ security: $security }, e.app, keys, e.auth.id);
     if (deletion.kind === 'rejected') {
       return reject(deletion.code);
     }
@@ -50,6 +45,7 @@ onRecordAuthWithOAuth2Request((e) => {
     InvalidRejoinBlockKeysError,
     ACCOUNT_REJECTIONS,
   } = require(`${__hooks}/lib/account/dto.cjs`);
+  const { createContext } = require(`${__hooks}/lib/context.cjs`);
   const { checkRejoin, checkSignInAllowed } = require(`${__hooks}/lib/account/service.cjs`);
   const fail = (status, code, message) => e.json(status, { status, code, message });
   const reject = (code) =>
@@ -77,7 +73,7 @@ onRecordAuthWithOAuth2Request((e) => {
   }
   let check;
   e.app.runInTransaction((txApp) => {
-    check = checkRejoin({ DynamicModel, arrayOf, dbx: $dbx, security: $security }, txApp, keys, {
+    check = checkRejoin({ security: $security }, createContext(txApp), keys, {
       provider: e.providerName,
       providerId: e.oAuth2User.id,
     });

@@ -1,3 +1,5 @@
+import { createRecords } from 'pb-query/sdk';
+import type { UpdateOf } from 'pb-query/sdk';
 import { ClientResponseError } from 'pocketbase';
 import type PocketBase from 'pocketbase';
 import { z } from 'zod';
@@ -18,11 +20,16 @@ import type {
 import { DIFFICULTIES, ZODIACS } from '../data/songs.js';
 import { LANE_COUNTS } from '../rhythm/lanes.js';
 import { HTTP_STATUS } from '../httpStatus.js';
+import { USERS } from '../pbSchema.js';
 import { isRecord, isString } from '../typeGuards.js';
 import { sendApiRequest } from './apiRequest.js';
 import { getCurrentUserId } from './auth.js';
 
-const ME_PATH = '/api/dazbeat/me';
+const ME_PROFILE_PATH = '/api/dazbeat/me/profile';
+const NICKNAME_AVAILABLE_PATH = '/api/dazbeat/me/nickname/available';
+const MY_RANKINGS_PATH = '/api/dazbeat/me/rankings';
+const MY_TOP_RANKS_PATH = '/api/dazbeat/me/top-ranks';
+const MY_RECORDS_PATH = '/api/dazbeat/me/records';
 
 const ROUTE_ERROR_KINDS: Readonly<Record<string, ProfileRequestErrorKind>> = {
   invalid_nickname: 'invalidNickname',
@@ -170,7 +177,7 @@ function toProfileRequestError(error: unknown): unknown {
 
 async function updateCurrentUser<T>(
   pb: PocketBase,
-  body: Record<string, string>,
+  body: UpdateOf<typeof USERS>,
   schema: z.ZodType<T>,
 ): Promise<T> {
   const userId = getCurrentUserId(pb);
@@ -179,7 +186,7 @@ async function updateCurrentUser<T>(
   }
   let record: unknown;
   try {
-    record = await pb.collection('users').update(userId, body);
+    record = await createRecords(pb).update(USERS, userId, body);
   } catch (error) {
     throw toProfileRequestError(error);
   }
@@ -189,7 +196,7 @@ async function updateCurrentUser<T>(
 export async function loadProfile(pb: PocketBase): Promise<Profile> {
   return sendApiRequest(
     pb,
-    `${ME_PATH}/profile`,
+    ME_PROFILE_PATH,
     { method: 'GET' },
     profileSchema,
     toProfileRequestError,
@@ -204,7 +211,7 @@ export async function changeNickname(pb: PocketBase, nickname: Nickname): Promis
 export async function isNicknameAvailable(pb: PocketBase, nickname: Nickname): Promise<boolean> {
   const { available } = await sendApiRequest(
     pb,
-    `${ME_PATH}/nickname/available`,
+    NICKNAME_AVAILABLE_PATH,
     {
       method: 'GET',
       query: { nickname },
@@ -287,7 +294,7 @@ export async function loadMyRankings(
 ): Promise<RankedChartPage> {
   return sendApiRequest(
     pb,
-    `${ME_PATH}/rankings`,
+    MY_RANKINGS_PATH,
     {
       method: 'GET',
       query: {
@@ -306,7 +313,7 @@ export async function loadMyRankings(
 export async function loadMyTopRanks(pb: PocketBase): Promise<readonly ChartTopRank[]> {
   const { items } = await sendApiRequest(
     pb,
-    `${ME_PATH}/top-ranks`,
+    MY_TOP_RANKS_PATH,
     { method: 'GET' },
     myTopRanksSchema,
     toMyRankingsError,
@@ -317,7 +324,7 @@ export async function loadMyTopRanks(pb: PocketBase): Promise<readonly ChartTopR
 export async function loadMyRecords(pb: PocketBase): Promise<readonly MyChartRecord[]> {
   const { items } = await sendApiRequest(
     pb,
-    `${ME_PATH}/records`,
+    MY_RECORDS_PATH,
     { method: 'GET' },
     myRecordsSchema,
     toMyRankingsError,

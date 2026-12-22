@@ -14,6 +14,7 @@ export default tseslint.config(
       '.codex/**',
       'pocketbase/pb_hooks/lib/**',
       'pocketbase/pb_data/**',
+      'src/pbSchema.ts',
       // 위반 예시라 tests/lint/conventionCheck.test.ts 가 직접 검사한다.
       'tests/lint/fixtures/**',
       '**/*.js',

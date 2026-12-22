@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { PLAY_REJECTION_RESPONSES } from '../../../../pocketbase/lib/session/dto.js';
 import type { VerificationSong } from '../../../../pocketbase/lib/session/dto.js';
 import { getSessionExpiresAtMs } from '../../../../pocketbase/lib/session/service/issue.js';
-import { verifyPlay } from '../../../../pocketbase/lib/session/service/verify.js';
+import { checkPlay } from '../../../../pocketbase/lib/session/service/verify.js';
 import type {
   PlayVerification,
   PlayVerificationInput,
@@ -119,11 +119,11 @@ describe('getSessionExpiresAtMs', () => {
   });
 });
 
-describe('verifyPlay', () => {
+describe('checkPlay', () => {
   it('returns the replayed result for a finished play', () => {
     const expected = replayGameplay(chart, events).result;
 
-    expect(verifyPlay(makeInput())).toEqual({
+    expect(checkPlay(makeInput())).toEqual({
       kind: 'verified',
       result: expected,
       autoplayCheck: UNJUDGED_CHECK,
@@ -152,7 +152,7 @@ describe('verifyPlay', () => {
     );
 
     expect(
-      verifyPlay(
+      checkPlay(
         makeInput({
           submission: {
             inputOffsetMs: 0,
@@ -201,7 +201,7 @@ describe('verifyPlay', () => {
       miss: 2,
     });
     expect(
-      verifyPlay(
+      checkPlay(
         makeInput({
           chart: {
             revision: REVISION,
@@ -228,16 +228,16 @@ describe('verifyPlay', () => {
   it('accepts a submission exactly at expiresAtMs and rejects 1ms later', () => {
     const expiresAtMs = getSessionExpiresAtMs(song, ISSUED_AT_MS);
 
-    expect(verifyPlay(makeInput({ nowMs: expiresAtMs })).kind).toBe('verified');
-    expect(verifyPlay(makeInput({ nowMs: expiresAtMs + 1 }))).toEqual({
+    expect(checkPlay(makeInput({ nowMs: expiresAtMs })).kind).toBe('verified');
+    expect(checkPlay(makeInput({ nowMs: expiresAtMs + 1 }))).toEqual({
       kind: 'rejected',
       code: 'session_expired',
     });
   });
 
   it('accepts exactly the minimum elapsed time and rejects 1ms earlier', () => {
-    expect(verifyPlay(makeInput({ nowMs: ISSUED_AT_MS + MIN_ELAPSED_MS })).kind).toBe('verified');
-    expect(verifyPlay(makeInput({ nowMs: ISSUED_AT_MS + MIN_ELAPSED_MS - 1 }))).toEqual({
+    expect(checkPlay(makeInput({ nowMs: ISSUED_AT_MS + MIN_ELAPSED_MS })).kind).toBe('verified');
+    expect(checkPlay(makeInput({ nowMs: ISSUED_AT_MS + MIN_ELAPSED_MS - 1 }))).toEqual({
       kind: 'rejected',
       code: 'too_short',
     });
@@ -245,7 +245,7 @@ describe('verifyPlay', () => {
 
   it('rejects a chart revision that differs from the session', () => {
     expect(
-      verifyPlay(
+      checkPlay(
         makeInput({
           chart: {
             revision: 'rev-2',
@@ -261,7 +261,7 @@ describe('verifyPlay', () => {
 
   it('rejects a stored chart that does not parse', () => {
     expect(
-      verifyPlay(
+      checkPlay(
         makeInput({
           chart: {
             revision: REVISION,
@@ -280,7 +280,7 @@ describe('verifyPlay', () => {
 
   it('rejects a chart stored for another song', () => {
     expect(
-      verifyPlay(
+      checkPlay(
         makeInput({
           chart: {
             revision: REVISION,
@@ -299,7 +299,7 @@ describe('verifyPlay', () => {
 
   it('rejects malformed events', () => {
     expect(
-      verifyPlay(
+      checkPlay(
         makeInput({
           submission: {
             inputOffsetMs: 0,
@@ -319,7 +319,7 @@ describe('verifyPlay', () => {
     );
 
     expect(
-      verifyPlay(
+      checkPlay(
         makeInput({
           chart: {
             revision: REVISION,
@@ -352,7 +352,7 @@ describe('verifyPlay', () => {
     const expiresAtMs = getSessionExpiresAtMs(song, ISSUED_AT_MS);
 
     expect(
-      verifyPlay(
+      checkPlay(
         makeInput({
           ...broken,
           nowMs: expiresAtMs + 1,
@@ -361,9 +361,9 @@ describe('verifyPlay', () => {
     ).toMatchObject({
       code: 'session_expired',
     });
-    expect(verifyPlay(makeInput(broken))).toMatchObject({ code: 'chart_changed' });
+    expect(checkPlay(makeInput(broken))).toMatchObject({ code: 'chart_changed' });
     expect(
-      verifyPlay(
+      checkPlay(
         makeInput({
           ...broken,
           chart: {
@@ -377,7 +377,7 @@ describe('verifyPlay', () => {
       ),
     ).toMatchObject({ code: 'chart_invalid' });
     expect(
-      verifyPlay(
+      checkPlay(
         makeInput({
           ...broken,
           chart: {
@@ -388,7 +388,7 @@ describe('verifyPlay', () => {
       ),
     ).toMatchObject({ code: 'too_short' });
     expect(
-      verifyPlay(
+      checkPlay(
         makeInput({
           chart: {
             revision: REVISION,
@@ -424,7 +424,7 @@ describe('verifyPlay', () => {
       );
 
       expect(
-        verifyPlay(
+        checkPlay(
           makeInput({
             laneCount,
             chart: {
@@ -453,7 +453,7 @@ describe('verifyPlay', () => {
 
   it.each([4, 5, 6] as const)('rejects an event on a lane outside the %iK chart', (laneCount) => {
     expect(
-      verifyPlay(
+      checkPlay(
         makeInput({
           laneCount,
           chart: {
@@ -488,15 +488,15 @@ describe('verifyPlay', () => {
         },
       });
 
-    expect(verifyPlay(inputFor(4))).toEqual({
+    expect(checkPlay(inputFor(4))).toEqual({
       kind: 'rejected',
       code: 'invalid_events',
     });
-    expect(verifyPlay(inputFor(6)).kind).toBe('verified');
+    expect(checkPlay(inputFor(6)).kind).toBe('verified');
   });
 
   it('rejects a stored chart whose lane count differs from the chart record', () => {
-    expect(verifyPlay(makeInput({ laneCount: 5 }))).toEqual({
+    expect(checkPlay(makeInput({ laneCount: 5 }))).toEqual({
       kind: 'rejected',
       code: 'chart_invalid',
     });
@@ -558,7 +558,7 @@ function pressAll(notes: readonly Note[], offsetMs: (note: Note, index: number) 
 
 function verifyLongPlay(notes: Note[], playEvents: InputEvent[]): PlayVerification {
   const expiresAtMs = getSessionExpiresAtMs(longSong, ISSUED_AT_MS);
-  return verifyPlay(
+  return checkPlay(
     makeInput({
       song: longSong,
       chart: {
@@ -591,7 +591,7 @@ function autoplayCheckOf(verification: PlayVerification) {
   };
 }
 
-describe('verifyPlay autoplay check', () => {
+describe('checkPlay autoplay check', () => {
   it('flags presses exactly on every note, chords included, for all three reasons', () => {
     const notes = chordsThenTaps(10, 30);
 
@@ -704,7 +704,7 @@ describe('verifyPlay autoplay check', () => {
 
     expect(
       autoplayCheckOf(
-        verifyPlay(
+        checkPlay(
           makeInput({
             chart: {
               revision: REVISION,
@@ -773,7 +773,7 @@ function inputSignalsOf(verification: PlayVerification) {
 }
 
 function verifyShortPlay(playEvents: InputEvent[]): PlayVerification {
-  return verifyPlay(
+  return checkPlay(
     makeInput({
       submission: {
         inputOffsetMs: 0,
@@ -795,7 +795,7 @@ function normalTailBeyond(meanMs: number, stdDevMs: number, limitMs: number): nu
   return 1 - (weightedSum * stepMs) / 3;
 }
 
-describe('verifyPlay input signals', () => {
+describe('checkPlay input signals', () => {
   it('records the parsed submission and steady tap holds and exact hold releases', () => {
     const steadyEvents = [
       press(0, 3000),

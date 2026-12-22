@@ -1,4 +1,5 @@
-import type { Notice } from '../../../data/notices.js';
+import type { Notice, NoticeCursor } from '../../../data/notices.js';
+import type { PageMore } from '../../ui/state/pageMore.js';
 
 /** 'none' 은 불러오는 중, 실패, 게시 공지 0개를 함께 뜻한다. 셋 다 아이콘과 창이 없다. */
 export type NoticeFeed =
@@ -8,7 +9,20 @@ export type NoticeFeed =
       readonly items: readonly Notice[];
       readonly contentHeightPx: number;
       readonly links: readonly string[];
+      readonly more: PageMore<NoticeCursor>;
     };
+
+export type ReadyNoticeFeed = Extract<NoticeFeed, { readonly kind: 'ready' }>;
+
+export interface NoticeRequest {
+  readonly feed: ReadyNoticeFeed;
+  readonly after: NoticeCursor;
+}
+
+export interface NoticeLayout {
+  readonly contentHeightPx: number;
+  readonly links: readonly string[];
+}
 
 const NOTICE_LINK_PREFIX = 'noticeLink:';
 

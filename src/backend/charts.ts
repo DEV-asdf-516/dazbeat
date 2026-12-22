@@ -1,15 +1,16 @@
+import { createRecords } from 'pb-query/sdk';
 import { ClientResponseError } from 'pocketbase';
 import type PocketBase from 'pocketbase';
-import type { RecordModel } from 'pocketbase';
 import { parseChart } from '../data/chartSchema.js';
 import { CHART_LEVELS } from '../data/songs.js';
 import type { ChartLevel, ChartRef, Song } from '../data/songs.js';
 import { HTTP_STATUS } from '../httpStatus.js';
-import { CHARTS, SONGS } from '../pbCollections.js';
-import { select, where } from '../pbQuery.js';
+import { requireDefined } from '../invariant.js';
+import { CHARTS, SONGS } from '../pbSchema.js';
 import type { Chart, Difficulty, LaneCount } from '../rhythm/types.js';
 import { isOneOf, isString } from '../typeGuards.js';
 import { readRecordField } from './recordField.js';
+import type { RecordFields } from './recordField.js';
 
 export interface LoadedChart {
   chart: Chart;
@@ -24,7 +25,7 @@ export type SaveChartResult =
   | { readonly kind: 'conflict' };
 
 function parseLoadedChartRecord(
-  record: RecordModel,
+  record: RecordFields,
   song: Song,
   difficulty: Difficulty,
   laneCount: LaneCount,
@@ -40,9 +41,10 @@ function parseLoadedChartRecord(
 }
 
 export async function loadChart(pb: PocketBase, ref: ChartRef): Promise<LoadedChart> {
-  const record = await pb
-    .collection('charts')
-    .getOne(ref.chartId, select(CHARTS, ['data', 'revision', 'level']));
+  const record = await createRecords(pb)
+    .select(CHARTS.data, CHARTS.revision, CHARTS.level)
+    .from(CHARTS)
+    .getOne(ref.chartId);
   return parseLoadedChartRecord(record, ref.song, ref.difficulty, ref.laneCount);
 }
 
@@ -53,17 +55,22 @@ export async function saveChart(
   level: ChartLevel,
   baseRevision: string | null,
 ): Promise<SaveChartResult> {
+  const records = createRecords(pb);
   const chartId = song.charts[chart.laneCount]?.[chart.difficulty]?.id;
   if (chartId !== undefined) {
     if (baseRevision === null) {
       throw new Error('Updating a saved chart requires the revision it was loaded with.');
     }
     try {
-      const updated = await pb.collection('charts').update(chartId, {
-        data: chart,
-        level,
-        baseRevision,
-      });
+      const updated = await records.update(
+        CHARTS,
+        chartId,
+        {
+          data: chart,
+          level,
+        },
+        { extra: { baseRevision } },
+      );
       return {
         kind: 'saved',
         chartId,
@@ -77,11 +84,13 @@ export async function saveChart(
       throw error;
     }
   }
-  const songFilter = where(SONGS, [{ key: song.id }]);
-  const songRecord = await pb
-    .collection(SONGS.name)
-    .getFirstListItem(pb.filter(songFilter.expression, songFilter.params), select(SONGS, ['id']));
-  const created = await pb.collection('charts').create({
+  const songRecord = requireDefined(
+    (await records.select(SONGS.id).from(SONGS).where(SONGS.key.eq(song.id)).fetchFirst()) ??
+      undefined,
+    'Missing songs record for key',
+    song.id,
+  );
+  const created = await records.create(CHARTS, {
     song: readRecordField(songRecord, 'songs', 'id', isString),
     difficulty: chart.difficulty,
     laneCount: chart.laneCount,

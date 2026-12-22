@@ -1,8 +1,10 @@
+import { createContext } from 'pb-query/jsvm';
+import type { JsvmContext } from 'pb-query/jsvm';
 import { getPlayDurationMs } from '../../../../src/rhythm/playTiming.js';
 import { msToSec, secToMs } from '../../../../src/time.js';
 import { requireDefined } from '../../../../src/invariant.js';
 import { getAuthUserId } from '../../jsvm.js';
-import type { JsvmAuth, JsvmRuntime, DbApp, TransactionalApp } from '../../jsvm.js';
+import type { JsvmAuth, TransactionalApp } from '../../jsvm.js';
 import type { SessionQuota, SessionRequest, VerificationSong } from '../dto.js';
 import {
   deleteExpiredGuestSessions,
@@ -77,12 +79,8 @@ export type SessionChartLoad =
   | { readonly kind: 'notFound' };
 
 /** 요청한 revision 그대로인 공개 곡의 채보만 돌려준다. */
-export function loadSessionChart(
-  runtime: Pick<JsvmRuntime, 'DynamicModel' | 'arrayOf' | 'dbx'>,
-  app: DbApp,
-  request: SessionRequest,
-): SessionChartLoad {
-  const chart = readSessionChart(runtime, app, request.chartId);
+export function loadSessionChart(ctx: JsvmContext, request: SessionRequest): SessionChartLoad {
+  const chart = readSessionChart(ctx, request.chartId);
   if (chart === undefined) {
     return { kind: 'notFound' };
   }
@@ -99,7 +97,6 @@ export type SessionIssue =
   | { readonly kind: 'issued'; readonly sessionId: string; readonly expiresAtMs: number };
 
 export function issuePlaySession(
-  runtime: Pick<JsvmRuntime, 'Record' | 'dbx'>,
   app: TransactionalApp,
   auth: JsvmAuth | null,
   chart: SessionChart,
@@ -112,13 +109,14 @@ export function issuePlaySession(
   };
   let issue: SessionIssue | undefined;
   if (userId === null) {
-    app.runInTransaction((tx) => {
+    app.runInTransaction((txApp) => {
+      const tx = createContext(txApp);
       const issuedAtMs = Date.now();
       const expiresAtMs = getSessionExpiresAtMs(song, issuedAtMs);
-      deleteExpiredGuestSessions(runtime, tx, issuedAtMs);
+      deleteExpiredGuestSessions(tx, issuedAtMs);
       issue = {
         kind: 'issued',
-        sessionId: savePlaySession(runtime, tx, {
+        sessionId: savePlaySession(tx, {
           userId,
           chart,
           issuedAtMs,
@@ -129,7 +127,8 @@ export function issuePlaySession(
     });
     return requireDefined(issue, 'Guest session issue transaction did not decide', chart.id);
   }
-  app.runInTransaction((tx) => {
+  app.runInTransaction((txApp) => {
+    const tx = createContext(txApp);
     // quota 읽기, 판단, 쓰기를 한 트랜잭션에서 해야 같은 사용자의 동시 발급이 한도를 넘지 않는다.
     // 같은 이유로 시각은 quota 행을 읽은 뒤에 잰다.
     const quotaRecord = findQuotaRecord(tx, userId);
@@ -146,7 +145,6 @@ export function issuePlaySession(
       return;
     }
     saveSessionQuota(
-      runtime,
       tx,
       {
         userId,
@@ -155,10 +153,10 @@ export function issuePlaySession(
       decision.quota,
     );
     const expiresAtMs = getSessionExpiresAtMs(song, issuedAtMs);
-    deletePlaySessions(runtime, tx, { user: userId });
+    deletePlaySessions(tx, { user: userId });
     issue = {
       kind: 'issued',
-      sessionId: savePlaySession(runtime, tx, {
+      sessionId: savePlaySession(tx, {
         userId,
         chart,
         issuedAtMs,

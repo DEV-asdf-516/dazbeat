@@ -1,8 +1,10 @@
 import type { AchievementId } from '../../../../src/data/achievements.js';
 import type { Zodiac } from '../../../../src/data/songs.js';
+import { createContext } from 'pb-query/jsvm';
+import type { JsvmContext } from 'pb-query/jsvm';
 import { requireDefined } from '../../../../src/invariant.js';
 import type { Difficulty, FinishedGameplayResult } from '../../../../src/rhythm/types.js';
-import type { JsvmApp, JsvmRuntime, TransactionalApp } from '../../jsvm.js';
+import type { TransactionalApp } from '../../jsvm.js';
 import type { ProfileAchievements, StoredMark, UserAchievements } from '../dto.js';
 import {
   readEarnedState,
@@ -15,9 +17,8 @@ import {
 } from '../repository.js';
 import { evaluateAchievements, getPlayMarks } from './evaluate.js';
 
-export function recordApprovedPlay(
-  runtime: JsvmRuntime,
-  tx: JsvmApp,
+export function applyPlayAchievements(
+  tx: JsvmContext,
   play: {
     readonly userId: string;
     readonly song: {
@@ -36,7 +37,7 @@ export function recordApprovedPlay(
   },
 ): readonly AchievementId[] {
   const { userId, song, chart, chartRevision, result } = play;
-  const marks = readMarks(runtime, tx, userId);
+  const marks = readMarks(tx, userId);
   const existingKinds = new Set(
     marks
       .filter(
@@ -58,7 +59,7 @@ export function recordApprovedPlay(
         chartRevision,
         constellation: song.constellation,
       };
-      savePlayChartMark(runtime, tx, userId, stored);
+      savePlayChartMark(tx, userId, stored);
       return {
         ...stored,
         isCurrent:
@@ -68,45 +69,39 @@ export function recordApprovedPlay(
       };
     });
   return saveUserAchievements(
-    runtime,
     tx,
     userId,
-    evaluateUserAchievements(runtime, tx, userId, [...marks, ...playMarks]),
+    evaluateUserAchievements(tx, userId, [...marks, ...playMarks]),
   ).newAchievements;
 }
 
 // 소급된 기록이나 콘텐츠 변경으로 새로 증명된 업적을 조회 때 지급해, 돌려준 업적에 방금 쓴 것이
 // 항상 반영된다. 대부분의 조회는 지급할 것이 없으므로, 새 것이 있을 때만 쓰기 트랜잭션을 잡고
 // 그 안에서 다시 평가한다.
-export function grantUserAchievements(
-  runtime: JsvmRuntime,
-  app: TransactionalApp,
-  userId: string,
-): UserAchievements {
-  const evaluated = evaluateUserAchievements(runtime, app, userId, readMarks(runtime, app, userId));
+export function grantUserAchievements(app: TransactionalApp, userId: string): UserAchievements {
+  const ctx = createContext(app);
+  const evaluated = evaluateUserAchievements(ctx, userId, readMarks(ctx, userId));
   if (evaluated.newSongMarks.length === 0 && evaluated.newAchievements.length === 0) {
     return evaluated;
   }
   let granted = evaluated;
-  app.runInTransaction((tx) => {
+  app.runInTransaction((txApp) => {
+    const tx = createContext(txApp);
     granted = saveUserAchievements(
-      runtime,
       tx,
       userId,
-      evaluateUserAchievements(runtime, tx, userId, readMarks(runtime, tx, userId)),
+      evaluateUserAchievements(tx, userId, readMarks(tx, userId)),
     );
   });
   return granted;
 }
 
 export function loadProfileAchievements(
-  runtime: JsvmRuntime,
   app: TransactionalApp,
   userId: string,
   featuredKey: string,
 ): ProfileAchievements {
   const { stats, newAchievements, progress, earnedAtMsById, achievements } = grantUserAchievements(
-    runtime,
     app,
     userId,
   );
@@ -125,24 +120,23 @@ export function loadProfileAchievements(
     retired: achievements.filter(({ definition }) => definition.isRetired),
     // 지워졌거나 무효가 된 대표 업적은 장착 없음으로 본다.
     featured: byKey.get(featuredKey) ?? null,
-    albums: readAlbums(runtime, app),
+    albums: readAlbums(createContext(app)),
   };
 }
 
 function evaluateUserAchievements(
-  runtime: JsvmRuntime,
-  app: JsvmApp,
+  ctx: JsvmContext,
   userId: string,
   marks: readonly StoredMark[],
 ): UserAchievements {
-  const { playCount, songMarks, earnedAtMsById } = readEarnedState(runtime, app, userId);
-  const achievements = readAchievements(runtime, app);
+  const { playCount, songMarks, earnedAtMsById } = readEarnedState(ctx, userId);
+  const achievements = readAchievements(ctx);
   const evaluation = evaluateAchievements({
     playCount,
     marks,
     songMarks,
     earned: new Set(earnedAtMsById.keys()),
-    publishedSongs: readPublishedSongs(runtime, app),
+    publishedSongs: readPublishedSongs(ctx),
     definitions: achievements.map(({ definition }) => definition),
   });
   return {

@@ -58,11 +58,6 @@ export class SongFeed {
     return this.requestNext();
   }
 
-  // 실패 뒤 다시 받기는 사용자 입력으로만 일어나야 실패 알림이 요청을 부르는 루프가 생기지 않는다.
-  async requestMoreFromUser(): Promise<void> {
-    return this.requestNext();
-  }
-
   async requestRemaining(): Promise<void> {
     do {
       await this.requestNext();
@@ -93,7 +88,8 @@ export class SongFeed {
     };
   }
 
-  private async requestNext(): Promise<void> {
+  // 실패 뒤 다시 받기는 사용자 입력으로만 일어나야 실패 알림이 요청을 부르는 루프가 생기지 않는다.
+  async requestNext(): Promise<void> {
     switch (this.progress.kind) {
       case 'complete':
         return;

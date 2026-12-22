@@ -4,7 +4,7 @@ import { FEEDBACK_KINDS } from '../../../data/feedback.js';
 import type { FeedbackKind } from '../../../data/feedback.js';
 import type { StateReader } from '../../../changedRegions.js';
 import type { MaintenanceWindow } from '../../../maintenance.js';
-import type { Notice } from '../../../data/notices.js';
+import type { Notice, NoticeCursor, NoticePage } from '../../../data/notices.js';
 import { isShallowEqual } from '../../../shallowEqual.js';
 import { clamp, cycleItem } from '../../../range.js';
 import type { ListDirection } from '../../../range.js';
@@ -31,6 +31,7 @@ import {
 } from '../../app/controlsGuide.js';
 import type { ControlsButton, ControlsPanel } from '../../app/controlsGuide.js';
 import { isComposingKey } from '../../ui/state/composingKey.js';
+import { failLoadingMore, startLoadingMore, toPageMore } from '../../ui/state/pageMore.js';
 import { readAccelerationNoticeKey } from './accelerationNotice.js';
 import type { AccelerationNotice } from './accelerationNotice.js';
 import {
@@ -53,9 +54,11 @@ import {
 import type {
   NoticeBoard,
   NoticeFeed,
+  NoticeLayout,
   NoticeLinkAppearance,
   NoticeLinkButton,
   NoticeLinkCopy,
+  NoticeRequest,
 } from './noticeBoard.js';
 
 export type MainMenuItem = 'play' | 'practice' | 'chartEditor' | 'settings' | 'credits';
@@ -243,8 +246,8 @@ const OPENED_NOTICE_BOARD: NoticeBoard = {
 
 export function receiveNotices(
   state: MainState,
-  items: readonly Notice[],
-  layout: { readonly contentHeightPx: number; readonly links: readonly string[] },
+  { notices: items, next }: NoticePage,
+  layout: NoticeLayout,
   isAutoOpenDue: boolean,
 ): MainState {
   if (items.length === 0) {
@@ -261,8 +264,57 @@ export function receiveNotices(
       items,
       contentHeightPx: layout.contentHeightPx,
       links: layout.links,
+      more: toPageMore(next),
     },
     noticeBoard: isAutoOpenDue ? autoOpened : state.noticeBoard,
+  };
+}
+
+export function getStartedNoticeRequest(
+  previous: MainState,
+  next: MainState,
+): NoticeRequest | null {
+  const feed = next.notices;
+  if (feed.kind !== 'ready' || feed.more.kind !== 'loading') {
+    return null;
+  }
+  return previous.notices.kind === 'ready' && previous.notices.more === feed.more
+    ? null
+    : {
+        feed,
+        after: feed.more.cursor,
+      };
+}
+
+export function getAppendedNotices({ feed }: NoticeRequest, page: NoticePage): readonly Notice[] {
+  return [...feed.items, ...page.notices];
+}
+
+export function receiveMoreNotices(
+  state: MainState,
+  items: readonly Notice[],
+  layout: NoticeLayout,
+  next: NoticeCursor | null,
+): MainState {
+  return {
+    ...state,
+    notices: {
+      kind: 'ready',
+      items,
+      contentHeightPx: layout.contentHeightPx,
+      links: layout.links,
+      more: toPageMore(next),
+    },
+  };
+}
+
+export function failNoticeRequest(state: MainState, { feed }: NoticeRequest): MainState {
+  return {
+    ...state,
+    notices: {
+      ...feed,
+      more: failLoadingMore(feed.more),
+    },
   };
 }
 
@@ -404,8 +456,12 @@ export function closeNoticeBoard(state: MainState): MainState {
   return {
     ...state,
     noticeBoard: { kind: 'closed' },
-    hover: hover?.kind === 'button' && isNoticeLinkButton(hover.button) ? null : hover,
+    hover: getHoveredNoticeLink(hover) === null ? hover : null,
   };
+}
+
+function getHoveredNoticeLink(hover: ButtonHover<MainButton> | null): NoticeLinkButton | null {
+  return hover?.kind === 'button' && isNoticeLinkButton(hover.button) ? hover.button : null;
 }
 
 // 실패 팝업이 공지 창 위에 있는 동안에는 창을 움직이지 않는다.
@@ -418,20 +474,30 @@ export function scrollNoticeBoard(state: MainState, deltaPx: number): MainState 
   ) {
     return state;
   }
-  const scrollPx = clamp(
-    noticeBoard.scrollPx + deltaPx,
-    0,
-    Math.max(0, notices.contentHeightPx - NOTICE_VIEWPORT_HEIGHT_PX),
-  );
-  return scrollPx === noticeBoard.scrollPx
-    ? state
-    : {
-        ...state,
-        noticeBoard: {
-          ...noticeBoard,
-          scrollPx,
-        },
-      };
+  const maxScrollPx = Math.max(0, notices.contentHeightPx - NOTICE_VIEWPORT_HEIGHT_PX);
+  const scrollPx = clamp(noticeBoard.scrollPx + deltaPx, 0, maxScrollPx);
+  const more =
+    deltaPx > 0 && scrollPx === maxScrollPx ? startLoadingMore(notices.more) : notices.more;
+  if (scrollPx === noticeBoard.scrollPx && more === notices.more) {
+    return state;
+  }
+  return {
+    ...state,
+    notices:
+      more === notices.more
+        ? notices
+        : {
+            ...notices,
+            more,
+          },
+    noticeBoard:
+      scrollPx === noticeBoard.scrollPx
+        ? noticeBoard
+        : {
+            ...noticeBoard,
+            scrollPx,
+          },
+  };
 }
 
 export function getNoticeLinkText(state: MainState, link: NoticeLinkButton): string | undefined {
@@ -665,7 +731,6 @@ function readButton(button: MainButton): readonly MainReader[] {
 const readAccount: MainReader = (state) => state.account;
 const readMenuItems: MainReader = (state) => getMainMenuItems(state.account);
 const readFocus: MainReader = (state) => state.focus;
-const readControlsOpen: MainReader = (state) => isControlsPanelOpen(state);
 
 const REGION_SOURCES: Readonly<
   Record<
@@ -679,7 +744,7 @@ const REGION_SOURCES: Readonly<
   profileButton: [readFocus, ...readButton('profile')],
   accountButton: readButton('account'),
   youtubeButton: [readFocus, ...readButton('youtube')],
-  controls: [readControlsOpen],
+  controls: [isControlsPanelOpen],
   controlsEntry: [(state) => isButtonHovered(state.hover, 'controlsEntry')],
   controlsClose: readButton('controlsClose'),
   controlsHelpCard: [isControlsHelpShown],
@@ -693,9 +758,10 @@ const REGION_SOURCES: Readonly<
   signInFailure: [getMainSignInFailure],
   signInFailureButtons: readButton('signInFailureClose'),
   noticeButton: [(state) => state.notices.kind, readFocus, ...readButton('notice')],
-  noticeBoard: [(state) => state.notices, (state) => state.noticeBoard.kind],
+  noticeBoard: [(state) => state.notices.kind, (state) => state.noticeBoard.kind],
   noticeBoardScroll: [
-    (state) => state.notices,
+    (state) => (state.notices.kind === 'ready' ? state.notices.items : null),
+    (state) => (state.notices.kind === 'ready' ? state.notices.contentHeightPx : null),
     (state) => (state.noticeBoard.kind === 'open' ? state.noticeBoard.scrollPx : null),
   ],
   noticeBoardButtons: [
@@ -705,11 +771,8 @@ const REGION_SOURCES: Readonly<
     ...readButton('noticeBoardCloseIcon'),
   ],
   noticeBoardLinks: [
-    (state) => state.notices,
-    (state) =>
-      state.hover?.kind === 'button' && isNoticeLinkButton(state.hover.button)
-        ? state.hover.button
-        : null,
+    (state) => (state.notices.kind === 'ready' ? state.notices.links : null),
+    (state) => getHoveredNoticeLink(state.hover),
     (state) => (state.noticeBoard.kind === 'open' ? state.noticeBoard.copied : null),
   ],
   feedbackButton: [readFocus, ...readButton('feedback')],

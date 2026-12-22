@@ -96,7 +96,7 @@ export function startFeedbackSend(panel: FeedbackPanel): {
 }
 
 export function failFeedbackSend(panel: FeedbackPanel): FeedbackPanel {
-  return panel.kind === 'open' && panel.phase === 'sending'
+  return isFeedbackSending(panel)
     ? {
         ...panel,
         phase: 'failed',
@@ -104,6 +104,8 @@ export function failFeedbackSend(panel: FeedbackPanel): FeedbackPanel {
     : panel;
 }
 
-export function isFeedbackSending(panel: FeedbackPanel): boolean {
+export function isFeedbackSending(
+  panel: FeedbackPanel,
+): panel is Extract<FeedbackPanel, { readonly kind: 'open' }> & { readonly phase: 'sending' } {
   return panel.kind === 'open' && panel.phase === 'sending';
 }

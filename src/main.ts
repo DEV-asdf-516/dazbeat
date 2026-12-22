@@ -23,12 +23,12 @@ import {
 } from './backend/me.js';
 import { loadLeaderboard, reportGuestPlayer } from './backend/rankings.js';
 import { loadMaintenanceWindow } from './backend/maintenance.js';
-import { loadNotices } from './backend/notices.js';
+import { loadNoticePage } from './backend/notices.js';
 import { sendFeedback } from './backend/feedback.js';
 import { loadSongBatch } from './backend/songLoader.js';
 import type { AchievementCatalog } from './data/achievements.js';
 import type { MaintenanceWindow } from './maintenance.js';
-import type { Notice } from './data/notices.js';
+import type { NoticeCursor, NoticePage } from './data/notices.js';
 import type { PreparedChart } from './data/playSession.js';
 import type { ChartRef, SongScope } from './data/songs.js';
 import { getAccountIdentity } from './game/ui/state/accountIdentity.js';
@@ -106,17 +106,29 @@ async function loadSongCatalog(): Promise<{
   };
 }
 
+async function loadNoticePageWithFonts(
+  pb: PocketBase,
+  after: NoticeCursor | null,
+): Promise<NoticePage> {
+  const page = await loadNoticePage(pb, after);
+  await preloadCjkFonts(
+    JSON.stringify(
+      page.notices.map(({ title, body }) => [Object.values(title), Object.values(body)]),
+    ),
+  );
+  return page;
+}
+
 // 실패하면 공지 없음으로 끝내, 기다리지 않는 Promise 에 거절이 남지 않게 한다.
-async function loadPublishedNotices(pb: PocketBase): Promise<readonly Notice[]> {
+async function loadPublishedNotices(pb: PocketBase): Promise<NoticePage> {
   try {
-    const notices = await loadNotices(pb);
-    await preloadCjkFonts(
-      JSON.stringify(notices.map(({ title, body }) => [Object.values(title), Object.values(body)])),
-    );
-    return notices;
+    return await loadNoticePageWithFonts(pb, null);
   } catch (error) {
     console.warn('Failed to load notices', error);
-    return [];
+    return {
+      notices: [],
+      next: null,
+    };
   }
 }
 
@@ -313,6 +325,7 @@ await Promise.all([loadSongCatalog(), celestialLoad]).then(
     let isNoticeAutoOpenDue = true;
     const noticePorts: NoticePorts = {
       published: notices,
+      loadMore: async (after) => loadNoticePageWithFonts(pb, after),
       takeAutoOpen: () => {
         const isDue = isNoticeAutoOpenDue;
         isNoticeAutoOpenDue = false;

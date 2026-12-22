@@ -1,6 +1,6 @@
 import type { FeedbackKind } from '../../data/feedback.js';
 import type { MaintenanceWindow } from '../../maintenance.js';
-import type { Notice } from '../../data/notices.js';
+import type { Notice, NoticeCursor, NoticePage } from '../../data/notices.js';
 import {
   cancelSignIn,
   completeRefresh,
@@ -45,6 +45,10 @@ import {
   receiveNotices,
   releaseMainButton,
   scrollNoticeBoard,
+  getStartedNoticeRequest,
+  getAppendedNotices,
+  receiveMoreNotices,
+  failNoticeRequest,
   startMainFeedbackSend,
   unhoverMainButton,
   withAccount,
@@ -56,7 +60,7 @@ import {
   hasUnseenNotice,
   isNoticeLinkButton,
 } from './state/noticeBoard.js';
-import type { NoticeLinkCopy } from './state/noticeBoard.js';
+import type { NoticeLayout, NoticeLinkCopy, NoticeRequest } from './state/noticeBoard.js';
 import type { SoundEffect } from '../ui/view/soundEffects.js';
 import { DIRECTION_STEPS } from '../../range.js';
 import type { ListDirection } from '../../range.js';
@@ -67,10 +71,7 @@ export interface MainScreen {
   activate(item: Exclude<MainFocus, 'notice' | 'feedback'>): void;
   isLeaving(): boolean;
   /** 공지 창 안에 글을 배치하고 내용 높이를 돌려준다. */
-  layoutNotices(items: readonly Notice[]): {
-    readonly contentHeightPx: number;
-    readonly links: readonly string[];
-  };
+  layoutNotices(items: readonly Notice[]): NoticeLayout;
 }
 
 export interface AccelerationNoticePorts {
@@ -83,7 +84,8 @@ export interface AccelerationNoticePorts {
 
 export interface NoticePorts {
   /** 부팅 때 시작한 불러오기. 실패는 빈 목록으로 끝나 거절하지 않는다. */
-  readonly published: Promise<readonly Notice[]>;
+  readonly published: Promise<NoticePage>;
+  loadMore(after: NoticeCursor): Promise<NoticePage>;
   /** 이번 부팅에 아직 자동으로 열지 않았으면 처음 부를 때만 true 다. */
   takeAutoOpen(): boolean;
   loadDismissedIds(): ReadonlySet<string>;
@@ -129,18 +131,18 @@ export class MainController {
     if (state.account.kind === 'signedIn') {
       this.refresh(state.account);
     }
-    void this.notices.published.then((items) => {
+    void this.notices.published.then((page) => {
       const current = this.open;
-      if (current === null || items.length === 0) {
+      if (current === null || page.notices.length === 0) {
         return;
       }
-      const layout = this.screen.layoutNotices(items);
+      const layout = this.screen.layoutNotices(page.notices);
       // 열 수 없을 때 차례를 쓰지 않도록 takeAutoOpen 을 맨 뒤에 부른다.
       const isAutoOpenDue =
         !this.screen.isLeaving() &&
-        hasUnseenNotice(items, this.notices.loadDismissedIds()) &&
+        hasUnseenNotice(page.notices, this.notices.loadDismissedIds()) &&
         this.notices.takeAutoOpen();
-      this.apply(receiveNotices(current, items, layout, isAutoOpenDue));
+      this.apply(receiveNotices(current, page, layout, isAutoOpenDue));
     });
     void this.notices.loadMaintenanceWindow().then((maintenance) => {
       const current = this.open;
@@ -504,5 +506,29 @@ export class MainController {
     }
     this.state = next;
     this.screen.render(previous, next);
+    const request = getStartedNoticeRequest(previous, next);
+    if (request !== null) {
+      this.loadMoreNotices(request);
+    }
+  }
+
+  private loadMoreNotices(request: NoticeRequest): void {
+    void this.notices.loadMore(request.after).then(
+      (page) => {
+        const current = this.open;
+        if (current === null) {
+          return;
+        }
+        const items = getAppendedNotices(request, page);
+        this.apply(receiveMoreNotices(current, items, this.screen.layoutNotices(items), page.next));
+      },
+      (error: unknown) => {
+        console.warn('Failed to load more notices', error);
+        const current = this.open;
+        if (current !== null) {
+          this.apply(failNoticeRequest(current, request));
+        }
+      },
+    );
   }
 }

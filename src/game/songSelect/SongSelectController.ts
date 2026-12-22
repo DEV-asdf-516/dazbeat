@@ -970,7 +970,7 @@ export class SongSelectController {
   private requestMoreFromUser(): void {
     const current = this.open;
     if (current !== null && isNearLoadedEnd(current.state)) {
-      void current.feed.requestMoreFromUser();
+      void current.feed.requestNext();
     }
   }
 

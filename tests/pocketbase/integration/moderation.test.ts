@@ -1,12 +1,8 @@
+import { META } from 'pb-query';
+import { compileFilter } from 'pb-query/filter';
 import type { RecordModel } from 'pocketbase';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import {
-  EARNED_CHART_MARKS,
-  PLAY_RESULTS,
-  PLAY_REVIEWS,
-  SCORES,
-} from '../../../src/pbCollections.js';
-import { where } from '../../../src/pbQuery.js';
+import { EARNED_CHART_MARKS, PLAY_RESULTS, PLAY_REVIEWS, SCORES } from '../../../src/pbSchema.js';
 import type { Chart, InputEvent, Lane, Note } from '../../../src/rhythm/types.js';
 import { createClient, createTempDir, removeTempDir, startPocketBase } from './pocketBaseServer.js';
 import type { PocketBaseServer } from './pocketBaseServer.js';
@@ -109,10 +105,10 @@ async function play(
       events: inputs,
     },
   });
-  const filter = where(PLAY_RESULTS, [{ session: sessionId }]);
+  const filter = compileFilter(PLAY_RESULTS.session.eq(sessionId));
   return (
     await server.superuser
-      .collection(PLAY_RESULTS.name)
+      .collection(PLAY_RESULTS[META].name)
       .getFirstListItem(server.superuser.filter(filter.expression, filter.params))
   ).id;
 }
@@ -126,7 +122,7 @@ function decide(playId: string, reviewStatus: string, reviewNote?: string): Prom
           reviewStatus,
           reviewNote,
         };
-  return server.superuser.collection(PLAY_RESULTS.name).update(playId, body);
+  return server.superuser.collection(PLAY_RESULTS[META].name).update(playId, body);
 }
 
 function listOwn(
@@ -138,11 +134,12 @@ function listOwn(
   });
 }
 
-const findScores = (player: TestUser) => listOwn(SCORES.name, where(SCORES, [{ user: player.id }]));
+const findScores = (player: TestUser) =>
+  listOwn(SCORES[META].name, compileFilter(SCORES.user.eq(player.id)));
 const findMarks = (player: TestUser) =>
-  listOwn(EARNED_CHART_MARKS.name, where(EARNED_CHART_MARKS, [{ user: player.id }]));
+  listOwn(EARNED_CHART_MARKS[META].name, compileFilter(EARNED_CHART_MARKS.user.eq(player.id)));
 const findReviews = (playId: string) =>
-  listOwn(PLAY_REVIEWS.name, where(PLAY_REVIEWS, [{ playResult: playId }]));
+  listOwn(PLAY_REVIEWS[META].name, compileFilter(PLAY_REVIEWS.playResult.eq(playId)));
 
 async function readPlayCount(player: TestUser): Promise<number> {
   const profile = await player.client.send<{ stats: { playCount: number } }>(
@@ -232,7 +229,7 @@ describe('approving a pending play', () => {
     const best = await findScores(player);
     const playCount = await readPlayCount(player);
     // A held play scores the same as the approved one, so its stored score is lowered.
-    await server.superuser.collection(PLAY_RESULTS.name).update(lowerId, { score: 1 });
+    await server.superuser.collection(PLAY_RESULTS[META].name).update(lowerId, { score: 1 });
 
     expect(await decide(lowerId, 'approved')).toMatchObject({ reviewStatus: 'approved' });
 

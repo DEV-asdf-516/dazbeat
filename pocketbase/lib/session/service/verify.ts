@@ -48,7 +48,7 @@ function rejected(code: PlayRejectionCode): PlayVerification {
   };
 }
 
-export function verifyPlay(input: PlayVerificationInput): PlayVerification {
+export function checkPlay(input: PlayVerificationInput): PlayVerification {
   const { song, difficulty, laneCount, chart, session, submission, nowMs } = input;
   if (nowMs > session.expiresAtMs) {
     return rejected('session_expired');

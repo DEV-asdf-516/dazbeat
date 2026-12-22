@@ -203,22 +203,14 @@ const readPhaseKind: EditorReader = (state) => state.phase.kind;
 const readSong: EditorReader = (state) => getSelection(state).song;
 const readLaneCount: EditorReader = (state) => getSelection(state).laneCount;
 const readDifficulty: EditorReader = (state) => getSelection(state).difficulty;
-const readNotes: EditorReader = (state) => getNotes(state);
 const readSelected: EditorReader = (state) => getSession(state)?.draft.selected;
 const readSavedNotes: EditorReader = (state) => getSession(state)?.draft.savedNotes;
 const readLevel: EditorReader = (state) => getSession(state)?.draft.level;
 const readSavedLevel: EditorReader = (state) => getSession(state)?.draft.savedLevel;
-const readPending: EditorReader = (state) => getPending(state);
 const readTool: EditorReader = (state) => state.tool;
 const readTransport: EditorReader = (state) => state.playhead.transport;
 const readTimeMs: EditorReader = (state) => state.playhead.currentTimeMs;
 const readPlayer: EditorReader = (state) => state.player;
-const readHoveredLaneCount: EditorReader = (state) => getHoveredLaneCount(state);
-const readHoveredTool: EditorReader = (state) => getHoveredTool(state);
-const readCanSave: EditorReader = (state) => canSave(state);
-const readCanTestPlay: EditorReader = (state) => canTestPlay(state);
-const readCanDelete: EditorReader = (state) => canDeleteSelected(state);
-const readCanClear: EditorReader = (state) => canClearNotes(state);
 
 function readButton(button: EditorButton): readonly EditorReader[] {
   return [
@@ -231,28 +223,28 @@ const REGION_SOURCES: Readonly<Record<EditorRegion, readonly EditorReader[]>> = 
   // 저장하면 곡의 채보 목록이 바뀌어 난이도 표시가 달라진다.
   selection: [readSong, readLaneCount, readDifficulty],
   laneLines: [readLaneCount],
-  status: [readPhaseKind, readNotes, readPending, readSavedNotes, readLevel, readSavedLevel],
-  confirm: [readPending, readNotes],
-  panel: [readNotes, readSelected, readTool],
+  status: [readPhaseKind, getNotes, getPending, readSavedNotes, readLevel, readSavedLevel],
+  confirm: [getPending, getNotes],
+  panel: [getNotes, readSelected, readTool],
   restartButton: readButton('restart'),
   playButton: [readTransport, ...readButton('play')],
   playhead: [readTimeMs, readSong],
-  seekMarks: [readNotes, readSong],
+  seekMarks: [getNotes, readSong],
   // 노트 색은 곡 accent 를, 위치는 레인 수와 playhead 를 따른다.
-  notes: [readTimeMs, readNotes, readSelected, readLaneCount, readSong],
-  decorations: [readPending],
+  notes: [readTimeMs, getNotes, readSelected, readLaneCount, readSong],
+  decorations: [getPending],
   playerStatus: [readPlayer],
   laneCountIndicator: [readLaneCount],
-  laneCountSegments: [readLaneCount, readHoveredLaneCount],
+  laneCountSegments: [readLaneCount, getHoveredLaneCount],
   toolIndicator: [readTool],
-  toolSegments: [readTool, readHoveredTool],
+  toolSegments: [readTool, getHoveredTool],
   backButton: readButton('back'),
   previousSongButton: readButton('previousSong'),
   nextSongButton: readButton('nextSong'),
-  saveButton: [readCanSave, ...readButton('save')],
-  testPlayButton: [readCanTestPlay, ...readButton('testPlay')],
-  deleteButton: [readCanDelete, ...readButton('delete')],
-  clearButton: [readCanClear, ...readButton('clear')],
+  saveButton: [canSave, ...readButton('save')],
+  testPlayButton: [canTestPlay, ...readButton('testPlay')],
+  deleteButton: [canDeleteSelected, ...readButton('delete')],
+  clearButton: [canClearNotes, ...readButton('clear')],
   confirmButtons: [...readButton('confirmCancel'), ...readButton('confirmAccept')],
   levelControl: [readLevel, readPhaseKind, ...readButton('levelDown'), ...readButton('levelUp')],
 };

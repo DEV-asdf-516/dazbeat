@@ -13,3 +13,5 @@ design/
 AGENTS.md
 CLAUDE.md
 qa-dogfood-*/
+pocketbase/pb_schema.json
+src/pbSchema.ts

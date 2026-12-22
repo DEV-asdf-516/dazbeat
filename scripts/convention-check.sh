@@ -63,5 +63,13 @@ for mode in "" --controller-shape; do
   [ "$depth_status" -eq 0 ] || status=1
 done
 
-node scripts/smell-check.mjs "${comment_targets[@]+"${comment_targets[@]}"}" || exit 2
+node scripts/pass-through-check.mjs
+pass_through_status=$?
+[ "$pass_through_status" -le 1 ] || exit "$pass_through_status"
+[ "$pass_through_status" -eq 0 ] || status=1
+
+node scripts/smell-check.mjs "${comment_targets[@]+"${comment_targets[@]}"}"
+smell_status=$?
+[ "$smell_status" -le 1 ] || exit "$smell_status"
+[ "$smell_status" -eq 0 ] || status=1
 exit "$status"
