@@ -9,7 +9,7 @@ interface Harness {
   readonly options: PlayerOptions;
   readonly player: YouTubePlayer;
   readonly iframeWindow: object;
-  readonly video: { reportedId: string };
+  readonly video: { reportedId: string | undefined };
   readonly loadVideoById: ReturnType<typeof vi.fn>;
   readonly getVideoData: ReturnType<typeof vi.fn>;
   dispatchMessage(source: unknown, data: unknown): void;
@@ -19,9 +19,11 @@ function createPlayer(handlers: YouTubePlayerHandlers): Harness {
   const captured: PlayerOptions[] = [];
   const listeners = new Set<(event: { source: unknown; data: unknown }) => void>();
   const iframeWindow = {};
-  const video = { reportedId: 'aaaaaaaaaaa' };
+  const video: Harness['video'] = { reportedId: 'aaaaaaaaaaa' };
   const loadVideoById = vi.fn();
-  const getVideoData = vi.fn(() => ({ video_id: video.reportedId }));
+  const getVideoData = vi.fn(() =>
+    video.reportedId === undefined ? undefined : { video_id: video.reportedId },
+  );
   vi.stubGlobal('window', {
     YT: {
       Player: function (_element: unknown, options: PlayerOptions) {
@@ -221,6 +223,34 @@ describe('YouTubePlayer', () => {
     ]);
     expect(onError).toHaveBeenCalledWith('embeddingNotAllowed', 150, 'bbbbbbbbbbb');
     expect(onPositionReport).toHaveBeenCalledWith(2, 'bbbbbbbbbbb');
+  });
+
+  it('reports events without a video id while the player has no video data after loading another video', () => {
+    const onStateChange = vi.fn();
+    const onError = vi.fn();
+    const onPositionReport = vi.fn();
+    const harness = createPlayer({
+      onReady: vi.fn(),
+      onStateChange,
+      onError,
+      onPositionReport,
+    });
+    harness.options.events.onReady();
+    harness.player.load('bbbbbbbbbbb', 12.5);
+    harness.video.reportedId = undefined;
+
+    harness.dispatchMessage(harness.iframeWindow, infoDelivery({ currentTime: 40 }));
+    harness.options.events.onStateChange({ data: 2 });
+    harness.options.events.onError({ data: 150 });
+    harness.video.reportedId = 'bbbbbbbbbbb';
+    harness.dispatchMessage(harness.iframeWindow, infoDelivery({ currentTime: 12.5 }));
+
+    expect(onStateChange).toHaveBeenCalledWith('paused', undefined);
+    expect(onError).toHaveBeenCalledWith('embeddingNotAllowed', 150, undefined);
+    expect(onPositionReport.mock.calls).toEqual([
+      [40, undefined],
+      [12.5, 'bbbbbbbbbbb'],
+    ]);
   });
 
   it.each([

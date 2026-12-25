@@ -1,13 +1,13 @@
 import csv
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from functools import lru_cache
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 SCRIPT = REPO_ROOT / 'pocketbase/seed/chartgen/run_chartgen.sh'
@@ -40,6 +40,11 @@ import json, os, shutil, sys
 from pathlib import Path
 
 args = sys.argv[1:]
+if Path(args[1]).name == 'setup_models.py':
+    root, family = args[2:]
+    with open(os.environ['SETUP_LOG'], 'a', encoding='utf-8') as log:
+        log.write(json.dumps([root, family]) + '\\n')
+    sys.exit(0 if family in os.environ.get('SETUP_OK', '').split(',') else 1)
 with open(os.environ['STUB_LOG'], 'a', encoding='utf-8') as log:
     log.write(json.dumps(args) + '\\n')
 script = Path(args[1]).name
@@ -53,9 +58,20 @@ shutil.copyfile(fixture, out / f'{{song_key}}.json')
 '''
 
 
+
+@lru_cache(maxsize=1)
 def chartgen_version():
-    source = (REPO_ROOT / 'pocketbase/seed/chartgen/generateCharts.ts').read_text(encoding='utf-8')
-    return re.search(r"export const CHARTGEN_VERSION = '([^']+)'", source).group(1)
+    return subprocess.check_output(
+        [
+            'node', '--import', str(REPO_ROOT / 'pocketbase/seed/resolveTsImports.mjs'),
+            '--input-type=module', '-e',
+            'import { CHARTGEN_VERSION } from ' + json.dumps(
+                (SCRIPT.parent / 'generateCharts.ts').as_uri()
+            ) + '; console.log(CHARTGEN_VERSION);',
+        ],
+        cwd=REPO_ROOT,
+        text=True,
+    ).strip()
 
 
 def manifest_song(key):
@@ -189,16 +205,24 @@ class RunChartgenTest(unittest.TestCase):
         self.stub.write_text(STUB, encoding='utf-8')
         self.stub.chmod(0o755)
         self.stub_log = self.root / 'stub.log'
+        self.setup_log = self.root / 'setup.log'
+        self.home = self.root / 'home'
+        self.home.mkdir()
 
     def tearDown(self):
         self.temp_dir.cleanup()
 
-    def run_script(self, *args, models=False, script=SCRIPT, cwd=REPO_ROOT):
+    def run_script(self, *args, models=False, auto_models=False, setup_ok=(), script=SCRIPT, cwd=REPO_ROOT):
         model_args = (
             ['--python-mapper', str(self.stub), '--mapper-src', str(self.root / 'mapper')] if models else ['--no-models']
         )
+        if auto_models:
+            model_args = []
         env = {
             **os.environ,
+            'HOME': str(self.home),
+            'SETUP_LOG': str(self.setup_log),
+            'SETUP_OK': ','.join(setup_ok),
             'STUB_LOG': str(self.stub_log),
             'STUB_FIXTURES': str(self.root / 'fixtures'),
         }
@@ -224,10 +248,100 @@ class RunChartgenTest(unittest.TestCase):
             check=False,
         )
 
+    def setup_calls(self):
+        if not self.setup_log.exists():
+            return []
+        return [json.loads(line) for line in self.setup_log.read_text(encoding='utf-8').splitlines()]
+
     def stub_calls(self):
         if not self.stub_log.exists():
             return []
         return [json.loads(line) for line in self.stub_log.read_text(encoding='utf-8').splitlines()]
+
+    def test_default_prepares_each_model_family_once_before_song_loop(self):
+        second_song = 'songC'
+        write_seed(self.root / 'data', (GOOD_SONG, second_song))
+        write_json(self.root / 'fixtures' / 'analyze_audio' / f'{second_song}.json', analysis_json(second_song))
+        write_json(self.root / 'fixtures' / 'onset_envelope' / f'{second_song}.json', envelope_json(second_song))
+        result = self.run_script(
+            '--data', str(self.root / 'data'), GOOD_SONG, second_song,
+            auto_models=True, setup_ok=('mapper', 'ensomi')
+        )
+        self.assertEqual(result.returncode, 1, result.stderr)
+        root = self.home / '.cache/dazbeat-chartgen'
+        self.assertEqual(self.setup_calls(), [[str(root), 'mapper'], [str(root), 'ensomi']])
+        model_calls = [call for call in self.stub_calls() if Path(call[1]).name == 'model_charts.py']
+        self.assertEqual([call[call.index('--model') + 1] for call in model_calls], ['v32', 'ensomi'] * 2)
+        for call in model_calls:
+            if call[call.index('--model') + 1] == 'v32':
+                self.assertEqual(call[call.index('--mapper-python') + 1], str(root / 'venv-mapper/bin/python'))
+                self.assertEqual(call[call.index('--mapper-src') + 1], str(root / 'src/Mapperatorinator'))
+            self.assertEqual(call[call.index('--ensomi-python') + 1], str(root / 'venv-ensomi/bin/python'))
+        stages = (self.root / 'out' / 'stages.tsv').read_text(encoding='utf-8').splitlines()
+        self.assertEqual(stages[1:3], ['*\tv32-setup\tok', '*\tensomi-setup\tok'])
+
+    def test_failed_automatic_preparation_skips_models_but_generates_dsp(self):
+        result = self.run_script('--data', str(self.root / 'data'), GOOD_SONG, auto_models=True)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual([family for _, family in self.setup_calls()], ['mapper', 'ensomi'])
+        self.assertFalse(any(Path(call[1]).name == 'model_charts.py' for call in self.stub_calls()))
+        stages = (self.root / 'out' / 'stages.tsv').read_text(encoding='utf-8').splitlines()
+        self.assertIn('*\tv32-setup\tfailed', stages)
+        self.assertIn('*\tensomi-setup\tfailed', stages)
+        manifest = json.loads((self.root / 'out' / 'reports' / 'manifest.json').read_text(encoding='utf-8'))
+        self.assertEqual(manifest['songs'][GOOD_SONG]['status'], 'generated')
+
+    def test_failed_mapper_preparation_does_not_disable_ensomi(self):
+        self.run_script('--data', str(self.root / 'data'), GOOD_SONG, auto_models=True, setup_ok=('ensomi',))
+        self.assertEqual([family for _, family in self.setup_calls()], ['mapper', 'ensomi'])
+        model_calls = [call for call in self.stub_calls() if Path(call[1]).name == 'model_charts.py']
+        self.assertEqual([call[call.index('--model') + 1] for call in model_calls], ['ensomi'])
+
+    def test_no_models_overrides_custom_paths_and_does_not_prepare(self):
+        result = self.run_script(
+            '--data', str(self.root / 'data'), '--python-mapper', 'custom',
+            '--mapper-src', 'custom-src', '--python-ensomi', 'custom-ensomi',
+            '--no-models', GOOD_SONG, auto_models=True
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.setup_calls(), [])
+        self.assertFalse(any(Path(call[1]).name == 'model_charts.py' for call in self.stub_calls()))
+
+    def test_partial_custom_mapper_paths_are_not_automatically_filled_or_updated(self):
+        self.run_script(
+            '--data', str(self.root / 'data'), '--python-mapper', 'custom',
+            '--python-ensomi', 'custom-ensomi', GOOD_SONG, auto_models=True
+        )
+        self.assertEqual(self.setup_calls(), [])
+        model_calls = [call for call in self.stub_calls() if Path(call[1]).name == 'model_charts.py']
+        self.assertEqual([call[call.index('--model') + 1] for call in model_calls], ['ensomi'])
+
+    def test_custom_mapper_paths_only_prepare_ensomi(self):
+        self.run_script(
+            '--data', str(self.root / 'data'), '--python-mapper', 'custom',
+            '--mapper-src', 'custom-src', GOOD_SONG, auto_models=True, setup_ok=('ensomi',)
+        )
+        self.assertEqual([family for _, family in self.setup_calls()], ['ensomi'])
+        call = next(call for call in self.stub_calls() if Path(call[1]).name == 'model_charts.py')
+        self.assertEqual(call[call.index('--mapper-python') + 1], 'custom')
+        self.assertEqual(call[call.index('--mapper-src') + 1], 'custom-src')
+
+    def test_write_guard_refuses_before_any_automatic_preparation(self):
+        repo = self.root / 'guard-repo'
+        script = repo / 'pocketbase/seed/chartgen/run_chartgen.sh'
+        script.parent.mkdir(parents=True)
+        shutil.copyfile(SCRIPT, script)
+        shutil.copyfile(SCRIPT.parent / 'setup_models.sh', script.parent / 'setup_models.sh')
+        real_seed = repo / 'pocketbase/seed/data'
+        write_seed(real_seed, (GOOD_SONG,))
+        result = self.run_script(
+            '--data', str(real_seed), '--baseline', str(self.root / 'baseline'), '--write',
+            GOOD_SONG, auto_models=True, script=script
+        )
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(self.setup_calls(), [])
+        self.assertEqual(self.stub_calls(), [])
+        self.assertFalse((self.home / '.cache').exists())
 
     def test_a_failed_analysis_fails_only_its_song(self):
         result = self.run_script(
@@ -455,6 +569,7 @@ class RunChartgenTest(unittest.TestCase):
             if Path(call[1]).name == 'model_charts.py'
         }
         self.assertEqual(sorted(model_calls), ['ensomi', 'v32'])
+        self.assertEqual(self.setup_calls(), [])
         for model, call in model_calls.items():
             with self.subTest(model=model):
                 self.assertEqual(call[call.index('--ensomi-python') + 1], ensomi_python)

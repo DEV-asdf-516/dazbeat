@@ -74,7 +74,7 @@ export class InvalidSeedDataError extends Error {
   }
 }
 
-const manifestSchema = z
+export const manifestSchema = z
   .strictObject({
     version: z.literal(2),
     albums: z
@@ -175,7 +175,7 @@ function describeIssueLocation(input: unknown, path: readonly PropertyKey[]): st
   return typeof key === 'string' ? `${location} (song "${key}")` : location;
 }
 
-function resolveDataPath(dataDir: URL, relativePath: string, location: string): URL {
+export function resolveDataPath(dataDir: URL, relativePath: string, location: string): URL {
   const isRelative = !isAbsolute(relativePath) && !URL.canParse(relativePath);
   const resolved = URL.parse(relativePath, dataDir);
   if (!isRelative || !resolved?.href.startsWith(dataDir.href)) {
