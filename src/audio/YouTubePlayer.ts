@@ -54,7 +54,7 @@ interface YTPlayerOptions {
 interface YTPlayer {
   seekTo(seconds: number, allowSeekAhead: boolean): void;
   loadVideoById(options: { videoId: string; startSeconds: number }): void;
-  getVideoData(): { readonly video_id: string };
+  getVideoData(): { readonly video_id: string } | undefined;
   playVideo(): void;
   pauseVideo(): void;
   getCurrentTime(): number;
@@ -146,7 +146,7 @@ export class YouTubePlayer {
           }
           const state = isFiniteNumber(event.data) ? PLAYER_STATES.get(event.data) : undefined;
           if (state !== undefined) {
-            handlers.onStateChange(state, this.player.getVideoData().video_id);
+            handlers.onStateChange(state, this.getEventVideoId());
           }
         },
         onError: (event) => {
@@ -224,7 +224,7 @@ export class YouTubePlayer {
     }
   };
 
-  private getEventVideoId(): string {
-    return this.isReady ? this.player.getVideoData().video_id : this.createdVideoId;
+  private getEventVideoId(): string | undefined {
+    return this.isReady ? this.player.getVideoData()?.video_id : this.createdVideoId;
   }
 }
