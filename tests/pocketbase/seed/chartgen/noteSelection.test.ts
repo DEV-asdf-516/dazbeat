@@ -1,3 +1,5 @@
+import { stageFullSustains } from '../../../../pocketbase/seed/chartgen/sustain.js';
+import { scoreFigures } from '../../../../pocketbase/seed/chartgen/sustainScore.js';
 import { compareLanes } from '../../../../pocketbase/seed/chartgen/laneComparison.js';
 import { describe, expect, it } from 'vitest';
 import { requireDefined } from '../../../../src/invariant.js';
@@ -16,6 +18,7 @@ import type {
 } from '../../../../pocketbase/seed/chartgen/chartPolicy.js';
 import {
   planDifficulties,
+  arrangePhrases,
   type RhythmSource,
   type SongRhythm,
 } from '../../../../pocketbase/seed/chartgen/noteSelection.js';
@@ -26,7 +29,7 @@ import {
   type EventRole,
   type LineHit,
 } from '../../../../pocketbase/seed/chartgen/rhythmLine.js';
-import type { Chart, Difficulty } from '../../../../src/rhythm/types.js';
+import type { Chart, Difficulty, LaneCount } from '../../../../src/rhythm/types.js';
 
 const BAR_MS = 4000;
 const LIMITS: DifficultyLimits = {
@@ -946,5 +949,460 @@ describe('trial selection', () => {
       expect(result.selected).toBe('accent');
       expect(result.trace[0]?.lanes).toEqual([2]);
     }
+  });
+});
+
+describe('phrase arrangement preview', () => {
+  function section(
+    energy: number,
+    voice: SoundLayer = 'kick',
+    isConfirmed = true,
+    answerMs = 3100,
+  ): SongRhythm {
+    const hits: HitSpec[] = Array.from({ length: 8 }, (_, i): HitSpec => ({
+      timeMs: 100 + i * 380,
+      stage: i === 6 ? 'answer' : 'lead',
+      voice: i === 6 ? 'melody' : 'vocal',
+      part: i === 6 ? 'melody' : 'vocal',
+    }));
+    const specs: HitSpec[] = [
+      ...hits,
+      {
+        timeMs: 2020,
+        voice,
+        part: voice === 'bass' ? 'bass' : 'drums',
+        stage: 'detail',
+        isAccent: true,
+        corroboratedBy: isConfirmed ? 'mixAttack' : null,
+      },
+      {
+        timeMs: answerMs,
+        voice,
+        part: voice === 'bass' ? 'bass' : 'drums',
+        stage: 'detail',
+        isAccent: true,
+        corroboratedBy: isConfirmed ? 'mixAttack' : null,
+      },
+    ];
+    const song = songOf(
+      specs.toSorted((a, b) => a.timeMs - b.timeMs),
+      [],
+      'vocal',
+    );
+    const phrase: Phrase = {
+      ...PHRASE,
+      energy,
+      lead: 'vocal',
+    };
+    const lines = new Map<ChartEvent, EventRole>();
+    song.lines.forEach((role, event) =>
+      lines.set(
+        event,
+        role.kind === 'hit'
+          ? {
+              ...role,
+              phrase,
+            }
+          : role,
+      ),
+    );
+    return {
+      ...song,
+      lines,
+      phrasePlan: {
+        phrases: [phrase],
+        phraseOfBar: new Map([[1, phrase]]),
+        leadOfBar: new Map([[1, 'vocal']]),
+      },
+    };
+  }
+  const onset = (e: ChartEvent): number => (e.timeMs === 2380 ? 0.12 : 0.8);
+  it('changes the performed rhythm with energy, retaining every lead and its original attack', () => {
+    const quiet = section(0.1);
+    const high = section(0.9);
+    const base = planDifficulties(quiet, { kind: 'dsp' }).hard;
+    const loud = planDifficulties(high, { kind: 'dsp' }).hard;
+    expect(noteTimesMs(base)).toEqual(noteTimesMs(loud));
+    const spaced = arrangePhrases(quiet, 'hard', base, onset, 'contrast', () => true);
+    const drive = arrangePhrases(high, 'hard', loud, onset, 'contrast', () => true);
+    expect(spaced.edits[0]?.removed).toEqual([2380]);
+    expect(drive.edits[0]?.added).toEqual([3100]);
+    expect(noteTimesMs(drive.plan)).not.toContain(2020);
+    const added = requireDefined(
+      drive.plan.notes.find((n) => n.event.timeMs === 3100),
+      'Missing answer',
+    );
+    expect(added.attack).toBe(added.event.attacks[0]);
+    expect(added.attack.voice).toBe('kick');
+    expect(spaced.plan.notes.filter((n) => n.stage === 'lead')).toEqual(
+      base.notes.filter((n) => n.stage === 'lead'),
+    );
+    expect(noteTimesMs(base)).toEqual(noteTimesMs(loud));
+    expect(spaced.plan.decisions.find((d) => d.event.timeMs === 2380)?.decision).toMatchObject({
+      reason: 'phraseRest',
+    });
+  });
+  it('changes the response voice with actual evidence and ignores unsupported or weak onsets', () => {
+    const bass = section(1, 'bass');
+    const plan = planDifficulties(bass, { kind: 'dsp' }).hard;
+    const answer = arrangePhrases(bass, 'hard', plan, onset, 'contrast', () => true);
+    expect(answer.plan.notes.at(-1)?.attack.voice).toBe('bass');
+    expect(answer.edits[0]?.focus).toBe('bass');
+    const weak = arrangePhrases(
+      bass,
+      'hard',
+      plan,
+      () => 0.05,
+      'contrast',
+      () => true,
+    );
+    expect(weak.plan.notes).toEqual(plan.notes);
+    const silent = section(1, 'kick', false);
+    const quietPlan = planDifficulties(silent, { kind: 'dsp' }).hard;
+    expect(
+      arrangePhrases(silent, 'hard', quietPlan, onset, 'contrast', () => true).plan.notes,
+    ).toEqual(quietPlan.notes);
+  });
+  it('does not remove held notes, chords, core hits or unsupported rests', () => {
+    const song = section(0.1);
+    const plan = planDifficulties(song, { kind: 'dsp' }).hard;
+    for (const change of [
+      { isCore: true },
+      { isChord: true },
+      {
+        length: {
+          kind: 'hold',
+          endTimeMs: 2700,
+        },
+      },
+    ] as const) {
+      const protectedPlan = {
+        ...plan,
+        notes: plan.notes.map((n) =>
+          n.event.timeMs === 2380
+            ? {
+                ...n,
+                ...change,
+              }
+            : n,
+        ),
+      };
+      const revised = arrangePhrases(song, 'hard', protectedPlan, onset, 'contrast', () => true);
+      expect(revised.plan.notes).toEqual(protectedPlan.notes);
+    }
+    expect(arrangePhrases(song, 'hard', plan, onset, 'breath', () => false).plan.notes).toEqual(
+      plan.notes,
+    );
+  });
+  it('does not count a second detector on the same or nearly identical attack as a new rhythm', () => {
+    for (const ms of [2380, 2380.4, 2430]) {
+      const song = section(0.9, 'kick', true, ms);
+      const plan = planDifficulties(song, { kind: 'dsp' }).hard;
+      const result = arrangePhrases(song, 'hard', plan, onset, 'exchange', () => true);
+      expect(result.plan.notes).toEqual(plan.notes);
+      expect(result.edits[0]?.added).toEqual([]);
+      expect(result.edits[0]?.removed).toEqual([]);
+    }
+  });
+  it('retains the source and return bars even with clear extra evidence', () => {
+    const song = section(1);
+    const phrase = requireDefined(song.phrasePlan.phrases[0], 'Missing source');
+    const reply = {
+      ...phrase,
+      index: 1,
+      firstBar: 2,
+      lastBar: 2,
+      source: {
+        firstBar: 1,
+        similarity: 1,
+      },
+    };
+    const plan = planDifficulties(song, { kind: 'dsp' }).hard;
+    const repeated = {
+      ...song,
+      phrasePlan: {
+        ...song.phrasePlan,
+        phrases: [phrase, reply],
+        phraseOfBar: new Map([
+          [1, phrase],
+          [2, reply],
+        ]),
+      },
+    };
+    const trial = arrangePhrases(repeated, 'hard', plan, onset, 'contrast', () => true);
+    expect(trial.plan.notes).toEqual(plan.notes);
+    expect(trial.edits.every((e) => e.added.length + e.removed.length === 0)).toBe(true);
+  });
+  it('can exchange two real events while keeping the hit count and excluding the original weaker one', () => {
+    const song = section(0.9);
+    const plan = planDifficulties(song, { kind: 'dsp' }).hard;
+    const variant = arrangePhrases(song, 'hard', plan, onset, 'exchange', () => true);
+    expect(variant.plan.notes.length).toBe(plan.notes.length);
+    expect(noteTimesMs(variant.plan)).not.toContain(2380);
+    expect(noteTimesMs(variant.plan)).toContain(3100);
+  });
+});
+
+describe('sustain release planning', () => {
+  const limits = {
+    ...LIMITS,
+    minGapMs: 100,
+    minHoldMs: 276,
+  };
+  const offsetMs = 17;
+  const tone = (
+    timeMs: number,
+    voice: SoundLayer,
+    sustainMs: number,
+    options: Partial<EventAttack> = {},
+  ): EventAttack => ({
+    ...attackAt({
+      timeMs,
+      voice,
+      sustainMs,
+      stage: 'lead',
+    }),
+    source: 'basicPitch',
+    pitchMidi: 60,
+    ...options,
+  });
+  function figures(
+    attacks: EventAttack[],
+    lanes: number[],
+    difficulty: Difficulty = 'expert',
+    pulse = 1,
+  ) {
+    const song = songOf(
+      attacks.map((a) => ({
+        timeMs: a.timeMs,
+        stage: 'lead',
+        isAccent: a.isAccent,
+        otherAttacks: [a],
+      })),
+      [],
+      'vocal',
+    );
+    const timeline = {
+      ...song.timeline,
+      events: song.timeline.events.map((e) => ({
+        ...e,
+        beatIntervalMs: 400,
+      })),
+    };
+    const chart: Chart = {
+      songId: 'test',
+      difficulty,
+      laneCount: 4,
+      offsetMs,
+      notes: lanes.map((lane, i) => ({
+        type: 'tap',
+        lane,
+        timeMs: requireDefined(attacks[i], 'Missing input').timeMs + offsetMs,
+      })),
+    };
+    const context = {
+      timeline,
+      phraseStartsMs: [0],
+      phrasePlan: song.phrasePlan,
+      lines: song.lines,
+      audioToVideoOffsetMs: 100,
+      gameStartMs: 0,
+      gameEndMs: 4000,
+      envelope: {
+        startMs: 0,
+        hopMs: 10,
+        values: Array<number>(400).fill(pulse),
+      },
+    };
+    return scoreFigures(chart, context, limits, new Set(chart.notes.map((n) => n.timeMs)));
+  }
+  function fullSet(
+    laneCount: LaneCount,
+    difficulty: Difficulty,
+    head: readonly number[],
+    sounds: readonly EventAttack[],
+  ) {
+    const padding = Array.from({ length: 90 }, (_, i) => tone(3000 + 700 * i, 'kick', 0));
+    const events = [...sounds, ...padding];
+    const inputs = events.map((a): HitSpec => ({
+      timeMs: a.timeMs,
+      stage: 'lead',
+      otherAttacks: [a],
+    }));
+    const song = songOf(inputs, [], 'vocal');
+    const timeline = {
+      ...song.timeline,
+      events: song.timeline.events.map((e) => ({
+        ...e,
+        beatIntervalMs: 400,
+      })),
+    };
+    const chart: Chart = {
+      songId: 'test',
+      difficulty,
+      laneCount,
+      offsetMs,
+      notes: events.map((attack, i) => ({
+        type: 'tap',
+        lane: head[i] ?? i % laneCount,
+        timeMs: attack.timeMs + offsetMs,
+      })),
+    };
+    const context = {
+      timeline,
+      phraseStartsMs: [0],
+      phrasePlan: song.phrasePlan,
+      lines: describeRhythmLines(timeline, song.phrasePlan),
+      audioToVideoOffsetMs: 100,
+      gameStartMs: 0,
+      gameEndMs: 70000,
+      envelope: {
+        startMs: 0,
+        hopMs: 10,
+        values: Array<number>(7000).fill(1),
+      },
+    };
+    const tierLimits = {
+      ...limits,
+      minHoldSpanBeats: difficulty === 'easy' ? 2 : 1,
+      minHoldMs: difficulty === 'easy' ? 552 : 276,
+      minGapMs: difficulty === 'easy' ? 368 : 100,
+    };
+    const trial = stageFullSustains(
+      {
+        after: chart,
+        reason: 'unchanged',
+        gestures: [],
+      },
+      context,
+      tierLimits,
+    );
+    expect(trial.after.notes.map((n) => [n.timeMs, n.lane])).toEqual(
+      chart.notes.map((n) => [n.timeMs, n.lane]),
+    );
+    return trial;
+  }
+
+  it.each([4, 5, 6] as const)(
+    'stages an exposed cadence in every difficulty at %i keys',
+    (laneCount) => {
+      const lane = laneCount === 5 ? 2 : laneCount - 1;
+      for (const difficulty of ['easy', 'normal', 'hard', 'expert'] as const) {
+        const result = fullSet(laneCount, difficulty, [lane], [tone(200, 'vocal', 900)]);
+        expect(result.reason).toBe('accepted');
+        expect(result.moves).toMatchObject([
+          {
+            kind: 'breath',
+            lane,
+            timeMs: 217,
+            endTimeMs: 1117,
+          },
+        ]);
+      }
+    },
+  );
+  it('keeps both hands free on beginner charts and demands two beats for Easy', () => {
+    const sounds = [tone(200, 'vocal', 800), tone(600, 'melody', 0)];
+    expect(fullSet(6, 'hard', [2, 3], sounds).moves[0]?.kind).toBe('answer');
+    expect(fullSet(6, 'normal', [2, 3], sounds).moves).toEqual([]);
+    expect(fullSet(6, 'easy', [2, 3], sounds).moves).toEqual([]);
+    const oneAndHalf = [tone(200, 'vocal', 600)];
+    expect(fullSet(4, 'easy', [0], oneAndHalf).moves).toEqual([]);
+    expect(fullSet(4, 'normal', [0], oneAndHalf).moves[0]?.kind).toBe('breath');
+  });
+  it('keeps the shared fifth key free of overlapping side notes in both directions', () => {
+    const inputs = [tone(200, 'vocal', 900), tone(480, 'bass', 0), tone(680, 'melody', 0)];
+    expect(fullSet(5, 'expert', [1, 3, 4], inputs).moves[0]?.kind).toBe('answer');
+    expect(fullSet(5, 'expert', [2, 3, 4], inputs).moves).toEqual([]);
+    expect(fullSet(5, 'expert', [1, 2, 4], inputs).moves).toEqual([]);
+  });
+  it('splits a six-key keyboard at 2/3 and restricts duets to opposing hands on Expert', () => {
+    const sounds = [tone(200, 'vocal', 800), tone(700, 'bass', 800)];
+    const duet = fullSet(6, 'expert', [2, 3], sounds);
+    expect(duet.moves.map((m) => m.kind)).toEqual(['duet', 'duet']);
+    expect(fullSet(6, 'expert', [1, 2], sounds).moves.some((m) => m.kind === 'duet')).toBe(false);
+    expect(fullSet(6, 'hard', [2, 3], sounds).moves.some((m) => m.kind === 'duet')).toBe(false);
+    expect(fullSet(5, 'expert', [2, 3], sounds).moves.some((m) => m.kind === 'duet')).toBe(false);
+  });
+
+  it('keeps staggered two-voice overlap in Expert and reserves both release edges', () => {
+    const input = [tone(200, 'vocal', 800), tone(700, 'bass', 800)];
+    const pair = figures(input, [0, 3]).find((f) => f.moves[0]?.kind === 'duet');
+    expect(pair?.moves).toMatchObject([
+      {
+        timeMs: 217,
+        endTimeMs: 1017,
+        partnerMs: 717,
+      },
+      {
+        timeMs: 717,
+        endTimeMs: 1517,
+        partnerMs: 217,
+      },
+    ]);
+    expect(figures(input, [0, 3], 'hard').some((f) => f.moves[0]?.kind === 'duet')).toBe(false);
+    expect(figures(input, [0, 1]).some((f) => f.moves[0]?.kind === 'duet')).toBe(false);
+    expect(
+      figures([tone(200, 'vocal', 800), tone(700, 'vocal', 800)], [0, 3]).some(
+        (f) => f.moves[0]?.kind === 'duet',
+      ),
+    ).toBe(false);
+  });
+  it('allows a hand-off only when the partner starts after the release gap', () => {
+    const pair = figures([tone(200, 'vocal', 640), tone(1000, 'melody', 600)], [1, 3], 'hard').find(
+      (f) => f.moves[0]?.kind === 'relay',
+    );
+    expect(pair?.moves).toMatchObject([
+      {
+        timeMs: 217,
+        partnerMs: 1017,
+      },
+      {
+        timeMs: 1017,
+        partnerMs: 217,
+      },
+    ]);
+    expect(pair?.moves[0]?.endTimeMs).toBeLessThanOrEqual(917);
+  });
+  it('requires a full beat of support even if the minimum millisecond length is met', () => {
+    const play = (sound: EventAttack) =>
+      figures([sound, tone(470, 'melody', 0), tone(640, 'bass', 0)], [0, 2, 3]);
+    expect(play(tone(200, 'vocal', 700)).some((f) => f.moves[0]?.kind === 'answer')).toBe(true);
+    [
+      tone(200, 'vocal', 399),
+      tone(200, 'vocal', 700, { sustainConfidence: 0.299 }),
+      tone(200, 'vocal', 700, { corroboratedBy: null }),
+      tone(200, 'vocal', 700, { audibilityDb: -25 }),
+    ].forEach((a) => expect(play(a)).toEqual([]));
+  });
+  it('does not ring through a fresh attack of the same voice', () => {
+    const list = figures(
+      [tone(200, 'vocal', 1300), tone(600, 'vocal', 0), tone(850, 'bass', 0)],
+      [0, 3, 2],
+    );
+    expect(list.flatMap((f) => f.moves).every((m) => m.endTimeMs <= 617)).toBe(true);
+  });
+  it('leaves recovery space before a strong drum entrance, never a weak one', () => {
+    const input = [tone(200, 'melody', 900), tone(1000, 'bass', 0, { isAccent: true })];
+    const launch = (pulse: number) =>
+      figures(input, [0, 3], 'hard', pulse)
+        .flatMap((f) => f.moves)
+        .find((m) => m.kind === 'launch');
+    expect(launch(1)).toMatchObject({
+      timeMs: 217,
+      targetMs: 1017,
+      endTimeMs: 917,
+    });
+    const accented = figures(
+      [tone(200, 'melody', 900), tone(1000, 'bass', 0), tone(1000, 'vocal', 0)],
+      [0, 1, 3],
+      'hard',
+    );
+    expect(accented.flatMap((f) => f.moves).find((m) => m.kind === 'launch')).toMatchObject({
+      timeMs: 217,
+      targetMs: 1017,
+      endTimeMs: 817,
+    });
+    expect(launch(0)).toBeUndefined();
   });
 });

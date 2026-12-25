@@ -1,201 +1,65 @@
 import { InvalidChartError, parseChart } from '../../../src/data/chartSchema.js';
-import { DIFFICULTIES, type ChartLevel } from '../../../src/data/songs.js';
+import { DIFFICULTIES } from '../../../src/data/songs.js';
 import { requireDefined } from '../../../src/invariant.js';
-import { getDistance, isInRange } from '../../../src/range.js';
-import type { Chart, Difficulty, LaneCount, Note } from '../../../src/rhythm/types.js';
-import type { SeedLevels, SeedSong } from '../seedManifest.js';
-import {
-  buildChartTimeline,
-  type ChartEvent,
-  type ChartTimeBounds,
-  type ChartTimeline,
-} from './beatGrid.js';
+import type { Chart, Difficulty, LaneCount } from '../../../src/rhythm/types.js';
+import type { SeedSong } from '../seedManifest.js';
+import { compareArrangement, type PlacementAnchors } from './arrangementComparison.js';
+import { buildChartTimeline, type ChartTimeBounds } from './beatGrid.js';
 import type { Calibration } from './calibration.js';
 import type { ChartFeatures } from './chartFeatures.js';
 import { rateSongLevels } from './chartLevel.js';
-import { DIFFICULTY_POLICY } from './chartPolicy.js';
 import {
+  WHOLE_RANGE,
   findDensityGroupStartsMs,
   measureChart,
-  WHOLE_RANGE,
   type MeasureContext,
   type OnsetEnvelope,
 } from './chartMetrics.js';
-import {
-  findChartViolations,
-  findNoteConflicts,
-  reviewChart,
-  type ChartWarning,
-  type NoteConflict,
-} from './chartReview.js';
-import { compareLanes, type LaneComparison } from './laneComparison.js';
+import { DIFFICULTY_POLICY } from './chartPolicy.js';
+import { findChartViolations, reviewChart } from './chartReview.js';
+import { compareLanes } from './laneComparison.js';
 import type { LaneStyle } from './laneMotion.js';
-import { searchLanes, type DroppedNote, type ReplanCounts } from './laneSearch.js';
+import { searchLanes } from './laneSearch.js';
+import { traceModel } from './modelTrace.js';
 import {
-  isGapAllowed,
   planDifficulties,
   type DifficultyPlan,
-  type ExclusionReason,
-  type PlannedNote,
   type SongPlans,
   type SongRhythm,
 } from './noteSelection.js';
-import type { ModelChart, ModelConversion } from './onsetScores.js';
-import { planPhrases, type Phrase, type PhrasePlan } from './phrasePlan.js';
+import type { ModelChart } from './onsetScores.js';
+import { performFullChart } from './fullChart.js';
+import { performChart } from './performance.js';
+import { planPhrases } from './phrasePlan.js';
+import { findLostCoreEvents, replaceLostPhrases } from './phraseRepair.js';
 import { describeRhythmLines } from './rhythmLine.js';
+import {
+  type GeneratedChart,
+  type SongCharts,
+  type SpliceRules,
+  type VariantDiagnostic,
+  type VariantMetrics,
+  type VariantOutcome,
+  type VariantReport,
+} from './songChartTypes.js';
+import { stageSustains } from './sustain.js';
 import { chooseVariant, type VariantName } from './variantSelection.js';
+export { findLostCoreEvents, replaceLostPhrases } from './phraseRepair.js';
+export {
+  type GeneratedChart,
+  type ModelTrace,
+  type ModelUse,
+  type PhraseReplacement,
+  type SongCharts,
+  type SpliceRules,
+  type TimelineAudit,
+  type VariantDiagnostic,
+  type VariantMetrics,
+  type VariantOutcome,
+  type VariantReport,
+} from './songChartTypes.js';
 
-export interface VariantMetrics {
-  readonly droppedCoreCount: number;
-  readonly lineKeep: number;
-  readonly fastSameHandCount: number;
-  readonly quickJackCount: number;
-  readonly maxHandNotesPerSecond: number;
-  readonly holdCount: number;
-  readonly heldMs: number;
-  readonly doubleHeldMs: number;
-  readonly bothHandsHeldMs: number;
-  readonly lineRestCount: number;
-  readonly brokenLineRestCount: number;
-}
-
-export interface VariantDiagnostic {
-  readonly precision: number;
-  readonly recall: number;
-  readonly f: number;
-}
-
-export interface ModelTrace {
-  readonly conversion: ModelConversion | null;
-  readonly raw: {
-    readonly noteCount: number;
-    readonly hitCount: number;
-    readonly holdCount: number;
-    readonly outsideGameCount: number;
-    readonly conflicts: Readonly<Record<NoteConflict['kind'], number>>;
-  };
-  readonly aligned: {
-    readonly matchedCount: number;
-    readonly recoveredCount: number;
-    readonly unsupportedMs: readonly number[];
-  };
-  readonly planned: ModelUse;
-  readonly adopted: ModelUse;
-}
-
-export interface ModelUse {
-  readonly hitCount: number;
-  readonly holdCount: number;
-  readonly modelPhraseCount: number;
-  readonly replacedPhraseBars: readonly number[];
-}
-
-export type VariantReport =
-  | { readonly name: VariantName; readonly status: 'absent'; readonly reason: string }
-  | { readonly name: VariantName; readonly status: 'rejected'; readonly reason: string }
-  | {
-      readonly name: VariantName;
-      readonly status: 'valid';
-      readonly reason: null;
-      readonly metrics: VariantMetrics;
-      readonly diagnostic: VariantDiagnostic;
-    };
-
-export interface GeneratedChart {
-  readonly comparison?: LaneComparison;
-  readonly laneCount: LaneCount;
-  readonly difficulty: Difficulty;
-  readonly fileUrl: URL;
-  readonly chosen: VariantName;
-  readonly chart: Chart;
-  readonly level: ChartLevel;
-  readonly warnings: readonly ChartWarning[] | null;
-  readonly holdCount: number;
-  readonly chordCount: number;
-  readonly plannedChordCount: number | null;
-  readonly replanned: ReplanCounts | null;
-  readonly dropped: readonly DroppedNote[];
-  readonly modelTrace: ModelTrace | null;
-  readonly variantCharts: readonly {
-    readonly name: VariantName;
-    readonly chart: Chart;
-    readonly plan: DifficultyPlan | null;
-    readonly replacement: PhraseReplacement | null;
-  }[];
-  readonly variants: readonly VariantReport[];
-  readonly model: ModelChart | null;
-}
-
-export interface TimelineAudit {
-  readonly wavSha256: string;
-  readonly durationMs: number;
-  readonly gameStartMs: number;
-  readonly gameEndMs: number;
-  readonly audioToVideoOffsetMs: number;
-  readonly chartOffsetsMs: readonly {
-    readonly laneCount: LaneCount;
-    readonly difficulty: Difficulty;
-    readonly offsetMs: number;
-  }[];
-  readonly transform: string;
-}
-
-export interface SongCharts {
-  readonly song: SeedSong;
-  readonly audit: TimelineAudit;
-  readonly timeline: ChartTimeline;
-  readonly phrasePlan: PhrasePlan;
-  readonly plans: SongPlans;
-  readonly modelPlans: ReadonlyMap<LaneCount, Readonly<Record<'hybrid' | 'model', SongPlans>>>;
-  readonly charts: readonly GeneratedChart[];
-  readonly levels: SeedLevels;
-}
-
-export interface PhraseReplacement {
-  readonly lostCores: readonly {
-    readonly timeMs: number;
-    readonly lostIn: 'laneSearch' | ExclusionReason;
-  }[];
-  readonly replacedPhraseBars: readonly number[];
-  readonly skippedPhraseBars: readonly number[];
-  readonly boundaryExclusions: readonly { readonly timeMs: number; readonly blockedByMs: number }[];
-  readonly shortenedHolds: readonly {
-    readonly timeMs: number;
-    readonly endTimeMs: number | null;
-  }[];
-}
-
-export type VariantOutcome =
-  | { readonly kind: 'absent'; readonly reason: string }
-  | { readonly kind: 'rejected'; readonly reason: string }
-  | {
-      readonly kind: 'valid';
-      readonly chart: Chart;
-      readonly planned: {
-        readonly plan: DifficultyPlan;
-        readonly notes: readonly Note[];
-        readonly replanned: ReplanCounts;
-        readonly dropped: readonly DroppedNote[];
-        readonly replacement: PhraseReplacement | null;
-      } | null;
-    };
-
-interface PlannedEvent {
-  readonly event: ChartEvent;
-}
-
-export interface SpliceRules {
-  readonly minGapMs: number;
-  readonly toleranceMs: number;
-  readonly releaseGapMs: number;
-  readonly minHoldMs: number;
-}
-
-interface PlannedOutcome {
-  readonly plan: DifficultyPlan;
-  readonly notes: readonly Note[];
-  readonly dropped: readonly DroppedNote[];
-}
+export { traceAdoption } from './modelTrace.js';
 
 const CHART_TIME_TRANSFORM = 'chart = audio + audioToVideoOffsetMs + chart.offsetMs';
 
@@ -240,260 +104,6 @@ function describeError(error: unknown): string {
   throw error;
 }
 
-export function findLostCoreEvents(
-  planned: Pick<PlannedOutcome, 'plan' | 'dropped'>,
-): ReadonlySet<ChartEvent> {
-  const eventAt = new Map(planned.plan.notes.map((note) => [note.event.timeMs, note.event]));
-  return new Set([
-    ...planned.dropped.flatMap((note) => {
-      const event = note.isCore ? eventAt.get(note.timeMs) : undefined;
-      return event === undefined ? [] : [event];
-    }),
-    ...planned.plan.decisions.flatMap(({ event, decision }) =>
-      decision.kind === 'excluded' && decision.isCore ? [event] : [],
-    ),
-  ]);
-}
-
-export function replaceLostPhrases(
-  plan: DifficultyPlan,
-  dspPlan: DifficultyPlan,
-  phrasePlan: PhrasePlan,
-  rules: SpliceRules,
-  buildPlanned: (plan: DifficultyPlan) => VariantOutcome,
-): VariantOutcome {
-  const phraseOf = (event: ChartEvent): Phrase | undefined => phrasePlan.phraseOfBar.get(event.bar);
-  const byTime = (a: PlannedEvent, b: PlannedEvent): number =>
-    a.event.timeMs - b.event.timeMs || a.event.measuredTimeMs - b.event.measuredTimeMs;
-  const dspBars = new Map(dspPlan.bars.map((bar) => [bar.bar, bar]));
-  const dspEvents = new Set(dspPlan.notes.map((note) => note.event));
-  const splice = (
-    phrases: ReadonlySet<Phrase>,
-  ): {
-    readonly plan: DifficultyPlan;
-    readonly boundaryExclusions: PhraseReplacement['boundaryExclusions'];
-    readonly shortenedHolds: PhraseReplacement['shortenedHolds'];
-  } => {
-    const isReplaced = (event: ChartEvent): boolean => {
-      const phrase = phraseOf(event);
-      return phrase !== undefined && phrases.has(phrase);
-    };
-    const merged = [
-      ...plan.notes.filter(({ event }) => !isReplaced(event)),
-      ...dspPlan.notes.filter(({ event }) => isReplaced(event)),
-    ].toSorted(byTime);
-    const blockerOf = new Map<ChartEvent, number>();
-    const kept: PlannedNote[] = [];
-    for (const note of merged) {
-      const last = kept.at(-1);
-      if (
-        last === undefined ||
-        isReplaced(last.event) === isReplaced(note.event) ||
-        isGapAllowed(
-          getDistance(Math.round(last.event.timeMs), Math.round(note.event.timeMs)),
-          rules.minGapMs,
-          rules.toleranceMs,
-        )
-      ) {
-        kept.push(note);
-        continue;
-      }
-      const [weaker] = [last, note]
-        .filter((candidate) => !candidate.isCore)
-        .toSorted((a, b) => a.event.score - b.event.score);
-      if (weaker === undefined) {
-        kept.push(note);
-        continue;
-      }
-      blockerOf.set(weaker.event, (weaker === last ? note : last).event.timeMs);
-      if (weaker === last) {
-        kept.splice(-1, 1, note);
-      }
-    }
-    const notes = kept.map((note, index): PlannedNote => {
-      if (note.length.kind !== 'hold') {
-        return note;
-      }
-      const crossing = kept
-        .slice(index + 1)
-        .find((later) => isReplaced(later.event) !== isReplaced(note.event));
-      if (
-        crossing === undefined ||
-        crossing.event.timeMs >= note.length.endTimeMs + rules.releaseGapMs
-      ) {
-        return note;
-      }
-      const endTimeMs = crossing.event.timeMs - rules.releaseGapMs;
-      return {
-        ...note,
-        length:
-          endTimeMs - note.event.timeMs >= rules.minHoldMs
-            ? {
-                kind: 'hold',
-                endTimeMs,
-              }
-            : { kind: 'tap' },
-      };
-    });
-    const decisions = [
-      ...plan.decisions.filter(({ event }) => !isReplaced(event)),
-      ...dspPlan.decisions.filter(({ event }) => isReplaced(event)),
-    ]
-      .map(({ event, decision }) => {
-        const blockedByMs = blockerOf.get(event);
-        return blockedByMs === undefined
-          ? {
-              event,
-              decision,
-            }
-          : {
-              event,
-              decision: {
-                kind: 'excluded' as const,
-                reason: 'gap' as const,
-                blockedByMs,
-                isCore: false,
-              },
-            };
-      })
-      .toSorted(byTime);
-    return {
-      plan: {
-        decisions,
-        notes,
-        bars: plan.bars.map((bar) =>
-          phrases.has(bar.phrase) ? (dspBars.get(bar.bar) ?? bar) : bar,
-        ),
-        alignment: plan.alignment,
-      },
-      boundaryExclusions: [...blockerOf]
-        .map(([event, blockedByMs]) => ({
-          timeMs: event.timeMs,
-          blockedByMs,
-        }))
-        .toSorted((a, b) => a.timeMs - b.timeMs),
-      shortenedHolds: notes.flatMap((note, index) =>
-        note === kept[index]
-          ? []
-          : [
-              {
-                timeMs: note.event.timeMs,
-                endTimeMs: note.length.kind === 'hold' ? note.length.endTimeMs : null,
-              },
-            ],
-      ),
-    };
-  };
-
-  const replaced = new Set<Phrase>();
-  const tried = new Set<Phrase>();
-  let spliced: ReturnType<typeof splice> | null = null;
-  const first = buildPlanned(plan);
-  let outcome = first;
-  while (outcome.kind === 'valid' && outcome.planned !== null) {
-    const { planned } = outcome;
-    const plannedEvents = new Set(planned.plan.notes.map((note) => note.event));
-    const lostPhrases = [
-      ...new Set(
-        [...findLostCoreEvents(planned)]
-          .filter((event) => plannedEvents.has(event) || dspEvents.has(event))
-          .flatMap((event) => phraseOf(event) ?? []),
-      ),
-    ].filter((phrase) => !tried.has(phrase));
-    if (lostPhrases.length === 0) {
-      break;
-    }
-    lostPhrases.forEach((phrase) => tried.add(phrase));
-    const together = splice(new Set([...replaced, ...lostPhrases]));
-    let next = buildPlanned(together.plan);
-    if (next.kind === 'valid') {
-      lostPhrases.forEach((phrase) => replaced.add(phrase));
-      spliced = together;
-    } else {
-      next = outcome;
-      for (const phrase of lostPhrases.length > 1 ? lostPhrases : []) {
-        const single = splice(new Set([...replaced, phrase]));
-        const built = buildPlanned(single.plan);
-        if (built.kind === 'valid') {
-          replaced.add(phrase);
-          spliced = single;
-          next = built;
-        }
-      }
-    }
-    if (next === outcome) {
-      break;
-    }
-    outcome = next;
-  }
-  if (outcome.kind !== 'valid' || outcome.planned === null) {
-    return outcome;
-  }
-  const firstPlanned = first.kind === 'valid' ? first.planned : null;
-  const reasonOf = new Map(
-    (firstPlanned?.plan.decisions ?? []).flatMap(({ event, decision }) =>
-      decision.kind === 'excluded' ? [[event, decision.reason] as const] : [],
-    ),
-  );
-  const firstBarsOf = (isIncluded: (phrase: Phrase) => boolean): number[] =>
-    phrasePlan.phrases.filter(isIncluded).map((phrase) => phrase.firstBar);
-  return {
-    ...outcome,
-    planned: {
-      ...outcome.planned,
-      replacement: {
-        lostCores: [...(firstPlanned === null ? [] : findLostCoreEvents(firstPlanned))]
-          .map((event) => ({
-            timeMs: event.timeMs,
-            lostIn: reasonOf.get(event) ?? ('laneSearch' as const),
-          }))
-          .toSorted((a, b) => a.timeMs - b.timeMs),
-        replacedPhraseBars: firstBarsOf((phrase) => replaced.has(phrase)),
-        skippedPhraseBars: firstBarsOf((phrase) => tried.has(phrase) && !replaced.has(phrase)),
-        boundaryExclusions: spliced?.boundaryExclusions ?? [],
-        shortenedHolds: spliced?.shortenedHolds ?? [],
-      },
-    },
-  };
-}
-
-export function traceAdoption(
-  final: Pick<PlannedOutcome, 'plan' | 'notes'> | null,
-  phrasePlan: PhrasePlan,
-): ModelUse {
-  const replacedPhrases = new Set(
-    final === null
-      ? phrasePlan.phrases
-      : final.plan.bars.filter((bar) => bar.rhythm === 'dsp').map((bar) => bar.phrase),
-  );
-  const placedTimesMs = new Set(final?.notes.map((note) => note.timeMs));
-  const matches = final?.plan.alignment?.matches ?? new Set<ChartEvent>();
-  const adoptedEvents = (final?.plan.notes ?? [])
-    .map((note) => note.event)
-    .filter((event) => {
-      const phrase = phrasePlan.phraseOfBar.get(event.bar);
-      return (
-        placedTimesMs.has(event.timeMs) &&
-        matches.has(event) &&
-        phrase !== undefined &&
-        !replacedPhrases.has(phrase)
-      );
-    });
-  const adoptedTimesMs = new Set(adoptedEvents.map((event) => event.timeMs));
-  return {
-    hitCount: adoptedTimesMs.size,
-    holdCount: (final?.notes ?? []).filter(
-      (note) => note.type === 'hold' && adoptedTimesMs.has(note.timeMs),
-    ).length,
-    modelPhraseCount: new Set(
-      adoptedEvents.flatMap((event) => phrasePlan.phraseOfBar.get(event.bar) ?? []),
-    ).size,
-    replacedPhraseBars: phrasePlan.phrases
-      .filter((phrase) => replacedPhrases.has(phrase))
-      .map((phrase) => phrase.firstBar),
-  };
-}
-
 export function buildSongCharts(
   song: SeedSong,
   features: ChartFeatures,
@@ -502,7 +112,13 @@ export function buildSongCharts(
   modelCharts: readonly ModelChart[],
   envelope: OnsetEnvelope,
   isComparingLanes = false,
+  isComparingArrangement = false,
+  isComparingPerformance = false,
+  isComparingSustain = false,
+  isComparingFull = false,
 ): SongCharts {
+  const isSustainRequired = isComparingSustain || isComparingFull;
+  const isPerformanceRequired = isComparingPerformance || isSustainRequired;
   const okModelCharts = modelCharts.filter((modelChart) => modelChart.status === 'ok');
   const bounds = findChartTimeBounds(song);
   const timeline = buildChartTimeline(features, bounds);
@@ -573,7 +189,11 @@ export function buildSongCharts(
         ? null
         : baselineMetrics.fastSameHandCount;
 
-    const buildPlanned = (plan: DifficultyPlan, style: LaneStyle = 'original'): VariantOutcome => {
+    const buildPlanned = (
+      plan: DifficultyPlan,
+      style: LaneStyle = 'original',
+      anchors?: PlacementAnchors,
+    ): VariantOutcome => {
       const lanes = searchLanes(
         plan,
         {
@@ -585,6 +205,7 @@ export function buildSongCharts(
         },
         phrasePlan,
         style,
+        anchors,
       );
       const notes = lanes.notes
         .map((note) =>
@@ -644,74 +265,6 @@ export function buildSongCharts(
           dropped: lanes.dropped,
           replacement: null,
         },
-      };
-    };
-
-    const traceModel = (
-      modelChart: ModelChart,
-      plan: DifficultyPlan,
-      final: { readonly plan: DifficultyPlan; readonly notes: readonly Note[] } | null,
-    ): ModelTrace => {
-      const rawNotes = modelChart.notes
-        .map(({ timeMs, lane, endTimeMs }): Note => {
-          const shiftMs = features.audioToVideoOffsetMs + offsetMs;
-          return endTimeMs === null
-            ? {
-                type: 'tap',
-                timeMs: Math.round(timeMs + shiftMs),
-                lane,
-              }
-            : {
-                type: 'hold',
-                timeMs: Math.round(timeMs + shiftMs),
-                endTimeMs: Math.round(endTimeMs + shiftMs),
-                lane,
-              };
-        })
-        .toSorted((a, b) => a.timeMs - b.timeMs || a.lane - b.lane);
-      const conflicts: Record<NoteConflict['kind'], number> = {
-        duplicateNote: 0,
-        insideHold: 0,
-        holdEndRepress: 0,
-        sameLaneGap: 0,
-        minGap: 0,
-      };
-      findNoteConflicts(rawNotes, difficulty, limits, toleranceMs).forEach(
-        ({ kind }) => (conflicts[kind] += 1),
-      );
-      const alignment = requireDefined(
-        plan.alignment ?? undefined,
-        'Model plan without an alignment',
-        difficulty,
-      );
-      const modelPhrases = new Set(
-        plan.bars.filter((bar) => bar.rhythm === 'model').map((bar) => bar.phrase),
-      );
-      return {
-        conversion: modelChart.conversion,
-        raw: {
-          noteCount: rawNotes.length,
-          hitCount: new Set(rawNotes.map((note) => note.timeMs)).size,
-          holdCount: rawNotes.filter((note) => note.type === 'hold').length,
-          outsideGameCount: rawNotes.filter(
-            (note) => !isInRange(note.timeMs, song.gameStartMs, song.gameEndMs),
-          ).length,
-          conflicts,
-        },
-        aligned: {
-          matchedCount: alignment.matches.size,
-          recoveredCount: alignment.recovered.length,
-          unsupportedMs: alignment.unsupportedMs,
-        },
-        planned: {
-          hitCount: plan.notes.filter((note) => alignment.matches.has(note.event)).length,
-          holdCount: plan.notes.filter((note) => note.length.kind === 'hold').length,
-          modelPhraseCount: modelPhrases.size,
-          replacedPhraseBars: phrasePlan.phrases
-            .filter((phrase) => !modelPhrases.has(phrase))
-            .map((phrase) => phrase.firstBar),
-        },
-        adopted: traceAdoption(final, phrasePlan),
       };
     };
 
@@ -854,6 +407,38 @@ export function buildSongCharts(
       throw new Error(`Chosen variant is not valid: ${chosenName}`);
     }
     const { chart, planned } = chosen;
+    const comparison =
+      (isComparingLanes || isComparingArrangement || isPerformanceRequired) &&
+      laneCount === 4 &&
+      (difficulty === 'hard' || difficulty === 'expert')
+        ? compareLanes(chart, planned?.plan ?? null, measureContext, buildPlanned)
+        : undefined;
+    const arrangement =
+      (isComparingArrangement || isPerformanceRequired) && comparison !== undefined
+        ? compareArrangement(
+            comparison,
+            chosenName === 'dsp' ? (planned?.plan ?? null) : null,
+            rhythm,
+            measureContext,
+            buildPlanned,
+          )
+        : undefined;
+    const performance =
+      isPerformanceRequired && arrangement !== undefined
+        ? performChart(arrangement, measureContext, limits)
+        : undefined;
+    const sustain =
+      isSustainRequired && performance !== undefined
+        ? stageSustains(performance, measureContext, limits)
+        : undefined;
+    const full = isComparingFull
+      ? performFullChart(
+          sustain?.after ?? chart,
+          measureContext,
+          limits,
+          performance?.gestures ?? [],
+        )
+      : undefined;
     const lowerDifficulty = DIFFICULTIES[DIFFICULTIES.indexOf(difficulty) - 1];
     const warnings =
       planned === null
@@ -883,9 +468,11 @@ export function buildSongCharts(
       difficulty,
       fileUrl,
       chosen: chosenName,
-      ...(isComparingLanes && laneCount === 4 && (difficulty === 'hard' || difficulty === 'expert')
-        ? { comparison: compareLanes(chart, planned?.plan ?? null, measureContext, buildPlanned) }
-        : {}),
+      ...(comparison === undefined ? {} : { comparison }),
+      ...(arrangement === undefined ? {} : { arrangement }),
+      ...(performance === undefined ? {} : { performance }),
+      ...(sustain === undefined ? {} : { sustain }),
+      ...(full === undefined ? {} : { full }),
       chart,
       warnings,
       holdCount,
@@ -901,6 +488,15 @@ export function buildSongCharts(
               modelChart,
               lanePlans.model[difficulty],
               chosenName === 'hybrid' || chosenName === 'model' ? planned : null,
+              {
+                features,
+                offsetMs,
+                difficulty,
+                limits,
+                toleranceMs,
+                song,
+                phrasePlan,
+              },
             ),
       variantCharts: VARIANT_NAMES.flatMap((name) => {
         const outcome = outcomes[name];

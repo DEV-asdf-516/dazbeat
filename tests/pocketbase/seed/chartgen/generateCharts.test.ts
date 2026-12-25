@@ -18,11 +18,13 @@ import {
   CHARTGEN_VERSION,
   generateSeedCharts,
 } from '../../../../pocketbase/seed/chartgen/generateCharts.js';
+import { generateStage } from '../../../../pocketbase/seed/chartgen/stageGenerator.js';
 import { loadSeedManifest } from '../../../../pocketbase/seed/seedManifest.js';
+import { parseChart } from '../../../../src/data/chartSchema.js';
 import { CHART_LEVELS } from '../../../../src/data/songs.js';
 import { requireDefined } from '../../../../src/invariant.js';
 import { parseJson } from '../../../../src/json.js';
-import { getDistance } from '../../../../src/range.js';
+import { getDistance, isInRange } from '../../../../src/range.js';
 import { msToSec } from '../../../../src/time.js';
 import { isRecord } from '../../../../src/typeGuards.js';
 
@@ -634,6 +636,11 @@ async function generate(
   songKeys: readonly string[] = [],
   isWriting = false,
   isComparingLanes = false,
+  isComparingArrangement = false,
+  isResuming = false,
+  isComparingPerformance = false,
+  isComparingSustain = false,
+  isComparingFull = false,
 ) {
   const reportsDir = pathToFileURL(`${join(rootPath, reportsName)}/`);
   const summary = await generateSeedCharts({
@@ -646,6 +653,11 @@ async function generate(
     reportsDir,
     isWriting,
     isComparingLanes,
+    isComparingArrangement,
+    isComparingPerformance,
+    isComparingSustain,
+    isComparingFull,
+    isResuming,
     songKeys,
   });
   return {
@@ -705,6 +717,85 @@ afterEach(async () => {
   await rm(rootPath, {
     recursive: true,
     force: true,
+  });
+});
+
+describe('musical arrangements', () => {
+  function stageOptions(folder: string) {
+    return {
+      data: join(rootPath, 'data'),
+      features: join(rootPath, 'features'),
+      calibration: join(rootPath, 'calibration.json'),
+      envelopes: join(rootPath, 'envelopes'),
+      out: join(rootPath, folder),
+      songs: ['songB'],
+    };
+  }
+
+  it('builds twelve charts from the manifest, detections and envelope alone', async () => {
+    const first = stageOptions('arranged');
+    const second = stageOptions('rebuilt');
+    await writeEnvelope('songB', Array<number>(3000).fill(1.5));
+    await expect(generateStage(first)).resolves.toBe(1);
+    await rename(join(first.data, 'songB', 'charts'), join(rootPath, 'previous'));
+    await expect(generateStage(second)).resolves.toBe(1);
+    const identical = async (file: string) => {
+      const raw = await readFile(join(first.out, file), 'utf8');
+      expect(raw).toBe(await readFile(join(second.out, file), 'utf8'));
+      return parseJson(raw);
+    };
+    const report = await identical('songB/stage.json');
+    await identical('stage-charts/manifest.json');
+    if (!isRecord(report) || !Array.isArray(report['charts'])) throw new Error('Missing stage');
+    expect(report['version']).toBe('rhythm-18');
+    const charts: readonly unknown[] = report['charts'];
+    expect(charts).toHaveLength(12);
+    for (const count of LANE_COUNTS) {
+      for (const difficulty of DIFFICULTIES) {
+        const row = charts.find(
+          (c) => isRecord(c) && c['laneCount'] === count && c['difficulty'] === difficulty,
+        );
+        if (!isRecord(row)) throw new Error('Missing level');
+        const output = await identical(
+          'stage-charts/songB/charts/' + String(count) + 'k-' + difficulty + '.json',
+        );
+        expect(output).toEqual(row['chart']);
+        const chart = parseChart(
+          output,
+          {
+            id: 'songB',
+            gameStartMs: 0,
+            gameEndMs: 30000,
+          },
+          difficulty,
+          count,
+        );
+        expect(chart.offsetMs).toBe(0);
+        expect(chart.notes.length).toBeGreaterThan(0);
+        expect(
+          chart.notes.every(
+            (n) =>
+              Number.isInteger(n.timeMs) && (n.type === 'tap' || Number.isInteger(n.endTimeMs)),
+          ),
+        ).toBe(true);
+        if (difficulty === 'easy')
+          expect(new Set(chart.notes.map((n) => n.timeMs)).size).toBe(chart.notes.length);
+      }
+    }
+    await expect(generateStage(first)).rejects.toMatchObject({ code: 'EEXIST' });
+  });
+  it('refuses unknown song keys and never publishes a manifest with missing inputs', async () => {
+    const options = stageOptions('incomplete');
+    await expect(
+      generateStage({
+        ...options,
+        songs: ['unknown'],
+      }),
+    ).rejects.toThrow('Missing or duplicated');
+    await expect(generateStage(options)).rejects.toThrow();
+    await expect(
+      readFile(join(options.out, 'stage-charts', 'manifest.json')),
+    ).rejects.toMatchObject({ code: 'ENOENT' });
   });
 });
 
@@ -824,6 +915,421 @@ describe('generateSeedCharts decision tables', () => {
       }
     await expect(generate('trial', ['songA'], false, true)).rejects.toThrow('empty output');
     await expect(generate('write', ['songA'], true, true)).rejects.toThrow('cannot write');
+  });
+
+  it('isolates arrangement trials from seed, lane-only and resume outputs', async () => {
+    const input = await readSeedFiles();
+    const preview = await generate('arrange', ['songA'], false, false, true);
+    const report = new URL('songA/arrangement-comparison.json', preview.reportsDir);
+    const text = await readFile(report, 'utf8');
+    expect(parseJson(text)).toMatchObject({
+      songKey: 'songA',
+      version: 'rhythm-13-preview.1',
+      laneVersion: 'rhythm-12-preview.1',
+      charts: [
+        {
+          difficulty: 'hard',
+          before: { laneCount: 4 },
+          after: { laneCount: 4 },
+        },
+        {
+          difficulty: 'expert',
+          before: { laneCount: 4 },
+          after: { laneCount: 4 },
+        },
+      ],
+    });
+    const rerun = await generate('other', ['songA'], false, false, true);
+    expect(
+      await readFile(new URL('songA/arrangement-comparison.json', rerun.reportsDir), 'utf8'),
+    ).toBe(text);
+    await expect(
+      readFile(new URL('songA/lane-comparison.json', preview.reportsDir)),
+    ).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(generate('arrange', ['songA'], false, false, true)).rejects.toThrow(
+      'empty output',
+    );
+    await expect(generate('both', ['songA'], false, true, true)).rejects.toThrow('one preview');
+    await expect(generate('resume', ['songA'], false, false, true, true)).rejects.toThrow(
+      'cannot write or resume',
+    );
+    await expect(generate('write', ['songA'], true, false, true)).rejects.toThrow(
+      'cannot write or resume',
+    );
+    expect(await readSeedFiles()).toEqual(input);
+  });
+
+  it('isolates the performance preview from write, resume, other reports and the default candidates', async () => {
+    const input = await readSeedFiles();
+    const trial = (
+      dir: string,
+      isWriting = false,
+      isComparingLanes = false,
+      isComparingArrangement = false,
+      isResuming = false,
+    ) =>
+      generate(
+        dir,
+        ['songB'],
+        isWriting,
+        isComparingLanes,
+        isComparingArrangement,
+        isResuming,
+        true,
+      );
+    const original = await generate('base', ['songB']);
+    const a = await trial('perform');
+    const b = await trial('again');
+    const path = 'songB/performance-comparison.json';
+    const report = await readFile(new URL(path, a.reportsDir), 'utf8');
+    expect(parseJson(report)).toMatchObject({
+      version: 'rhythm-14-preview.1',
+      baselineVersion: 'rhythm-13-preview.1',
+      audioToVideoOffsetMs: AUDIO_TO_VIDEO_OFFSET_MS,
+      charts: ['hard', 'expert'].map((difficulty) => ({
+        difficulty,
+        before: {
+          laneCount: 4,
+          offsetMs: SONG_B_CHART_OFFSET_MS,
+        },
+        after: {
+          laneCount: 4,
+          offsetMs: SONG_B_CHART_OFFSET_MS,
+        },
+        accents: [],
+      })),
+    });
+    expect(await readFile(new URL(path, b.reportsDir), 'utf8')).toBe(report);
+    await expect(readFile(new URL(path, original.reportsDir))).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+    for (const file of ['lane-comparison.json', 'arrangement-comparison.json']) {
+      await expect(readFile(new URL('songB/' + file, a.reportsDir))).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+    }
+    for (const count of LANE_COUNTS)
+      for (const difficulty of DIFFICULTIES) {
+        const file = 'candidates/songB/charts/' + String(count) + 'k-' + difficulty + '.json';
+        expect(await readFile(new URL(file, a.reportsDir))).toEqual(
+          await readFile(new URL(file, original.reportsDir)),
+        );
+      }
+    await expect(trial('perform')).rejects.toThrow('empty output');
+    await expect(trial('both', false, true)).rejects.toThrow('one preview');
+    await expect(trial('overlap', false, false, true)).rejects.toThrow('one preview');
+    await expect(trial('write', true)).rejects.toThrow('cannot write or resume');
+    await expect(trial('resume', false, false, false, true)).rejects.toThrow(
+      'cannot write or resume',
+    );
+    expect(await readSeedFiles()).toEqual(input);
+  });
+
+  it('scores and stages all twelve playable modes deterministically without touching seed or default candidates', async () => {
+    const seed = await readSeedFiles();
+    await writeEnvelope('songB', Array<number>(3000).fill(1.5));
+    const trial = (dir: string, isWrite = false, isResume = false, isOther = false) =>
+      generate(dir, ['songB'], isWrite, false, false, isResume, false, isOther, true);
+    const a = await trial('all');
+    const b = await trial('all-repeat');
+    const base = await generate('no-preview', ['songB']);
+    const read = (dir: URL, file: string) => readFile(new URL(file, dir), 'utf8');
+    const report = 'songB/full-comparison.json';
+    const raw = await read(a.reportsDir, report);
+    expect(raw).toBe(await read(b.reportsDir, report));
+    await expect(read(base.reportsDir, report)).rejects.toMatchObject({ code: 'ENOENT' });
+    const data = parseJson(raw);
+    if (!isRecord(data) || !isRecord(data['levels']) || !Array.isArray(data['charts']))
+      throw new Error('Missing full preview');
+    expect(data).toMatchObject({
+      version: 'rhythm-16-preview.1',
+      audioToVideoOffsetMs: AUDIO_TO_VIDEO_OFFSET_MS,
+    });
+    const previews: readonly unknown[] = data['charts'];
+    expect(previews).toHaveLength(12);
+    const song = {
+      id: 'songB',
+      gameStartMs: 0,
+      gameEndMs: 30000,
+    };
+    const changed = new Set<number>();
+    for (const count of LANE_COUNTS) {
+      const levels = data['levels'][String(count)];
+      if (!isRecord(levels)) throw new Error('Missing levels');
+      let previous = 0;
+      for (const difficulty of DIFFICULTIES) {
+        const entry = previews.find(
+          (c) => isRecord(c) && c['difficulty'] === difficulty && c['laneCount'] === count,
+        );
+        if (!isRecord(entry)) throw new Error('Missing chart');
+        const level = levels[difficulty];
+        if (typeof level !== 'number') throw new Error('Missing level');
+        expect(level - previous).toBeGreaterThanOrEqual(0.5);
+        previous = level;
+        const rel = '/songB/charts/' + String(count) + 'k-' + difficulty + '.json';
+        const playable = await read(a.reportsDir, 'full-charts' + rel);
+        expect(playable).toBe(await read(b.reportsDir, 'full-charts' + rel));
+        expect(parseJson(playable)).toEqual(entry['after']);
+        expect(await read(a.reportsDir, 'candidates' + rel)).toBe(
+          await read(base.reportsDir, 'candidates' + rel),
+        );
+        const before = parseChart(entry['before'], song, difficulty, count);
+        const after = parseChart(entry['after'], song, difficulty, count);
+        expect(after.offsetMs).toBe(SONG_B_CHART_OFFSET_MS);
+        const times = new Set(after.notes.map((n) => n.timeMs));
+        expect(before.notes.every((n) => times.has(n.timeMs))).toBe(true);
+        if (difficulty === 'easy') expect(entry['accents']).toEqual([]);
+        if (difficulty === 'normal')
+          expect(times.size).toBe(new Set(before.notes.map((n) => n.timeMs)).size);
+        if (entry['reason'] === 'accepted') {
+          expect(after.notes).not.toEqual(before.notes);
+          changed.add(count);
+        }
+      }
+    }
+    expect(changed).toEqual(new Set(LANE_COUNTS));
+    await expect(trial('all')).rejects.toThrow('empty output');
+    await expect(trial('mixed', false, false, true)).rejects.toThrow('one preview');
+    await expect(trial('no-write', true)).rejects.toThrow('cannot write or resume');
+    await expect(trial('no-resume', false, true)).rejects.toThrow('cannot write or resume');
+    expect(await readSeedFiles()).toEqual(seed);
+  });
+
+  it('isolates playable sustain charts, including offsets, levels and the preview flags', async () => {
+    const original = await readSeedFiles();
+    const trial = (
+      dir: string,
+      isWriting = false,
+      isResuming = false,
+      isComparingPerformance = false,
+    ) =>
+      generate(dir, ['songB'], isWriting, false, false, isResuming, isComparingPerformance, true);
+    const a = await trial('sustain');
+    const b = await trial('sustain-repeat');
+    const previous = await generate(
+      'performance-base',
+      ['songB'],
+      false,
+      false,
+      false,
+      false,
+      true,
+    );
+    const read = (dir: URL, file: string) => readFile(new URL(file, dir), 'utf8');
+    const report = await read(a.reportsDir, 'songB/sustain-comparison.json');
+    expect(report).toBe(await read(b.reportsDir, 'songB/sustain-comparison.json'));
+    const charts = await Promise.all(
+      ['hard', 'expert'].map(async (difficulty) => {
+        const file = 'sustain-charts/songB/charts/4k-' + difficulty + '.json';
+        const raw = await read(a.reportsDir, file);
+        expect(raw).toBe(await read(b.reportsDir, file));
+        return {
+          difficulty,
+          after: parseJson(raw),
+          before: {
+            laneCount: 4,
+            offsetMs: SONG_B_CHART_OFFSET_MS,
+          },
+        };
+      }),
+    );
+    expect(parseJson(report)).toMatchObject({
+      version: 'rhythm-15-preview.1',
+      baselineVersion: 'rhythm-14-preview.1',
+      audioToVideoOffsetMs: AUDIO_TO_VIDEO_OFFSET_MS,
+      charts,
+    });
+    const value = parseJson(report);
+    const levels = isRecord(value) ? value['levels'] : undefined;
+    const four = isRecord(levels) ? levels['4'] : undefined;
+    expect(isRecord(four) && four['hard']).toBeTypeOf('number');
+    expect(isRecord(four) && four['expert']).toBeTypeOf('number');
+    expect(value).toMatchObject({
+      charts: ['hard', 'expert'].map((difficulty) => ({
+        difficulty,
+        reason: 'unavailable',
+        moves: [],
+      })),
+    });
+    for (const name of ['lane', 'arrangement', 'performance'])
+      await expect(read(a.reportsDir, 'songB/' + name + '-comparison.json')).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+    await expect(read(previous.reportsDir, 'songB/sustain-comparison.json')).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+    for (const count of LANE_COUNTS)
+      for (const difficulty of DIFFICULTIES) {
+        const path = 'candidates/songB/charts/' + String(count) + 'k-' + difficulty + '.json';
+        expect(await read(a.reportsDir, path)).toBe(await read(previous.reportsDir, path));
+      }
+    await expect(trial('sustain')).rejects.toThrow('empty output');
+    await expect(trial('mixed', false, false, true)).rejects.toThrow('one preview');
+    await expect(trial('no-write', true)).rejects.toThrow('cannot write or resume');
+    await expect(trial('no-resume', false, true)).rejects.toThrow('cannot write or resume');
+    expect(await readSeedFiles()).toEqual(original);
+  });
+
+  it('keeps original attacks and holds, and places two-hand accents only on corroborated layers', async () => {
+    const extra = featureOnsets()
+      .filter((x) => x.layer === 'kick' && x.timeMs < 9000)
+      .map((x) => ({
+        ...x,
+        layer: 'bass',
+      }));
+    const spec = featuresJson('songB', AUDIO_TO_VIDEO_OFFSET_MS, extra);
+    await writeFile(
+      join(rootPath, 'features', 'songB.json'),
+      JSON.stringify(
+        analysisJson({
+          ...spec,
+          onsets: spec.onsets.map((x) => ({
+            ...x,
+            audibilityDb: x.timeMs < 9000 ? 0 : -16,
+          })),
+        }),
+      ),
+    );
+    await writeEnvelope('songB', Array<number>(3000).fill(1.5));
+    const { reportsDir } = await generate(
+      'layered',
+      ['songB', 'songD', 'songE'],
+      false,
+      false,
+      false,
+      false,
+      true,
+    );
+    for (const id of ['songB', 'songD', 'songE']) {
+      const data = parseJson(
+        await readFile(new URL(id + '/performance-comparison.json', reportsDir), 'utf8'),
+      );
+      if (!isRecord(data) || !Array.isArray(data['charts'])) throw new Error('Missing preview');
+      const charts: readonly unknown[] = data['charts'];
+      const applied: unknown[] = [];
+      let gestureCount = 0;
+      for (const c of charts) {
+        if (!isRecord(c)) throw new Error('Missing difficulty');
+        const d = c['difficulty'];
+        if (Array.isArray(c['gestures'])) gestureCount += c['gestures'].length;
+        if (d !== 'hard' && d !== 'expert') throw new Error('Wrong difficulty');
+        const song = {
+          id,
+          gameStartMs: 0,
+          gameEndMs: 30000,
+        };
+        const before = parseChart(c['before'], song, d, 4);
+        const after = parseChart(c['after'], song, d, 4);
+        const resultTimes = new Set(after.notes.map((n) => n.timeMs));
+        expect(before.notes.every((n) => resultTimes.has(n.timeMs))).toBe(true);
+        expect(after.notes.filter((n) => n.type === 'hold')).toEqual(
+          before.notes.filter((n) => n.type === 'hold'),
+        );
+        const accents: readonly unknown[] = Array.isArray(c['accents']) ? c['accents'] : [];
+        expect(after.notes.length - before.notes.length).toBe(accents.length);
+        for (const a of accents) {
+          if (!isRecord(a) || a['kind'] !== 'impact') continue;
+          const t = a['timeMs'];
+          const notes = after.notes.filter((n) => n.timeMs === t);
+          expect(notes).toHaveLength(2);
+          expect(notes.map((n) => n.lane < 2)).toEqual([true, false]);
+          expect(a['layer']).toMatchObject({ corroboratedBy: 'mixAttack' });
+          expect(
+            extra.some((e) => e.timeMs + AUDIO_TO_VIDEO_OFFSET_MS + SONG_B_CHART_OFFSET_MS === t),
+          ).toBe(true);
+          applied.push(a);
+        }
+      }
+      if (id === 'songB') {
+        expect(applied.length).toBeGreaterThan(0);
+        expect(gestureCount).toBeGreaterThan(0);
+      } else expect(applied).toHaveLength(0);
+    }
+  });
+
+  it('keeps the returning hand pattern on matched cues and needs evidence to fill a gap', async () => {
+    const probe = async (dir: string, hasSupport: boolean) => {
+      const extras = featureOnsets()
+        .filter((x) => x.layer === 'kick' && x.timeMs < 9000)
+        .map((x): FeatureOnsetJson => ({
+          ...x,
+          timeMs: x.timeMs + 230,
+          layer: 'hat',
+          corroboratedBy: hasSupport ? 'mixAttack' : null,
+        }));
+      const spec = featuresJson('songB', AUDIO_TO_VIDEO_OFFSET_MS, extras);
+      await writeEnvelope('songB', Array<number>(3000).fill(1.5));
+      await writeFile(
+        join(rootPath, 'features', 'songB.json'),
+        JSON.stringify(
+          analysisJson({
+            ...spec,
+            onsets: spec.onsets.map((x) => ({
+              ...x,
+              audibilityDb: x.timeMs < 9000 ? 0 : -16,
+            })),
+          }),
+        ),
+      );
+      const { reportsDir } = await generate(dir, ['songB'], false, false, false, false, true);
+      const data = parseJson(
+        await readFile(new URL('songB/performance-comparison.json', reportsDir), 'utf8'),
+      );
+      if (!isRecord(data) || !Array.isArray(data['charts'])) throw new Error('Missing preview');
+      const charts: readonly unknown[] = data['charts'];
+      const song = {
+        id: 'songB',
+        gameStartMs: 0,
+        gameEndMs: 30000,
+      };
+      expect(charts).toHaveLength(2);
+      for (const c of charts) {
+        if (!isRecord(c)) throw new Error('Missing chart');
+        const difficulty = c['difficulty'];
+        if (difficulty !== 'hard' && difficulty !== 'expert') throw new Error('Wrong tier');
+        const after = parseChart(c['after'], song, difficulty, 4);
+        const before = parseChart(c['before'], song, difficulty, 4);
+        const times = new Set(before.notes.map((x) => x.timeMs));
+        const added = after.notes.filter((x) => !times.has(x.timeMs));
+        if (!hasSupport) {
+          expect(added).toHaveLength(0);
+          expect(c['accents']).toEqual([]);
+          continue;
+        }
+        const first =
+          FIRST_BEAT_MS + KICK_LAG_MS + AUDIO_TO_VIDEO_OFFSET_MS + SONG_B_CHART_OFFSET_MS;
+        if (difficulty === 'hard') {
+          const pickup = first + OPENING_INTERVAL_MS / 2;
+          expect(added.map((x) => x.timeMs)).toContain(pickup);
+          const list: readonly unknown[] = Array.isArray(c['accents']) ? c['accents'] : [];
+          expect(list.find((x) => isRecord(x) && x['timeMs'] === pickup)).toMatchObject({
+            kind: 'pickup',
+            attack: {
+              voice: 'hat',
+              corroboratedBy: 'mixAttack',
+            },
+          });
+        } else {
+          const figure = (from: number) =>
+            after.notes
+              .filter((x) => isInRange(x.timeMs, from, from + OPENING_INTERVAL_MS))
+              .map((x) => x.lane);
+          const original = figure(first);
+          const repeat = first + OPENING_INTERVAL_MS * 6;
+          expect(original).toHaveLength(3);
+          expect(figure(repeat)).toEqual(original);
+          expect(c['gestures']).toContainEqual(
+            expect.objectContaining({
+              kind: 'echo',
+              fromMs: first,
+              lanes: original,
+            }),
+          );
+        }
+      }
+    };
+    await probe('supported', true);
+    await probe('unsupported', false);
   });
 
   it('writes the same decision tables for the same input', async () => {

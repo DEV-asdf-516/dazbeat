@@ -13,6 +13,8 @@ python_analysis="$repo_root/.venv-chartgen/bin/python"
 python_mapper=''
 mapper_src=''
 python_ensomi=''
+mapper_explicit=0
+ensomi_explicit=0
 use_models=1
 baseline=''
 attack_truth=''
@@ -34,9 +36,9 @@ while [ "$#" -gt 0 ]; do
         --calibration) calibration="$2" ;;
         --audio-dir) audio_dir="$2" ;;
         --python-analysis) python_analysis="$2" ;;
-        --python-mapper) python_mapper="$2" ;;
-        --mapper-src) mapper_src="$2" ;;
-        --python-ensomi) python_ensomi="$2" ;;
+        --python-mapper) python_mapper="$2"; mapper_explicit=1 ;;
+        --mapper-src) mapper_src="$2"; mapper_explicit=1 ;;
+        --python-ensomi) python_ensomi="$2"; ensomi_explicit=1 ;;
         --baseline) baseline="$2" ;;
         --attack-truth) attack_truth="$2" ;;
       esac
@@ -130,17 +132,42 @@ analysis="$out/analysis"
 envelopes="$out/envelopes"
 model_charts="$out/model-charts"
 stage_log="$out/stages.tsv"
-mkdir -p "$out"
-printf 'songKey\tstage\tstatus\n' > "$stage_log"
+mkdir -p "$out" || exit 1
+printf 'songKey\tstage\tstatus\n' > "$stage_log" || exit 1
 
 status=0
 analyzed_keys=()
-ensomi_flags=()
-[ -z "$python_ensomi" ] || ensomi_flags=(--ensomi-python "$python_ensomi")
 log_stage() {
   printf '%s\t%s\t%s\n' "$1" "$2" "$3" >> "$stage_log"
   [ "$3" != failed ] || status=1
 }
+
+if [ "$use_models" -eq 1 ]; then
+  model_root="$HOME/.cache/dazbeat-chartgen"
+  if [ "$mapper_explicit" -eq 0 ]; then
+    if DAZBEAT_SETUP_PYTHON="$python_analysis" bash "$chartgen_dir/setup_models.sh" "$model_root" mapper; then
+      python_mapper="$model_root/venv-mapper/bin/python"
+      mapper_src="$model_root/src/Mapperatorinator"
+      log_stage '*' v32-setup ok
+    else
+      echo 'V32/V32-mini preparation failed; continuing without newly generated Mapperatorinator charts.' >&2
+      log_stage '*' v32-setup failed
+    fi
+  elif [ -z "$python_mapper" ] || [ -z "$mapper_src" ]; then
+    echo 'Mapperatorinator custom paths need both --python-mapper and --mapper-src; skipping V32/V32-mini setup.' >&2
+  fi
+  if [ "$ensomi_explicit" -eq 0 ]; then
+    if DAZBEAT_SETUP_PYTHON="$python_analysis" bash "$chartgen_dir/setup_models.sh" "$model_root" ensomi; then
+      python_ensomi="$model_root/venv-ensomi/bin/python"
+      log_stage '*' ensomi-setup ok
+    else
+      echo 'Ensomi preparation failed; continuing without newly generated Ensomi charts.' >&2
+      log_stage '*' ensomi-setup failed
+    fi
+  fi
+fi
+ensomi_flags=()
+[ -z "$python_ensomi" ] || ensomi_flags=(--ensomi-python "$python_ensomi")
 
 for key in "${song_keys[@]}"; do
   if ! "$python_analysis" -B "$chartgen_dir/analyze_audio.py" --manifest "$data/manifest.json" \
