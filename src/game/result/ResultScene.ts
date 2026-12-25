@@ -29,6 +29,7 @@ import type { AchievementCatalog } from '../../data/achievements.js';
 import { getAchievementName } from '../ui/state/achievementName.js';
 import { AchievementToasts, PENDING_MOTE_ID, TOAST_RANK_BADGE } from './view/AchievementToasts.js';
 import type { ToastPresentation } from './view/AchievementToasts.js';
+import { FullComboShine } from './view/FullComboShine.js';
 import { ResultController } from './ResultController.js';
 import type { GuestPorts, ResultScreen } from './ResultController.js';
 import { RESULT_NODE_ID, planResultFinish } from './state/resultFinish.js';
@@ -160,7 +161,6 @@ const SCORE_COUNT_DELAY_MS = 700;
 const SCORE_COUNT_DURATION_MS = 700;
 const STATS_REVEAL_DELAY_MS = 800;
 const MENU_REVEAL_DELAY_MS = 950;
-const FULL_COMBO_DELAY_MS = 1100;
 // 판정 표 오른쪽 끝과 자켓 사이 빈 칸에 둔다.
 const CONSTELLATION_BOX: ConstellationBox = {
   leftPx: 800,
@@ -168,7 +168,7 @@ const CONSTELLATION_BOX: ConstellationBox = {
   widthPx: 420,
   heightPx: 480,
 };
-const CONSTELLATION_DELAY_MS = FULL_COMBO_DELAY_MS;
+const CONSTELLATION_DELAY_MS = 1100;
 const CONSTELLATION_DIM_SIZE_PX = 8;
 const CONSTELLATION_DIM_ALPHA = 0.3;
 const CONSTELLATION_ACCENT_SIZE = {
@@ -185,8 +185,6 @@ const CONSTELLATION_LINES_TEXTURE_KEY = 'result:constellationLines';
 const CONSTELLATION_TIP_TEXTURE_KEY = 'result:constellationTip';
 const CONSTELLATION_SHIMMER_ALPHA = 0.15;
 const CONSTELLATION_PULSE_SCALE = 1.6;
-const FULL_COMBO_LABEL_GAP_PX = 32;
-const FULL_COMBO_LABEL_BOTTOM_INSET_PX = 32;
 const NODE_X_PX = JACKET_X_PX - 80;
 const NODE_Y_PX = JACKET_Y_PX + JACKET_SIZE_PX + 10;
 const STARFALL_X_PX = JACKET_X_PX + 260;
@@ -639,21 +637,27 @@ export class ResultScene extends Phaser.Scene {
       formatAccuracy(result.accuracy),
       textStyle('primary', COLORS.textPrimary),
     );
-    const maxComboValue = this.add.text(
-      0,
-      STATS_Y_PX,
-      `${result.maxCombo}`,
-      textStyle('primary', COLORS.textPrimary),
-    );
-    const maxComboLabel = this.add
-      .text(
-        MAX_COMBO_X_PX,
-        maxComboValue.getCenter().y,
-        'MAX COMBO',
-        textStyle('meta', COLORS.textMuted),
-      )
-      .setOrigin(0, 0.5);
-    maxComboValue.setX(maxComboLabel.x + maxComboLabel.width + MAX_COMBO_VALUE_GAP_PX);
+    const addComboTexts = (
+      labelText: string,
+    ): readonly [label: Phaser.GameObjects.Text, value: Phaser.GameObjects.Text] => {
+      const value = this.add.text(
+        0,
+        STATS_Y_PX,
+        `${result.maxCombo}`,
+        textStyle('primary', COLORS.textPrimary),
+      );
+      const label = this.add
+        .text(MAX_COMBO_X_PX, value.getCenter().y, labelText, textStyle('meta', COLORS.textMuted))
+        .setOrigin(0, 0.5);
+      value.setX(label.x + label.width + MAX_COMBO_VALUE_GAP_PX);
+      return [label, value];
+    };
+    const comboStat = presentation.hasFullComboLabel
+      ? new FullComboShine(this, this.celestial, ...addComboTexts('FULL COMBO'), accentColor)
+      : {
+          texts: addComboTexts('MAX COMBO'),
+          playSheen: () => undefined,
+        };
     rank.targets.forEach((text) => text.setAlpha(0).setScale(RANK_REVEAL_SCALE));
     scoreLayer.setAlpha(0);
     return {
@@ -663,7 +667,7 @@ export class ResultScene extends Phaser.Scene {
       ],
       tabItems: DIFFICULTY_TAB_ITEMS,
       focalBounds: rankBounds,
-      statTexts: [accuracyText, maxComboLabel, maxComboValue],
+      statTexts: [accuracyText, ...comboStat.texts],
       reveal: () => {
         this.playFinish(
           planResultFinish(
@@ -681,7 +685,10 @@ export class ResultScene extends Phaser.Scene {
           delay: RANK_REVEAL_DELAY_MS,
           duration: RANK_REVEAL_DURATION_MS,
           ease: 'Cubic.Out',
-          onComplete: () => rank.grade?.playSheen(),
+          onComplete: () => {
+            rank.grade?.playSheen();
+            comboStat.playSheen();
+          },
         });
         this.tweens.addCounter({
           from: 0,
@@ -694,9 +701,6 @@ export class ResultScene extends Phaser.Scene {
             scoreText.render(formatScore(Math.round(current))),
           onComplete: () => scoreText.render(formatScore(result.score)),
         });
-        if (presentation.hasFullComboLabel) {
-          this.revealFullCombo(rankBounds, accentColor);
-        }
       },
     };
   }
@@ -1022,18 +1026,6 @@ export class ResultScene extends Phaser.Scene {
         });
       }
     });
-  }
-
-  private revealFullCombo(rankBounds: Phaser.Geom.Rectangle, accent: number): void {
-    const label = this.add
-      .text(
-        rankBounds.right + FULL_COMBO_LABEL_GAP_PX,
-        rankBounds.bottom - FULL_COMBO_LABEL_BOTTOM_INSET_PX,
-        'FULL COMBO',
-        textStyle('meta', accent),
-      )
-      .setOrigin(0, 1);
-    this.fadeInAt([label], 1, FULL_COMBO_DELAY_MS);
   }
 }
 
