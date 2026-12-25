@@ -1,88 +1,72 @@
 import { createHash } from 'node:crypto';
-import { mkdir, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, realpath, rm } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { DIFFICULTIES } from '../../../src/data/songs.js';
 import { requireDefined } from '../../../src/invariant.js';
 import { parseJson } from '../../../src/json.js';
-import { DIFFICULTIES } from '../../../src/data/songs.js';
 import { LANE_COUNTS } from '../../../src/rhythm/lanes.js';
-import type { Chart } from '../../../src/rhythm/types.js';
-import { isFiniteNumber, isRecord, isString } from '../../../src/typeGuards.js';
-import { loadSeedManifest, updateSeedLevels, type SeedSong } from '../seedManifest.js';
-import { findPositionKey, type ChartEvent } from './beatGrid.js';
+import { isRecord } from '../../../src/typeGuards.js';
+import { loadSeedManifest, updateSeedLevels } from '../seedManifest.js';
+import { ARRANGEMENT_VERSION } from './arrangementComparison.js';
+import { InvalidCalibrationError, parseCalibration } from './calibration.js';
 import {
   InvalidChartFeaturesError,
   parseChartFeatures,
-  SOUND_LAYERS,
-  type AnalyzedSong,
   type ChartFeatures,
-  type SoundLayer,
 } from './chartFeatures.js';
-import { InvalidCalibrationError, parseCalibration } from './calibration.js';
 import { measureNotesPerSecond } from './chartLevel.js';
 import { parseOnsetEnvelope } from './chartMetrics.js';
-import type { LinePart, PositionKey } from './chartPolicy.js';
-import type { DifficultyPlan, EventDecision } from './noteSelection.js';
+import { formatSongFiles } from './generationFiles.js';
 import {
-  InvalidModelChartError,
-  parseModelChart,
-  type ModelChart,
-  type ModelChartInputs,
-} from './onsetScores.js';
+  findFeaturesUrl,
+  findTargetSongs,
+  parseModelCharts,
+  readModelChartTexts,
+  readOptionalText,
+} from './generationInputs.js';
+import { formatManifestEntry, sumModelCounts } from './generationReports.js';
+import { readRunState, readVersionedSongs, writeFileAtomically } from './generationState.js';
+import {
+  NPS_DECIMALS,
+  formatChartFile,
+  formatCsvLine,
+  roundReportValue,
+} from './generationTables.js';
+import {
+  CHARTGEN_VERSION,
+  VARIANTS_DIR_NAME,
+  type GenerateChartsOptions,
+  type GenerateChartsSummary,
+  type ModelChartSet,
+  type SongRun,
+} from './generationTypes.js';
 import { LANE_PREVIEW_VERSION } from './laneComparison.js';
-import { buildSongCharts, VARIANT_NAMES, type SongCharts } from './songCharts.js';
-
-export interface GenerateChartsOptions {
-  readonly dataDir: URL;
-  readonly baselineDir?: URL;
-  readonly featuresDir: URL;
-  readonly reportsDir: URL;
-  readonly isWriting: boolean;
-  readonly isResuming?: boolean;
-  readonly isComparingLanes?: boolean;
-  readonly runId?: string;
-  readonly calibrationUrl: URL;
-  readonly envelopesDir: URL;
-  readonly modelChartsDir?: URL;
-  readonly realSeedDir?: URL;
-  readonly canWriteRealSeed?: boolean;
-  readonly songKeys: readonly string[];
-}
-
-export interface GenerateChartsSummary {
-  readonly generatedSongKeys: readonly string[];
-  readonly skippedSongKeys: readonly string[];
-  readonly failedSongKeys: readonly string[];
-  readonly resumedSongKeys: readonly string[];
-}
-
-interface ModelChartSet {
-  readonly usable: readonly ModelChart[];
-  readonly quarantined: readonly { readonly fileName: string; readonly reason: string }[];
-}
-
-type SongRun =
-  | {
-      readonly kind: 'generated';
-      readonly inputHash: string;
-      readonly outputs: Readonly<Record<string, string>>;
-      readonly levels: Readonly<Record<string, number>>;
-    }
-  | { readonly kind: 'skipped'; readonly reason: string }
-  | { readonly kind: 'failed'; readonly inputHash: string; readonly reason: string };
-
-export const CHARTGEN_VERSION = 'rhythm-11';
+import { FULL_VERSION } from './fullChart.js';
+import { PERFORMANCE_VERSION } from './performance.js';
+import { VARIANT_NAMES, buildSongCharts, type SongCharts } from './songCharts.js';
+import { SUSTAIN_VERSION } from './sustain.js';
+export { findFeaturesUrl, findTargetSongs, readChartFeatures } from './generationInputs.js';
+export { formatChartFile, formatCsvLine } from './generationTables.js';
+export {
+  CHARTGEN_VERSION,
+  type GenerateChartsOptions,
+  type GenerateChartsSummary,
+} from './generationTypes.js';
 
 const STATE_FILE_NAME = 'state.json';
+
 const REAL_SEED_DIR = new URL('../data/', import.meta.url);
+
 const RUN_FILE_NAME = 'run.json';
+
 const MANIFEST_FILE_NAME = 'manifest.json';
-const MODEL_CHART_EXTENSION = '.json';
-const VARIANTS_DIR_NAME = 'variants';
+
 const CANDIDATES_DIR_NAME = 'candidates';
-const TEMPORARY_SUFFIX = '.chartgen-tmp';
+
 const SUMMARY_FILE_NAME = 'summary.csv';
+
 const REPORTS_ROOT_NAMES: readonly string[] = [
   '.',
   '..',
@@ -91,20 +75,6 @@ const REPORTS_ROOT_NAMES: readonly string[] = [
   RUN_FILE_NAME,
   MANIFEST_FILE_NAME,
   SUMMARY_FILE_NAME,
-];
-
-const DECISION_COLUMNS = [
-  'videoMs',
-  'bar',
-  'beat',
-  'position',
-  'sound',
-  'decision',
-  'reason',
-  'snapDeltaMs',
-  'rawMs',
-  'snap',
-  'score',
 ];
 
 const SUMMARY_COLUMNS = [
@@ -120,528 +90,23 @@ const SUMMARY_COLUMNS = [
   'reason',
 ];
 
-const NPS_DECIMALS = 2;
-const MS_DECIMALS = 1;
-const EVENT_SCORE_DECIMALS = 3;
-
-type ModelCountKind = 'requested' | 'succeeded' | 'failed' | 'fallback';
-
-type ModelCounts = Record<ModelCountKind, number>;
-
-const MODEL_COUNT_KINDS: readonly ModelCountKind[] = [
-  'requested',
-  'succeeded',
-  'failed',
-  'fallback',
-];
-
-const POSITION_LABELS: Readonly<Record<PositionKey, string>> = {
-  downbeat: '마디첫박',
-  beat: '박',
-  half: '1/2박',
-  quarter: '1/4박',
-  third: '1/3박',
-  sixth: '1/6박',
-  eighth: '1/8박',
-  offGrid: '격자이탈',
-  ungridded: '미확정',
-};
-
-const LAYER_LABELS: Readonly<Record<SoundLayer, string>> = {
-  kick: '킥(추정)',
-  snare: '스네어(추정)',
-  hat: '하이햇(추정)',
-  tom: '탐',
-  cymbal: '심벌',
-  bass: '베이스(추정)',
-  vocal: '보컬(추정)',
-  melody: '멜로디(추정)',
-  mix: '믹스 공격점',
-};
-
-const PART_LABELS: Readonly<Record<LinePart, string>> = {
-  vocal: '보컬(추정)',
-  melody: '멜로디(추정)',
-  drums: '드럼(추정)',
-  bass: '베이스(추정)',
-};
-
-const DECISION_LABELS: Readonly<Record<EventDecision['kind'], string>> = {
-  selected: '선택',
-  excluded: '제외',
-};
-
-const PHRASE_COLUMNS = [
-  'phrase',
-  'bar',
-  'videoMs',
-  'novelty',
-  'motif',
-  'sourceBar',
-  'sourceSimilarity',
-  'lead',
-  'energy',
-  'barLead',
-  ...DIFFICULTIES.flatMap((difficulty) => [`${difficulty}Notes`, `${difficulty}Core`]),
-];
-
-const SCORE_DECIMALS = 2;
-
-const SELECTED_REASONS = {
-  core: '구절 핵심 리듬',
-  lead: '주선율',
-  answer: '주선율 쉼에 답하는 소리',
-  detail: '세부 리듬',
-};
-
-const EXCLUDED_REASONS = {
-  uncorroborated: '근거 부족, 믹스나 자기 소리의 공격점으로 확인되지 않음',
-  stage: '이 난이도에서 연주하지 않는 역할',
-  position: '이 난이도에 너무 잘게 쪼갠 위치',
-  unmatched: '모델이 치지 않은 타격',
-  density: '마디 밀도 상한',
-};
-
-function formatCsvField(value: string): string {
-  return /[",\r\n]/.test(value) ? `"${value.replaceAll('"', '""')}"` : value;
-}
-
-export function formatCsvLine(values: readonly string[]): string {
-  return `${values.map((value) => formatCsvField(value)).join(',')}\n`;
-}
-
-function formatPosition({ position }: ChartEvent): string {
-  return POSITION_LABELS[findPositionKey(position)];
-}
-
-function formatBeat({ position }: ChartEvent): string {
-  switch (position.kind) {
-    case 'grid':
-      return position.numerator === 0
-        ? String(position.beatInBar)
-        : `${position.beatInBar}+${position.numerator}/${position.denominator}`;
-    case 'offGrid':
-      return `${position.beatInBar}+이탈`;
-    case 'ungridded':
-      return '-';
-  }
-}
-
-function formatReason(event: ChartEvent, decision: EventDecision): string {
-  if (decision.kind === 'selected') {
-    return `${LAYER_LABELS[event.primaryLayer]} ${formatPosition(event)}, ${SELECTED_REASONS[decision.reason]}`;
-  }
-  const reason =
-    decision.reason === 'gap'
-      ? `더 뚜렷한 ${requireDefined(decision.blockedByMs ?? undefined, 'Gap without a blocker').toFixed(MS_DECIMALS)} 타격과 간격이 좁음`
-      : EXCLUDED_REASONS[decision.reason];
-  return decision.isCore ? `핵심 타격 제외: ${reason}` : reason;
-}
-
-function formatPhraseTable({ timeline, phrasePlan, plans }: SongCharts): string {
-  const rows = phrasePlan.phrases.flatMap((phrase) =>
-    Array.from({ length: phrase.lastBar - phrase.firstBar + 1 }, (_, barOffset) => {
-      const bar = phrase.firstBar + barOffset;
-      const barLead = phrasePlan.leadOfBar.get(bar) ?? null;
-      return formatCsvLine([
-        String(phrase.index),
-        String(bar),
-        (timeline.barStartTimesMs[bar - 1] ?? phrase.startMs).toFixed(MS_DECIMALS),
-        phrase.novelty.toFixed(SCORE_DECIMALS),
-        String(phrase.motif),
-        phrase.source === null ? '' : String(phrase.source.firstBar),
-        phrase.source === null ? '' : phrase.source.similarity.toFixed(SCORE_DECIMALS),
-        phrase.lead === null ? '' : PART_LABELS[phrase.lead],
-        phrase.energy.toFixed(SCORE_DECIMALS),
-        barLead === null ? '' : PART_LABELS[barLead],
-        ...DIFFICULTIES.flatMap((difficulty) => {
-          const summary = requireDefined(
-            plans[difficulty].bars.find((item) => item.bar === bar),
-            'Missing bar summary',
-            bar,
-          );
-          return [String(summary.noteCount), String(summary.coreCount)];
-        }),
-      ]);
-    }),
-  );
-  return [formatCsvLine(PHRASE_COLUMNS), ...rows].join('');
-}
-
-function formatDecisionTable(plan: DifficultyPlan): string {
-  const rows = plan.decisions.map(({ event, decision }) =>
-    formatCsvLine([
-      event.timeMs.toFixed(MS_DECIMALS),
-      String(event.bar),
-      formatBeat(event),
-      formatPosition(event),
-      SOUND_LAYERS.filter((layer) => event.layers[layer] !== undefined)
-        .toSorted((a, b) => (event.layers[b] ?? 0) - (event.layers[a] ?? 0))
-        .map((layer) => LAYER_LABELS[layer])
-        .join('+'),
-      DECISION_LABELS[decision.kind],
-      formatReason(event, decision),
-      (event.timeMs - event.measuredTimeMs).toFixed(MS_DECIMALS),
-      event.measuredTimeMs.toFixed(MS_DECIMALS),
-      event.snap.kind === 'snapped' ? event.snap.division : `raw:${event.snap.reason}`,
-      event.score.toFixed(EVENT_SCORE_DECIMALS),
-    ]),
-  );
-  return [formatCsvLine(DECISION_COLUMNS), ...rows].join('');
-}
-
-export function formatChartFile(chart: Chart): string {
-  const noteLines = chart.notes.map((note) => {
-    const fields =
-      note.type === 'hold'
-        ? [
-            ['type', note.type],
-            ['timeMs', note.timeMs],
-            ['endTimeMs', note.endTimeMs],
-            ['lane', note.lane],
-          ]
-        : [
-            ['type', note.type],
-            ['timeMs', note.timeMs],
-            ['lane', note.lane],
-          ];
-    return `    { ${fields.map(([key, value]) => `${JSON.stringify(key)}: ${JSON.stringify(value)}`).join(', ')} }`;
-  });
-  return [
-    '{',
-    `  "songId": ${JSON.stringify(chart.songId)},`,
-    `  "difficulty": ${JSON.stringify(chart.difficulty)},`,
-    `  "laneCount": ${JSON.stringify(chart.laneCount)},`,
-    `  "offsetMs": ${JSON.stringify(chart.offsetMs)},`,
-    '  "notes": [',
-    noteLines.join(',\n'),
-    '  ]',
-    '}',
-    '',
-  ].join('\n');
-}
-
-function roundReportValue(key: string, value: unknown): unknown {
-  if (typeof value !== 'number') {
-    return value;
-  }
-  if (key === 'nps') {
-    return Number(value.toFixed(NPS_DECIMALS));
-  }
-  return key.endsWith('Ms') ? Number(value.toFixed(MS_DECIMALS)) : value;
-}
-
-function formatSongReport(
-  { song, audit, timeline, phrasePlan, charts }: SongCharts,
-  inputHash: string,
-  analysisGeneratorVersion: string,
-  modelCharts: readonly ModelChart[],
-): string {
-  const report = {
-    songKey: song.key,
-    chartgenVersion: CHARTGEN_VERSION,
-    analysisGeneratorVersion,
-    modelCharts: modelCharts.map(({ model, keyCount, difficulty, status, generatorVersion }) => ({
-      model,
-      keyCount,
-      difficulty,
-      status,
-      generatorVersion,
-    })),
-    inputHash,
-    audit,
-    freeRanges: timeline.freeRanges.map(({ startMs, endMs }) => ({
-      startMs,
-      endMs,
-    })),
-    phraseCount: phrasePlan.phrases.length,
-    repeatedPhraseCount: phrasePlan.phrases.filter((phrase) => phrase.source !== null).length,
-    charts: charts.map(
-      ({
-        laneCount,
-        difficulty,
-        chosen,
-        chart,
-        holdCount,
-        chordCount,
-        plannedChordCount,
-        replanned,
-        dropped,
-        modelTrace,
-        variantCharts,
-        level,
-        warnings,
-      }) => ({
-        laneCount,
-        difficulty,
-        chosen,
-        noteCount: chart.notes.length,
-        holdCount,
-        chordCount,
-        plannedChordCount,
-        replanned,
-        dropped,
-        phraseReplacements: Object.fromEntries(
-          variantCharts.flatMap(({ name, replacement }) =>
-            replacement === null ? [] : [[name, replacement]],
-          ),
-        ),
-        modelTrace,
-        nps: measureNotesPerSecond(chart),
-        level,
-        warnings,
-      }),
-    ),
-  };
-  return `${JSON.stringify(report, roundReportValue, 2)}\n`;
-}
-
-export function findFeaturesUrl(featuresDir: URL, songKey: string): URL {
-  return new URL(`${encodeURIComponent(songKey)}.json`, featuresDir);
-}
-
-async function readOptionalText(fileUrl: URL): Promise<string | undefined> {
-  return readFile(fileUrl, 'utf8').catch((error: unknown) => {
-    if (isRecord(error) && error['code'] === 'ENOENT') {
-      return undefined;
-    }
-    throw error;
-  });
-}
-
-export async function readChartFeatures(
-  featuresDir: URL,
-  song: AnalyzedSong,
-): Promise<ChartFeatures | undefined> {
-  const featuresUrl = findFeaturesUrl(featuresDir, song.key);
-  const text = await readOptionalText(featuresUrl);
-  if (text === undefined) {
-    return undefined;
-  }
-  const input = parseJson(text);
-  if (input === undefined) {
-    throw new InvalidChartFeaturesError(fileURLToPath(featuresUrl), 'is not JSON');
-  }
-  return parseChartFeatures(input, song);
-}
-
-async function readModelChartTexts(
-  modelChartsDir: URL | undefined,
-  songKey: string,
-): Promise<readonly { readonly fileUrl: URL; readonly text: string }[]> {
-  if (modelChartsDir === undefined) {
-    return [];
-  }
-  const songDir = new URL(`${encodeURIComponent(songKey)}/`, modelChartsDir);
-  const entries = await readdir(songDir, { withFileTypes: true }).catch((error: unknown) => {
-    if (isRecord(error) && error['code'] === 'ENOENT') {
-      return [];
-    }
-    throw error;
-  });
-  const fileUrls = entries
-    .filter((entry) => entry.isFile() && entry.name.endsWith(MODEL_CHART_EXTENSION))
-    .map((entry) => entry.name)
-    .toSorted()
-    .map((name) => new URL(encodeURIComponent(name), songDir));
-  return Promise.all(
-    fileUrls.map(async (fileUrl) => ({
-      fileUrl,
-      text: await readFile(fileUrl, 'utf8'),
-    })),
-  );
-}
-
-function parseModelCharts(
-  files: readonly { readonly fileUrl: URL; readonly text: string }[],
-  expected: ModelChartInputs,
-): ModelChartSet {
-  const usable: ModelChart[] = [];
-  const quarantined: { fileName: string; reason: string }[] = [];
-  for (const { fileUrl, text } of files) {
-    try {
-      usable.push(parseModelChart(parseJson(text), expected));
-    } catch (error) {
-      if (!(error instanceof InvalidModelChartError)) {
-        throw error;
-      }
-      const fileName = basename(fileURLToPath(fileUrl));
-      console.warn(`Model chart set aside: ${expected.songKey}/${fileName}: ${error.message}`);
-      quarantined.push({
-        fileName,
-        reason: error.message,
-      });
-    }
-  }
-  return {
-    usable,
-    quarantined,
-  };
-}
-
-function countModelRuns(modelCharts: readonly ModelChart[]): Record<string, ModelCounts> {
-  const counts: Record<string, ModelCounts> = {};
-  for (const { model, status, fallback } of modelCharts) {
-    const modelCounts = counts[model] ?? {
-      requested: 0,
-      succeeded: 0,
-      failed: 0,
-      fallback: 0,
-    };
-    modelCounts.requested += 1;
-    modelCounts[status === 'ok' ? 'succeeded' : 'failed'] += 1;
-    modelCounts.fallback += fallback === null || fallback.length === 0 ? 0 : 1;
-    counts[model] = modelCounts;
-  }
-  return counts;
-}
-
-function formatManifestEntry(
-  { charts }: SongCharts,
-  features: ChartFeatures,
-  inputHash: string,
-  calibrationSha256: string,
-  modelChartSet: ModelChartSet,
-): Record<string, unknown> {
-  return {
-    status: 'generated',
-    reason: null,
-    inputHash,
-    analysis: {
-      analyzerVersion: features.analyzerVersion,
-      wavSha256: features.audio.sha256,
-      models: features.models,
-    },
-    calibrationSha256,
-    modelCounts: countModelRuns(modelChartSet.usable),
-    quarantinedModelCharts: modelChartSet.quarantined,
-    charts: charts.map(({ laneCount, difficulty, chosen, variants, model }) => ({
-      laneCount,
-      difficulty,
-      chosen,
-      variants: variants.map((variant) =>
-        variant.status === 'valid'
-          ? {
-              name: variant.name,
-              status: variant.status,
-              reason: variant.reason,
-              metrics: variant.metrics,
-              diagnostic: variant.diagnostic,
-            }
-          : {
-              name: variant.name,
-              status: variant.status,
-              reason: variant.reason,
-              metrics: null,
-              diagnostic: null,
-            },
-      ),
-      model:
-        model === null
-          ? null
-          : {
-              name: model.model,
-              revision: model.revision,
-              files: model.files,
-              seed: model.seed,
-              device: model.device,
-              precision: model.precision,
-              status: model.status,
-              fallback: model.fallback,
-              resources: model.resources,
-            },
-    })),
-  };
-}
-
-function sumModelCounts(entries: readonly unknown[]): Record<string, ModelCounts> {
-  const totals: Record<string, ModelCounts> = {};
-  for (const entry of entries) {
-    const counts = isRecord(entry) ? entry['modelCounts'] : undefined;
-    if (!isRecord(counts)) {
-      continue;
-    }
-    for (const [model, modelCounts] of Object.entries(counts)) {
-      const total = totals[model] ?? {
-        requested: 0,
-        succeeded: 0,
-        failed: 0,
-        fallback: 0,
-      };
-      for (const kind of MODEL_COUNT_KINDS) {
-        const value = isRecord(modelCounts) ? modelCounts[kind] : undefined;
-        total[kind] += isFiniteNumber(value) ? value : 0;
-      }
-      totals[model] = total;
-    }
-  }
-  return totals;
-}
-
-async function readVersionedSongs(url: URL): Promise<Readonly<Record<string, unknown>>> {
-  const text = await readOptionalText(url);
-  const input = text === undefined ? undefined : parseJson(text);
-  const songs =
-    isRecord(input) && input['chartgenVersion'] === CHARTGEN_VERSION ? input['songs'] : undefined;
-  return isRecord(songs) ? songs : {};
-}
-
-export async function findTargetSongs(
-  dataDir: URL,
-  songKeys: readonly string[],
-): Promise<readonly SeedSong[]> {
-  const manifest = await loadSeedManifest(dataDir);
-  const manifestKeys = new Set(manifest.songs.map((song) => song.key));
-  const unknownKeys = songKeys.filter((key) => !manifestKeys.has(key));
-  if (unknownKeys.length > 0) {
-    throw new Error(`No songs with these keys in the seed manifest: ${unknownKeys.join(', ')}`);
-  }
-  return songKeys.length === 0
-    ? manifest.songs
-    : manifest.songs.filter((song) => songKeys.includes(song.key));
-}
-
-async function writeFileAtomically(fileUrl: URL, text: string): Promise<void> {
-  const temporaryUrl = new URL(`${fileUrl.href}${TEMPORARY_SUFFIX}`);
-  await writeFile(temporaryUrl, text);
-  await rename(temporaryUrl, fileUrl);
-}
-
-async function readRunState(stateUrl: URL): Promise<Map<string, SongRun>> {
-  const runs = new Map<string, SongRun>();
-  for (const [key, run] of Object.entries(await readVersionedSongs(stateUrl))) {
-    const outputs = isRecord(run) ? run['outputs'] : undefined;
-    const levels = isRecord(run) ? run['levels'] : undefined;
-    if (
-      isRecord(run) &&
-      run['kind'] === 'generated' &&
-      typeof run['inputHash'] === 'string' &&
-      isRecord(outputs) &&
-      isRecord(levels)
-    ) {
-      runs.set(key, {
-        kind: 'generated',
-        inputHash: run['inputHash'],
-        outputs: Object.fromEntries(
-          Object.entries(outputs).filter((entry): entry is [string, string] => isString(entry[1])),
-        ),
-        levels: Object.fromEntries(
-          Object.entries(levels).filter((entry): entry is [string, number] =>
-            isFiniteNumber(entry[1]),
-          ),
-        ),
-      });
-    }
-  }
-  return runs;
-}
-
 export async function generateSeedCharts(
   options: GenerateChartsOptions,
 ): Promise<GenerateChartsSummary> {
-  if (options.isComparingLanes === true && (options.isWriting || options.isResuming === true)) {
-    throw new Error('--compare-lanes cannot write or resume');
-  }
+  const isSustainRequired = options.isComparingSustain || options.isComparingFull;
+  const isPerformanceRequired = options.isComparingPerformance || isSustainRequired;
+  const modes = [
+    ...(options.isComparingFull ? ['--compare-full'] : []),
+    ...(options.isComparingSustain ? ['--compare-sustain'] : []),
+    ...(options.isComparingPerformance ? ['--compare-performance'] : []),
+    ...(options.isComparingArrangement ? ['--compare-arrangement'] : []),
+    ...(options.isComparingLanes ? ['--compare-lanes'] : []),
+  ];
+  if (modes.length > 1) throw new Error('Choose one preview mode');
+  const preview = modes[0];
+  const isPreview = preview !== undefined;
+  if (isPreview && (options.isWriting || options.isResuming === true))
+    throw new Error(`${preview} cannot write or resume`);
   const baselineDir = options.baselineDir ?? options.dataDir;
   const findRealPath = async (path: string): Promise<string> =>
     realpath(path).catch(async () => {
@@ -721,9 +186,8 @@ export async function generateSeedCharts(
   const calibration = parseCalibration(calibrationInput);
   const calibrationSha256 = createHash('sha256').update(calibrationText).digest('hex');
   await mkdir(options.reportsDir, { recursive: true });
-  if (options.isComparingLanes === true && (await readdir(options.reportsDir)).length > 0) {
-    throw new Error('--compare-lanes requires an empty output directory');
-  }
+  if (isPreview && (await readdir(options.reportsDir)).length > 0)
+    throw new Error(`${preview} requires an empty output directory`);
   if (options.isWriting) {
     await writeFileAtomically(seedManifestUrl, await readFile(seedManifestUrl, 'utf8'));
   }
@@ -808,7 +272,11 @@ export async function generateSeedCharts(
     const featuresSha256 = createHash('sha256').update(featuresText).digest('hex');
     const inputHash = createHash('sha256')
       .update(CHARTGEN_VERSION)
-      .update(options.isComparingLanes === true ? LANE_PREVIEW_VERSION : '')
+      .update(isPreview ? LANE_PREVIEW_VERSION : '')
+      .update(options.isComparingArrangement || isPerformanceRequired ? ARRANGEMENT_VERSION : '')
+      .update(isPerformanceRequired ? PERFORMANCE_VERSION : '')
+      .update(isSustainRequired ? SUSTAIN_VERSION : '')
+      .update(options.isComparingFull ? FULL_VERSION : '')
       .update(options.isWriting ? `write:${options.dataDir.href}` : 'dry run')
       .update(song.youtubeVideoId)
       .update(`baseline video:${baselineSong?.youtubeVideoId ?? ''}`)
@@ -903,6 +371,10 @@ export async function generateSeedCharts(
         modelChartSet.usable,
         envelope,
         options.isComparingLanes,
+        options.isComparingArrangement,
+        options.isComparingPerformance,
+        options.isComparingSustain,
+        options.isComparingFull,
       );
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
@@ -924,81 +396,27 @@ export async function generateSeedCharts(
       continue;
     }
 
-    const { plans, modelPlans } = songCharts;
     const songReportsPath = fileURLToPath(
       new URL(`${encodeURIComponent(song.key)}/`, options.reportsDir),
     );
-    const songFiles = [
-      ...songCharts.charts.map(({ fileUrl, chart }) => ({
-        path: resolve(candidatesPath, chartPathOf(fileUrl)),
-        text: formatChartFile(chart),
-      })),
-      ...DIFFICULTIES.map((difficulty) => ({
-        path: join(songReportsPath, `decisions-${difficulty}.csv`),
-        text: formatDecisionTable(plans[difficulty]),
-      })),
-      ...songCharts.charts.flatMap(({ laneCount, difficulty, variantCharts }) => {
-        const lanePlans = modelPlans.get(laneCount);
-        if (lanePlans === undefined) {
-          return [];
-        }
-        return (['hybrid', 'model'] as const).map((name) => ({
-          path: join(songReportsPath, `decisions-${difficulty}-${name}-${laneCount}k.csv`),
-          text: formatDecisionTable(
-            variantCharts.find((variant) => variant.name === name)?.plan ??
-              lanePlans[name][difficulty],
-          ),
-        }));
-      }),
-      {
-        path: join(songReportsPath, 'report.json'),
-        text: formatSongReport(
-          songCharts,
-          inputHash,
-          features.generatorVersion,
-          modelChartSet.usable,
-        ),
-      },
-      {
-        path: join(songReportsPath, 'phrases.csv'),
-        text: formatPhraseTable(songCharts),
-      },
-      ...(options.isComparingLanes === true
-        ? [
-            {
-              path: join(songReportsPath, 'lane-comparison.json'),
-              text:
-                JSON.stringify({
-                  version: LANE_PREVIEW_VERSION,
-                  inputHash,
-                  songKey: song.key,
-                  audioToVideoOffsetMs: features.audioToVideoOffsetMs,
-                  charts: songCharts.charts.flatMap(({ difficulty, chosen, comparison }) => {
-                    if (comparison === undefined) return [];
-                    return [
-                      {
-                        difficulty,
-                        chosen,
-                        ...comparison,
-                      },
-                    ];
-                  }),
-                }) + '\n',
-            },
-          ]
-        : []),
-      ...(modelPlans.size === 0
-        ? []
-        : songCharts.charts.flatMap(({ fileUrl, variantCharts }) =>
-            variantCharts.map(({ name, chart }) => ({
-              path: resolve(songReportsPath, VARIANTS_DIR_NAME, name, chartPathOf(fileUrl)),
-              text: formatChartFile(chart),
-            })),
-          )),
-    ];
+    const songFiles = formatSongFiles({
+      options,
+      songCharts,
+      features,
+      modelChartSet,
+      inputHash,
+      dataPath,
+      reportsDirPath,
+      candidatesPath,
+      songReportsPath,
+    });
     const songFilePaths = new Set(songFiles.map((file) => file.path));
     const stalePaths = [
       join(songReportsPath, 'lane-comparison.json'),
+      join(songReportsPath, 'arrangement-comparison.json'),
+      join(songReportsPath, 'performance-comparison.json'),
+      join(songReportsPath, 'sustain-comparison.json'),
+      join(songReportsPath, 'full-comparison.json'),
       ...DIFFICULTIES.flatMap((difficulty) =>
         LANE_COUNTS.flatMap((laneCount) =>
           (['hybrid', 'model'] as const).map((name) =>
@@ -1107,6 +525,22 @@ async function runGenerateCharts(args: readonly string[]): Promise<void> {
       calibration: { type: 'string' },
       envelopes: { type: 'string' },
       'model-charts': { type: 'string' },
+      'compare-full': {
+        type: 'boolean',
+        default: false,
+      },
+      'compare-sustain': {
+        type: 'boolean',
+        default: false,
+      },
+      'compare-performance': {
+        type: 'boolean',
+        default: false,
+      },
+      'compare-arrangement': {
+        type: 'boolean',
+        default: false,
+      },
       'compare-lanes': {
         type: 'boolean',
         default: false,
@@ -1128,7 +562,7 @@ async function runGenerateCharts(args: readonly string[]): Promise<void> {
     allowPositionals: true,
   });
   const usage =
-    'Usage: generateCharts.ts --data <seed data dir> [--baseline <baseline seed data dir>] --features <features dir> --out <reports dir> --calibration <calibration file> --envelopes <onset envelope dir> [--model-charts <model chart dir>] [--compare-lanes] [--write] [--allow-real-seed] [--resume] [--run-id <id>] [songKey...]';
+    'Usage: generateCharts.ts --data <seed data dir> [--baseline <baseline seed data dir>] --features <features dir> --out <reports dir> --calibration <calibration file> --envelopes <onset envelope dir> [--model-charts <model chart dir>] [--compare-lanes | --compare-arrangement | --compare-performance | --compare-sustain | --compare-full] [--write] [--allow-real-seed] [--resume] [--run-id <id>] [songKey...]';
   const toDirectoryUrl = (path: string): URL => pathToFileURL(`${resolve(path)}/`);
   const summary = await generateSeedCharts({
     dataDir: toDirectoryUrl(requireDefined(values.data, usage)),
@@ -1137,6 +571,10 @@ async function runGenerateCharts(args: readonly string[]): Promise<void> {
     reportsDir: toDirectoryUrl(requireDefined(values.out, usage)),
     isWriting: values.write,
     isComparingLanes: values['compare-lanes'],
+    isComparingArrangement: values['compare-arrangement'],
+    isComparingPerformance: values['compare-performance'],
+    isComparingSustain: values['compare-sustain'],
+    isComparingFull: values['compare-full'],
     canWriteRealSeed: values['allow-real-seed'],
     isResuming: values.resume,
     ...(values['run-id'] === undefined ? {} : { runId: values['run-id'] }),

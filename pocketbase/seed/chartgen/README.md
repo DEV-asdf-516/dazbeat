@@ -17,10 +17,11 @@ uv pip install --python .venv-chartgen/bin/python -r pocketbase/seed/chartgen/re
 모델 채보 환경(V32, V32-mini, Ensomi R2):
 
 ```sh
-bash pocketbase/seed/chartgen/setup_models.sh [설치 폴더, 기본 ~/.cache/dazbeat-chartgen]
+bash pocketbase/seed/chartgen/setup_models.sh [설치 폴더, 기본 ~/.cache/dazbeat-chartgen] [all|mapper|ensomi]
 ```
 
-- `venv-mapper`(Python 3.10, Mapperatorinator 고정 커밋)와 `venv-ensomi`(Python 3.10, ensomi-model 고정 커밋, `[mps]`)를 만들고 V32, V32-mini, Ensomi R2 가중치를 받는다. 이미 있는 것은 건너뛴다.
+- `venv-mapper`(Python 3.10, Mapperatorinator 고정 커밋)와 `venv-ensomi`(Python 3.10, ensomi-model 고정 커밋, `[mps]`)를 만들고 V32, V32-mini, Ensomi R2 가중치를 받는다. `run_chartgen.sh` 가 기본 경로에서 곡 처리 전에 가족별 한 번 자동 준비하므로 별도 설치 명령은 선택 사항이다.
+- 관리 폴더의 완료 기록은 고정 코드/가중치 revision, 설치 환경, 가중치 파일을 확인할 때만 재사용한다. 확인된 설치는 오프라인에서도 다시 받지 않는다. 이전 수동 설치에 완료 기록이 없거나 파일/의존성이 빠졌다면 한 번 확인·보완한다. 설치 시 `git`, `uv`, Python 3.10 이상과 인터넷 연결이 필요하며(자동 준비는 분석 Python을 사용한다) 기존 자원 제한을 넘으면 중단한다.
 
 명령에 넘길 생성기 버전은 아래로 읽는다. 분석, 모델, 보정 결과에 기록만 하고 캐시 키에는 쓰지 않는다.
 
@@ -216,6 +217,8 @@ bash pocketbase/seed/chartgen/run_chartgen.sh \
 ```
 
 - 분석에 실패한 곡은 생성에서 빠지고, 모델 단계가 실패하거나 건너뛰어도 그 곡은 모델 채보 없이 만든다. 단계별 결과는 `<out>/stages.tsv` 에 남는다.
+- 기본 실행은 Mapperatorinator(V32와 V32-mini)와 Ensomi를 곡 루프 전에 각각 한 번 준비한다. `--python-mapper` 와 `--mapper-src` 를 직접 주거나 `--python-ensomi` 를 주면 해당 환경을 설치·갱신하지 않는다. Mapperatorinator의 두 경로 중 하나만 주면 다른 경로를 임의로 채우지 않는다. `--no-models` 는 자동 준비와 모델 채보를 모두 끈다.
+- 자동 준비 결과는 `stages.tsv` 의 `*` 곡 키와 `v32-setup` / `ensomi-setup` 단계에 기록한다. 설치 실패 시 해당 모델을 이번 곡에서 새로 실행하지 않고 나머지 모델 및 DSP 생성·측정을 계속한다. 실패한 준비 단계가 있으므로 종료 코드는 1이다. 기존 모델 캐시의 채보는 이전처럼 입력 검증을 거쳐 사용할 수 있다.
 - 결과 폴더: `<out>/sources`, `analysis`, `envelopes`, `model-charts`, `reports`, `compare`.
 - 측정은 `<out>/reports/run.json` 의 실행 id 가 이번 호출과 같을 때 거기 생성하거나 재개했다고 적힌 곡만, `<out>/reports/candidates` 에 쓴 최종 채보를 `new` 로 잰다. 쓰기 없이 돌려도 시드의 기존 채보를 새 결과로 재지 않는다.
 - 생성기가 `run.json` 을 쓰기 전에 멈추면 지난 실행의 기록과 후보를 재지 않고 비교를 건너뛴다.

@@ -254,3 +254,88 @@ export function describeRhythmLines(timeline: ChartTimeline, phrasePlan: PhraseP
   }
   return roles;
 }
+
+export interface PhrasePart {
+  readonly phrase: Phrase;
+  readonly focus: LinePart | null;
+  readonly shape: 'space' | 'answer' | 'drive';
+  readonly responses: readonly LineHit[];
+}
+
+// Count support across bars, so a single dense fill cannot win the whole phrase.
+export function describePhraseParts(
+  lines: RhythmLines,
+  phrasePlan: PhrasePlan,
+): readonly PhrasePart[] {
+  const partsByBar = new Map<number, LinePart | null>();
+  const byPhrase = new Map<Phrase, LineHit[]>();
+  for (const hit of lines.values()) {
+    if (hit.kind !== 'hit') continue;
+    const members = byPhrase.get(hit.phrase) ?? [];
+    members.push(hit);
+    byPhrase.set(hit.phrase, members);
+  }
+  return phrasePlan.phrases.map((phrase): PhrasePart => {
+    const hits = byPhrase.get(phrase) ?? [];
+    const support = new Map<LinePart, Map<number, number>>();
+    const slots = new Map<string, Set<number>>();
+    const slotOf = (event: ChartEvent, attack: EventAttack): string =>
+      [attack.voice, describeSlot(event, event.bar) ?? event.timeMs].join('|');
+    for (const { event } of hits) {
+      for (const attack of event.attacks) {
+        const part = PART_OF_LAYER[attack.voice];
+        if (part === null || !isEligibleAttack(attack)) continue;
+        const votes = support.get(part) ?? new Map<number, number>();
+        const weight = attack.confidence * (attack.isAccent ? 1.5 : 1);
+        votes.set(event.bar, Math.max(weight, votes.get(event.bar) ?? 0));
+        support.set(part, votes);
+        const key = slotOf(event, attack);
+        slots.set(key, (slots.get(key) ?? new Set<number>()).add(event.bar));
+      }
+    }
+    const sourcePart = phrase.source === null ? null : partsByBar.get(phrase.source.firstBar);
+    const strength = (part: LinePart): number =>
+      [...(support.get(part)?.values() ?? [])].reduce((a, b) => a + b, 0);
+    const alternatives = [...support.keys()]
+      .filter((part) => part !== phrase.lead)
+      .toSorted((a, b) => strength(b) - strength(a));
+    let focus = alternatives[0] ?? phrase.lead;
+    if (sourcePart && strength(sourcePart) > 0) focus = sourcePart;
+    for (let bar = phrase.firstBar; bar <= phrase.lastBar; bar++) partsByBar.set(bar, focus);
+    let shape: PhrasePart['shape'] = 'answer';
+    if (phrase.energy <= 0.33) shape = 'space';
+    if (phrase.energy >= 0.67) shape = 'drive';
+    const responses = hits.flatMap((hit): LineHit[] => {
+      const { event } = hit;
+      if (focus === null) return [];
+      const attack = findStrongest(
+        event.attacks.filter((a) => isEligibleAttack(a) && PART_OF_LAYER[a.voice] === focus),
+      );
+      if (attack === undefined) return [];
+      const count = slots.get(slotOf(event, attack))?.size ?? 0;
+      const bars = Math.max(1, support.get(focus)?.size ?? 0);
+      const score = scoreAttack(event, attack);
+      const isRecurring = count >= 2 && count * 2 >= bars;
+      const hasPitch = attack.pitchMidi !== null && (focus === 'vocal' || focus === 'melody');
+      if (!attack.isAccent && !isRecurring && !hasPitch && attack.confidence < 0.7) return [];
+      return [
+        {
+          ...hit,
+          stage: 'answer',
+          part: focus,
+          attack,
+          score,
+          patternShare: count / bars,
+          patternScore: score + (isRecurring ? 0.5 : 0) + (attack.isAccent ? 0.5 : 0),
+          isOpening: false,
+        },
+      ];
+    });
+    return {
+      phrase,
+      focus,
+      shape,
+      responses,
+    };
+  });
+}
