@@ -15,6 +15,7 @@ import {
 } from '../theme.js';
 import type { TypeRole } from '../theme.js';
 import { TOP_RANK_GLINT_ID } from './TopRankBadge.js';
+import { GLINT_DELAY_MS, addSheenBandStops, playGlint, playSheenSweep } from './sheen.js';
 
 const GLINT_RANK: Rank = 'S';
 // 크기는 글자 높이에 비례해 어느 화면에서든 같은 모습으로 보이게 한다.
@@ -24,28 +25,22 @@ const GLOW_BLUR_RATIO = 0.3;
 // 빛이 글자 캔버스 끝에서 잘리면 네모 상자가 드러나므로 번지는 거리보다 넉넉히 비운다.
 const GLOW_PADDING_RATIO = GLOW_BLUR_RATIO * 2;
 const GRADE_WEIGHT = 900;
-const SWEEP_MS = 1400;
-const REST_MS = 700;
 const BAND_HALF_WIDTH_RATIO = 1 / 3;
-const BAND_ALPHA = 0.35;
-const BAND_COLOR = 0xffffff;
 // 등급이 바뀌어도 빛 띠가 같은 방향으로 지나가게 한 각도로 통일한다.
 const BAND_ANGLE_DEG = GRADE_FILLS[GLINT_RANK].angleDeg;
-const GLINT_TWINKLE_MS = 180;
-const GLINT_MIN_SCALE_RATIO = 0.3;
 // 빛 띠가 왼쪽 아래를 먼저 지나고 오른쪽 위를 나중에 지나는 순서에 맞춘다.
 const GLINTS = [
   {
     offsetX: -0.5,
     offsetY: 0.42,
     sizeRatio: 1 / 3,
-    delayMs: 350,
+    delayMs: GLINT_DELAY_MS.start,
   },
   {
     offsetX: 0.5,
     offsetY: -0.5,
     sizeRatio: 1 / 2,
-    delayMs: 735,
+    delayMs: GLINT_DELAY_MS.end,
   },
 ] as const;
 
@@ -149,39 +144,13 @@ export class GradeLetter {
     if (isReducedMotionPreferred()) {
       return;
     }
-    this.scene.tweens.addCounter({
-      from: 0,
-      to: 1,
-      duration: SWEEP_MS,
-      repeat: -1,
-      repeatDelay: REST_MS,
-      ease: 'Sine.easeInOut',
-      onUpdate: (tween) => {
-        // 글자 캔버스를 다시 그리는 일이라 보일 때만 칠한다.
-        if (this.sheen.visible) {
-          this.fillBand(tween.getValue() ?? 0);
-        }
-      },
+    playSheenSweep(this.scene, (progress) => {
+      // 글자 캔버스를 다시 그리는 일이라 보일 때만 칠한다.
+      if (this.sheen.visible) {
+        this.fillBand(progress);
+      }
     });
-    this.glints.forEach(({ sprite, delayMs }) =>
-      this.scene.tweens.add({
-        targets: sprite,
-        alpha: {
-          from: 0,
-          to: 1,
-        },
-        scale: {
-          from: sprite.scale * GLINT_MIN_SCALE_RATIO,
-          to: sprite.scale,
-        },
-        duration: GLINT_TWINKLE_MS,
-        delay: delayMs,
-        yoyo: true,
-        repeat: -1,
-        repeatDelay: SWEEP_MS + REST_MS - GLINT_TWINKLE_MS * 2,
-        ease: 'Sine.easeInOut',
-      }),
-    );
+    this.glints.forEach(({ sprite, delayMs }) => playGlint(this.scene, sprite, delayMs));
   }
 
   /** null 이면 숨긴다. 글자 크기가 바뀌므로 그린 뒤에 place 를 부른다. */
@@ -273,9 +242,7 @@ export class GradeLetter {
       middleXPx + directionX * this.bandHalfWidthPx,
       middleYPx + directionY * this.bandHalfWidthPx,
     );
-    gradient.addColorStop(0, rgba(BAND_COLOR, 0));
-    gradient.addColorStop(0.5, rgba(BAND_COLOR, BAND_ALPHA));
-    gradient.addColorStop(1, rgba(BAND_COLOR, 0));
+    addSheenBandStops(gradient);
     // 글자 모양 안쪽만 띠 색이 되게 합성한다. 띠 좌표는 Text 가 글자를 그릴 때처럼 해상도와 여백 안쪽 기준이다.
     const { canvas, context } = this.sheen;
     const { resolution } = this.sheen.style;
