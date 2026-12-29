@@ -3,7 +3,7 @@ import type { LaneCount } from '../../../src/rhythm/types.js';
 import type { DifficultyLimits } from './calibration.js';
 import { isLow, isMelodic } from './stageSound.js';
 import type { Picked } from './stageSpotlight.js';
-import { hasRoom } from './stageWindow.js';
+import { hasRoomForPress } from './stageWindow.js';
 
 // Preserve a driving subdivision through bar and phrase boundaries. Compare
 // measured attacks on both sides, without imposing a length on the run.
@@ -68,7 +68,7 @@ export function driveExpert(
   for (const { s } of candidates.toSorted((a, b) => b.weight - a.weight)) {
     if (
       times.some((t) => getDistance(t, s.timeMs) < limits.minGapMs) ||
-      !hasRoom(times, s.timeMs, cap)
+      !hasRoomForPress(times, s.timeMs, 'expert', cap)
     )
       continue;
     played.push(s);

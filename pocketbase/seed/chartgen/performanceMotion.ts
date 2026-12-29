@@ -1,3 +1,4 @@
+import { hasElapsed } from '../../../src/time.js';
 import { requireDefined } from '../../../src/invariant.js';
 import { clamp, getDistance } from '../../../src/range.js';
 import type { Note } from '../../../src/rhythm/types.js';
@@ -325,7 +326,7 @@ function learnFingerPairs(steps: readonly Stroke[], locked: ReadonlySet<Stroke>)
       continue;
     const k = pair(laneOf(a), laneOf(b));
     if (laneOf(a) === laneOf(b)) continue;
-    if (b.timeMs - a.timeMs >= 180) {
+    if (hasElapsed(a.timeMs, b.timeMs, 180)) {
       unhurried++;
       if (side(laneOf(a)) === side(laneOf(b))) sameHand++;
     }
@@ -520,7 +521,7 @@ export function choreograph(
           kind,
           lanes,
           timesMs: group.map((n) => n.timeMs),
-          fromMs: isCopy || isMirror ? (source?.timesMs[0] ?? null) : null,
+          fromMs: isCopy || isMirror ? (source.timesMs[0] ?? null) : null,
         };
       }
     }

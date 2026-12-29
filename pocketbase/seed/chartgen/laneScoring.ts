@@ -1,3 +1,4 @@
+import { hasElapsed } from '../../../src/time.js';
 import { requireDefined } from '../../../src/invariant.js';
 import { getDistance, getFraction } from '../../../src/range.js';
 import { getLanes } from '../../../src/rhythm/lanes.js';
@@ -182,7 +183,7 @@ export function createLaneScorer(
     const older = notes[index - 2];
     const olderPlacement = state.placements[index - 2];
     const isFastAfterPrevious =
-      previous !== undefined && timeMs - previous.event.timeMs < crowdedGapMs;
+      previous !== undefined && !hasElapsed(previous.event.timeMs, timeMs, crowdedGapMs);
     const isSameHandTriple =
       placement.length === 1 &&
       previousPlacement?.length === 1 &&
@@ -190,7 +191,7 @@ export function createLaneScorer(
       previous !== undefined &&
       older !== undefined &&
       isFastAfterPrevious &&
-      previous.event.timeMs - older.event.timeMs < crowdedGapMs &&
+      !hasElapsed(older.event.timeMs, previous.event.timeMs, crowdedGapMs) &&
       [...placement, ...previousPlacement, ...olderPlacement].every(
         (lane) => handOf(lane) !== 'center' && handOf(lane) === handOf(primaryLane),
       );
@@ -255,7 +256,7 @@ export function createLaneScorer(
       .slice(1)
       .map((lanesOfNote, slot) =>
         lanesOfNote.length === 1 && staircaseLanes[slot]?.length === 1
-          ? (lanesOfNote[0] ?? 0) - (staircaseLanes[slot]?.[0] ?? 0)
+          ? (lanesOfNote[0] ?? 0) - (staircaseLanes[slot][0] ?? 0)
           : 0,
       );
     const isLongStaircase =
@@ -347,10 +348,7 @@ export function createLaneScorer(
     });
     const isOneHandRun =
       isFullRun &&
-      runLanes.every(
-        (lane) =>
-          lane !== undefined && handOf(lane) !== 'center' && handOf(lane) === handOf(primaryLane),
-      );
+      runLanes.every((lane) => handOf(lane) !== 'center' && handOf(lane) === handOf(primaryLane));
     const preference =
       (isRepeatedLane ? 1 : 0) +
       (isTrill && (!hasMotion || motion[index]?.cycle === 'incidental') ? 1 : 0) +
@@ -392,7 +390,7 @@ export function createLaneScorer(
         isSingle &&
         previousLane !== undefined &&
         previous !== undefined &&
-        timeMs - previous.event.timeMs < 180 &&
+        !hasElapsed(previous.event.timeMs, timeMs, 180) &&
         handOf(primaryLane) === handOf(previousLane);
       const isLoop =
         target.cycle === 'incidental' &&

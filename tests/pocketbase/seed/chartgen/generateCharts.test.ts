@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   lstat,
@@ -13,11 +14,13 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   CHARTGEN_VERSION,
   generateSeedCharts,
 } from '../../../../pocketbase/seed/chartgen/generateCharts.js';
+import { beforeRest, readTexture } from '../../../../pocketbase/seed/chartgen/stageTexture.js';
 import { generateStage } from '../../../../pocketbase/seed/chartgen/stageGenerator.js';
 import { loadSeedManifest } from '../../../../pocketbase/seed/seedManifest.js';
 import { parseChart } from '../../../../src/data/chartSchema.js';
@@ -721,6 +724,30 @@ afterEach(async () => {
 });
 
 describe('musical arrangements', () => {
+  it('stops only the fading stem and translates the audio clock once', () => {
+    const texture = {
+      startMs: 0,
+      hopMs: 90,
+      frames: [[0, 0, 0, 0, 0, 0]],
+      rests: {
+        vocal: [],
+        melody: [
+          [0, 940],
+          [1450, 1590],
+        ],
+        bass: [[860, 1300]],
+      },
+    };
+    const limit = beforeRest(readTexture({ stageExpression: { texture } }), 100);
+    expect(limit('melody', 1000, 2030)).toBe(1550);
+    expect(limit('melody', 1000, 1300)).toBe(1300);
+    expect(limit('vocal', 1000, 2050)).toBe(2050);
+    expect(limit('bass', 1000, 1880)).toBe(1000);
+    expect(beforeRest(undefined, 100)('melody', 1000, 2030)).toBe(2030);
+    texture.rests.melody.reverse();
+    expect(() => readTexture({ stageExpression: { texture } })).toThrow();
+  });
+
   function stageOptions(folder: string) {
     return {
       data: join(rootPath, 'data'),
@@ -731,6 +758,309 @@ describe('musical arrangements', () => {
       songs: ['songB'],
     };
   }
+
+  function shiftedAttacks() {
+    const frontsMs = featureOnsets().map((x) => x.timeMs - 12);
+    return {
+      version: 'stem-windows-3',
+      songKey: 'songB',
+      sha256: 'sha-songB',
+      audioToVideoOffsetMs: AUDIO_TO_VIDEO_OFFSET_MS,
+      rangeMs: {
+        startMs: -AUDIO_TO_VIDEO_OFFSET_MS,
+        endMs: 30000 - AUDIO_TO_VIDEO_OFFSET_MS,
+      },
+      joints: frontsMs.map((atMs) => ({
+        atMs,
+        power: 1,
+      })),
+      frontsMs,
+      entries: [],
+      parts: {
+        drums: frontsMs.map((atMs) => ({
+          atMs,
+          power: 1,
+          presence: 1,
+        })),
+        vocals: [],
+        other: [],
+        bass: [],
+      },
+    };
+  }
+
+  it('moves the played onset toward the stem front and translates the audio clock once', async () => {
+    const stemWindows = join(rootPath, 'windows');
+    await mkdir(stemWindows);
+    const wave = shiftedAttacks();
+    await writeEnvelope('songB', Array<number>(3000).fill(1.5));
+    await writeFile(join(stemWindows, 'songB.json'), JSON.stringify(wave));
+    const options = {
+      ...stageOptions('window-arrangement'),
+      stemWindows,
+    };
+    await generateStage(options);
+    const report = parseJson(await readFile(join(options.out, 'songB/stage.json'), 'utf8'));
+    if (!isRecord(report) || !Array.isArray(report['charts'])) throw new Error('Missing stem pass');
+    expect(report['version']).toBe('rhythm-30');
+    expect(report['charts']).toHaveLength(12);
+    let changed = 0;
+    for (const k of LANE_COUNTS)
+      for (const d of DIFFICULTIES) {
+        const raw = parseJson(
+          await readFile(
+            join(options.out, 'stage-charts/songB/charts/' + String(k) + 'k-' + d + '.json'),
+            'utf8',
+          ),
+        );
+        const chart = parseChart(
+          raw,
+          {
+            id: 'songB',
+            gameStartMs: 0,
+            gameEndMs: 30000,
+          },
+          d,
+          k,
+        );
+        expect(chart.offsetMs).toBe(0);
+        for (const n of chart.notes) {
+          const error = Math.min(
+            ...wave.frontsMs.map((t) => getDistance(t + AUDIO_TO_VIDEO_OFFSET_MS, n.timeMs)),
+          );
+          if (error <= 3) changed++;
+          expect(error).toBeLessThanOrEqual(40);
+        }
+      }
+    expect(changed).toBeGreaterThan(20);
+  });
+
+  function runStageCommand(folder: string) {
+    const { data, features, calibration, envelopes, out, songs } = stageOptions(folder);
+    return promisify(execFile)(process.execPath, [
+      '--import',
+      './pocketbase/seed/resolveTsImports.mjs',
+      'pocketbase/seed/chartgen/stageGenerator.ts',
+      ...['--data', data, '--features', features, '--calibration', calibration],
+      ...['--envelopes', envelopes, '--out', out, ...songs],
+    ]);
+  }
+
+  it('reads stem windows beside the features by default and stops when they are missing', async () => {
+    await writeEnvelope('songB', Array<number>(3000).fill(1.5));
+    await expect(runStageCommand('without-windows')).rejects.toMatchObject({
+      stderr: expect.stringContaining(join(rootPath, 'windows', 'songB.json')) as string,
+    });
+    await expect(
+      lstat(join(rootPath, 'without-windows/stage-charts/manifest.json')),
+    ).rejects.toMatchObject({ code: 'ENOENT' });
+
+    await mkdir(join(rootPath, 'windows'));
+    await writeFile(join(rootPath, 'windows', 'songB.json'), JSON.stringify(shiftedAttacks()));
+    await runStageCommand('default-windows');
+    const report = parseJson(
+      await readFile(join(rootPath, 'default-windows/songB/stage.json'), 'utf8'),
+    );
+    expect(report).toMatchObject({ version: 'rhythm-30' });
+  });
+
+  it('keeps the original clock when a stem would pull each lane off an existing master attack', async () => {
+    const options = stageOptions('plain');
+    const stemWindows = join(rootPath, 'master');
+    await mkdir(stemWindows);
+    await writeEnvelope('songB', Array<number>(3000).fill(1.5));
+    await generateStage(options);
+    const first = new Set<number>();
+    for (const k of LANE_COUNTS)
+      for (const d of DIFFICULTIES) {
+        const file = 'stage-charts/songB/charts/' + String(k) + 'k-' + d + '.json';
+        const chart = parseChart(
+          parseJson(await readFile(join(options.out, file), 'utf8')),
+          {
+            id: 'songB',
+            gameStartMs: 0,
+            gameEndMs: 30000,
+          },
+          d,
+          k,
+        );
+        chart.notes.forEach((n) => first.add(n.timeMs));
+      }
+    const originalMs = [...first].sort((a, b) => a - b);
+    await writeFile(
+      join(stemWindows, 'songB.json'),
+      JSON.stringify({
+        ...shiftedAttacks(),
+        originalMs,
+      }),
+    );
+    const guarded = {
+      ...stageOptions('master-guarded'),
+      stemWindows,
+    };
+    await generateStage(guarded);
+    for (const k of LANE_COUNTS)
+      for (const d of DIFFICULTIES) {
+        const file = 'stage-charts/songB/charts/' + String(k) + 'k-' + d + '.json';
+        expect(await readFile(join(guarded.out, file), 'utf8')).toBe(
+          await readFile(join(options.out, file), 'utf8'),
+        );
+      }
+  });
+
+  it('rejects a wrong song, source, clock, range or out-of-order stem file before publication', async () => {
+    const stemWindows = join(rootPath, 'windows');
+    await mkdir(stemWindows);
+    const wave = shiftedAttacks();
+    await writeEnvelope('songB', Array<number>(3000).fill(1.5));
+    for (const [i, wrong] of [
+      { songKey: 'songA' },
+      { sha256: 'sha-songA' },
+      { audioToVideoOffsetMs: 0 },
+      {
+        rangeMs: {
+          ...wave.rangeMs,
+          startMs: 0,
+        },
+      },
+      { frontsMs: wave.frontsMs.toReversed() },
+      { originalMs: [410, 307] },
+      { originalMs: [] },
+      {
+        parts: {
+          ...wave.parts,
+          drums: wave.parts.drums.toReversed(),
+        },
+      },
+    ].entries()) {
+      const options = {
+        ...stageOptions('bad-window-' + String(i)),
+        stemWindows,
+      };
+      await writeFile(
+        join(stemWindows, 'songB.json'),
+        JSON.stringify({
+          ...wave,
+          ...wrong,
+        }),
+      );
+      await expect(generateStage(options)).rejects.toThrow();
+      await expect(lstat(join(options.out, 'stage-charts/manifest.json'))).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+    }
+  });
+
+  it('rejects an unresolved run of identical pulses before writing the release manifest', async () => {
+    const options = stageOptions('strict-repetition');
+    const onsets = Array.from({ length: 14 }, (_, i) => ({
+      layer: 'kick',
+      timeMs: 1010 + i * 500,
+      strength: 1,
+      pitchMidi: null,
+      sustainMs: 0,
+    }));
+    await writeFile(
+      join(options.features, 'songB.json'),
+      JSON.stringify(
+        analysisJson({
+          ...featuresJson('songB', 0, []),
+          onsets,
+          mixAttacksMs: onsets.map((n) => n.timeMs),
+        }),
+      ),
+    );
+    await writeEnvelope('songB', Array<number>(3000).fill(1.5));
+    await expect(
+      generateStage({
+        ...options,
+        isCheckingPatterns: true,
+      }),
+    ).rejects.toThrow('Pattern budget exceeded');
+    await expect(lstat(join(options.out, 'stage-charts/manifest.json'))).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+  });
+
+  it('compares neighboring songs and counts mirrored six-onset passages against the smaller chart', async () => {
+    const onsets = Array.from({ length: 90 }, (_, i) => ({
+      layer: i % 3 === 0 ? 'kick' : 'melody',
+      timeMs:
+        1010 +
+        Math.floor(i / 3) * 875 +
+        requireDefined([0, 250, 625][i % 3], 'Missing subdivision'),
+      strength: 0.86 + 0.06 * (i % 3),
+      pitchMidi: i % 3 === 0 ? null : 54 + (i % 9),
+      sustainMs: 0,
+    }));
+    const options = {
+      ...stageOptions('catalog'),
+      songs: ['songB', 'songA'],
+    };
+    for (const songKey of options.songs) {
+      const features = analysisJson({
+        ...featuresJson(songKey, 0, []),
+        onsets,
+        mixAttacksMs: onsets.map((n) => n.timeMs),
+      });
+      await writeFile(join(options.features, songKey + '.json'), JSON.stringify(features));
+      await writeEnvelope(songKey, Array<number>(3000).fill(1.5));
+    }
+    await generateStage(options);
+    const words = async (songKey: string) => {
+      const file = join(options.out, 'stage-charts', songKey, 'charts/6k-hard.json');
+      const chart = parseChart(
+        parseJson(await readFile(file, 'utf8')),
+        {
+          id: songKey,
+          gameStartMs: 0,
+          gameEndMs: 30000,
+        },
+        'hard',
+        6,
+      );
+      const groups = new Map<number, number[]>();
+      for (const n of chart.notes) {
+        const keys = groups.get(n.timeMs) ?? [];
+        groups.set(n.timeMs, [...keys, n.lane]);
+      }
+      const rows = Array.from(groups.values());
+      expect(rows.length).toBeGreaterThan(30);
+      const forward = rows.map((keys) => keys.join('')).join('/');
+      const reverse = rows
+        .map((keys) =>
+          keys
+            .map((key) => 5 - key)
+            .reverse()
+            .join(''),
+        )
+        .join('/');
+      return rows.slice(5).map(
+        (_, i) =>
+          [forward, reverse]
+            .map((line) =>
+              line
+                .split('/')
+                .slice(i, i + 6)
+                .join('/'),
+            )
+            .sort()[0],
+      );
+    };
+    const a = await words('songA'),
+      b = await words('songB');
+    const limit = Math.min(a.length, b.length);
+    const rest = a.slice();
+    let shared = 0;
+    for (const key of b) {
+      const index = rest.indexOf(key);
+      if (index < 0) continue;
+      shared++;
+      rest.splice(index, 1);
+    }
+    expect(shared * 10).toBeLessThanOrEqual(limit);
+    expect(10 * (b.length - new Set(b).size)).toBeLessThanOrEqual(b.length);
+  });
 
   it('builds twelve charts from the manifest, detections and envelope alone', async () => {
     const first = stageOptions('arranged');
@@ -747,7 +1077,7 @@ describe('musical arrangements', () => {
     const report = await identical('songB/stage.json');
     await identical('stage-charts/manifest.json');
     if (!isRecord(report) || !Array.isArray(report['charts'])) throw new Error('Missing stage');
-    expect(report['version']).toBe('rhythm-18');
+    expect(report['version']).toBe('rhythm-29');
     const charts: readonly unknown[] = report['charts'];
     expect(charts).toHaveLength(12);
     for (const count of LANE_COUNTS) {
@@ -760,6 +1090,8 @@ describe('musical arrangements', () => {
           'stage-charts/songB/charts/' + String(count) + 'k-' + difficulty + '.json',
         );
         expect(output).toEqual(row['chart']);
+        const center = row['centerLeft'];
+        if (!Array.isArray(center)) throw new Error('Missing centre guide');
         const chart = parseChart(
           output,
           {
@@ -772,6 +1104,36 @@ describe('musical arrangements', () => {
         );
         expect(chart.offsetMs).toBe(0);
         expect(chart.notes.length).toBeGreaterThan(0);
+        expect(new Set(chart.notes.map((n) => n.timeMs)).size).toBe(row['hits']);
+        const review = row['accentReview'];
+        if (!isRecord(review) || !Array.isArray(review['drafted']))
+          throw new Error('Missing accent review');
+        const planned = review['drafted'];
+        const beforeRecovery = review['beforeRecovery'];
+        if (!Array.isArray(beforeRecovery)) throw new Error('Missing recorded hand changes');
+        expect(beforeRecovery.length).toBe(review['reassignedTaps']);
+        expect(beforeRecovery).toEqual([]);
+        const counts = new Map<number, number>();
+        for (const note of chart.notes) {
+          const countAtTime = counts.get(note.timeMs) ?? 0;
+          counts.set(note.timeMs, countAtTime + 1);
+        }
+        const strokes = Array.from(counts);
+        const dyads = strokes.filter(([, size]) => size === 2);
+        expect(dyads.every(([time]) => planned.includes(time))).toBe(true);
+        expect(dyads.length).toBe(review['retained']);
+        expect(strokes.filter(([, size]) => size > 2).length).toBe(review['peaks']);
+        expect(dyads.length * Number(review['guideHeads'])).toBeLessThanOrEqual(
+          planned.length * strokes.length,
+        );
+
+        const guide: readonly unknown[] = center;
+        expect(new Set(guide).size).toBe(guide.length);
+        expect(
+          guide.every(
+            (t) => count === 5 && chart.notes.some((n) => n.timeMs === t && n.lane === 2),
+          ),
+        ).toBe(true);
         expect(
           chart.notes.every(
             (n) =>
@@ -784,6 +1146,1117 @@ describe('musical arrangements', () => {
     }
     await expect(generateStage(first)).rejects.toMatchObject({ code: 'EEXIST' });
   });
+  it.each([
+    [570, 777],
+    [580, 780],
+    [590, 800],
+    [559, 800],
+    [630, 818],
+  ])(
+    'uses the confirmed mix attack at %i ms within two frames before adding the video offset',
+    async (mix, expected) => {
+      const options = stageOptions('aligned');
+      const input = analysisJson({
+        ...featuresJson('songB', AUDIO_TO_VIDEO_OFFSET_MS, []),
+        onsets: [
+          {
+            layer: 'kick',
+            timeMs: 600,
+            strength: 1,
+            pitchMidi: null,
+            sustainMs: 0,
+          },
+        ],
+        mixAttacksMs: [mix],
+      });
+      await writeFile(join(options.features, 'songB.json'), JSON.stringify(input));
+      await writeEnvelope('songB', Array<number>(3000).fill(1.5));
+      await generateStage(options);
+      const chart = parseChart(
+        parseJson(
+          await readFile(join(options.out, 'stage-charts/songB/charts/4k-expert.json'), 'utf8'),
+        ),
+        {
+          id: 'songB',
+          gameStartMs: 0,
+          gameEndMs: 30000,
+        },
+        'expert',
+        4,
+      );
+      expect(chart.notes.map((n) => n.timeMs)).toEqual([expected]);
+    },
+  );
+  it('combines a returning vocal with a drum, leaving a free hand and keeping the video offset', async () => {
+    const options = stageOptions('expression');
+    const input = {
+      ...analysisJson({
+        ...featuresJson('songB', AUDIO_TO_VIDEO_OFFSET_MS, []),
+        onsets: [1010, 1510, 2010, 3010].map((timeMs) => ({
+          layer: 'kick',
+          timeMs,
+          strength: 1,
+          pitchMidi: null,
+          sustainMs: 0,
+        })),
+      }),
+      stageExpression: {
+        startMs: 0,
+        hopMs: 1000,
+        intensity: [0.4, 0.9, 0.8, 0.6],
+        vocals: [
+          {
+            atMs: 1014,
+            durationMs: 850,
+            pitch: 66,
+            entry: true,
+            db: -4,
+            confidence: 0.87,
+          },
+          {
+            atMs: 2510,
+            durationMs: 120,
+            pitch: 69,
+            entry: true,
+            db: -5,
+            confidence: 0.72,
+          },
+        ],
+      },
+    };
+    const file = join(options.features, 'songB.json');
+    await writeFile(file, JSON.stringify(input));
+    await writeEnvelope('songB', Array<number>(3000).fill(1.5));
+    await generateStage(options);
+    for (const count of LANE_COUNTS) {
+      const chart = parseChart(
+        parseJson(
+          await readFile(
+            join(options.out, 'stage-charts/songB/charts/' + String(count) + 'k-expert.json'),
+            'utf8',
+          ),
+        ),
+        {
+          id: 'songB',
+          gameStartMs: 0,
+          gameEndMs: 30000,
+        },
+        'expert',
+        count,
+      );
+      const attack = chart.notes.filter((n) => n.timeMs === 1210);
+      expect(attack).toHaveLength(2);
+      expect(attack.filter((n) => n.type === 'hold')).toHaveLength(1);
+      expect(chart.notes.some((n) => n.timeMs === 1710)).toBe(true);
+      expect(chart.notes.filter((n) => n.timeMs === 2710)).toHaveLength(1);
+    }
+    input.stageExpression.intensity[1] = 1.1;
+    await writeFile(file, JSON.stringify(input));
+    await expect(generateStage(stageOptions('bad-expression'))).rejects.toThrow();
+  });
+
+  async function playPhrase(
+    name: string,
+    onsets: FeatureOnsetJson[],
+    voicings: { firstMs: number; lastMs: number; width: number }[] = [],
+    texture?: {
+      startMs: number;
+      hopMs: number;
+      frames: number[][];
+      directions?: { fromMs: number; part: string; shape: string }[];
+    },
+    peaks: readonly number[] = [],
+  ) {
+    const options = stageOptions(name);
+    const input = {
+      ...analysisJson({
+        songKey: 'songB',
+        audioToVideoOffsetMs: AUDIO_TO_VIDEO_OFFSET_MS,
+        beats: Array.from({ length: 33 }, (_, i) => ({
+          timeMs: 1010 + i * 500,
+          isDownbeat: i % 4 === 0,
+        })),
+        onsets,
+        mixAttacksMs: Array.from(new Set(onsets.map((x) => x.timeMs))).sort((a, b) => a - b),
+      }),
+      stageExpression: {
+        startMs: 0,
+        hopMs: 1000,
+        intensity: Array<number>(30).fill(0.96),
+        vocals: [],
+        parts: [],
+        voicings,
+        texture,
+      },
+    };
+    const envelope = Array<number>(3000).fill(1.5);
+    peaks.forEach((t) => (envelope[Math.round(t / ENVELOPE_HOP_MS)] = 3.2));
+    await writeEnvelope('songB', envelope);
+    await writeFile(join(options.features, 'songB.json'), JSON.stringify(input));
+    await generateStage(options);
+    return async (k: (typeof LANE_COUNTS)[number], d: (typeof DIFFICULTIES)[number]) =>
+      parseChart(
+        parseJson(
+          await readFile(
+            join(options.out, 'stage-charts/songB/charts/' + String(k) + 'k-' + d + '.json'),
+            'utf8',
+          ),
+        ),
+        {
+          id: 'songB',
+          gameStartMs: 0,
+          gameEndMs: 30000,
+        },
+        d,
+        k,
+      );
+  }
+
+  function texture(level: number) {
+    return {
+      startMs: 0,
+      hopMs: 100,
+      frames: Array.from({ length: 240 }, () => [0.65, 0.6, 0.51, 0.45, level, 0.2]),
+    };
+  }
+
+  it.each([
+    [664, 864],
+    [600, 800],
+  ])(
+    'uses the audible onset of a grouped event unless the mix confirms its existing time at %i',
+    async (mix, expected) => {
+      const options = stageOptions('quiet-layer');
+      const raw = analysisJson({
+        ...featuresJson('songB', AUDIO_TO_VIDEO_OFFSET_MS, []),
+        onsets: [
+          {
+            timeMs: 600,
+            layer: 'kick',
+            strength: 0.41,
+            audibilityDb: -42,
+            pitchMidi: null,
+            sustainMs: 0,
+          },
+          {
+            timeMs: 664,
+            layer: 'melody',
+            strength: 0.94,
+            audibilityDb: -4,
+            pitchMidi: 64,
+            sustainMs: 0,
+          },
+        ],
+        mixAttacksMs: [mix],
+      });
+      const input = {
+        ...raw,
+        events: raw.events.map((e) => ({
+          ...e,
+          groupId: 0,
+        })),
+        stageExpression: {
+          startMs: 0,
+          hopMs: 1000,
+          intensity: [0.9],
+          vocals: [],
+          texture: texture(0.8),
+        },
+      };
+      await writeEnvelope('songB', Array<number>(3000).fill(1.5));
+      await writeFile(join(options.features, 'songB.json'), JSON.stringify(input));
+      await generateStage(options);
+      const chart = parseChart(
+        parseJson(
+          await readFile(join(options.out, 'stage-charts/songB/charts/4k-expert.json'), 'utf8'),
+        ),
+        {
+          id: 'songB',
+          gameStartMs: 0,
+          gameEndMs: 30000,
+        },
+        'expert',
+        4,
+      );
+      expect(chart.notes.map((n) => n.timeMs)).toEqual([expected]);
+    },
+  );
+
+  it('passes a measured pair of intervals between hands while keeping the response gap', async () => {
+    const entries = Array.from({ length: 14 }, (_, i) => {
+      const start = 1010 + i * 1750;
+      const gap = i % 2 === 0 ? 500 : 750;
+      const times = [start, start + 250, start + 250 + gap, start + 500 + gap];
+      const sign = i % 3 === 1 ? -1 : 1;
+      const notes = times.map((timeMs, j) => ({
+        layer: j < 2 ? 'melody' : 'vocal',
+        timeMs,
+        strength: j % 2 ? 0.91 : 0.99,
+        source: 'basicPitch',
+        pitchMidi: 54 + (i % 4) + (j % 2) * sign * 2 + Number(j >= 2) * 7,
+        sustainMs: 0,
+      }));
+      return {
+        times,
+        sign,
+        notes,
+      };
+    });
+    const onsets: FeatureOnsetJson[] = entries.flatMap((row, i) => [
+      ...row.notes,
+      {
+        timeMs: requireDefined(row.times[0], 'Missing phrase') + (i % 3 === 0 ? 1500 : 1375),
+        layer: i % 2 === 1 ? 'kick' : 'snare',
+        strength: 0.84,
+        pitchMidi: null,
+        sustainMs: 0,
+      },
+    ]);
+    const play = await playPhrase('handed-answer', onsets, [], texture(0.6));
+    let answered = 0;
+    for (const k of LANE_COUNTS) {
+      const chart = await play(k, 'expert');
+      expect(
+        chart.notes.every((n) =>
+          onsets.some((m) => getDistance(m.timeMs + AUDIO_TO_VIDEO_OFFSET_MS, n.timeMs) <= 20),
+        ),
+      ).toBe(true);
+      for (const { times, sign } of entries) {
+        const lanes = times.map(
+          (t) =>
+            chart.notes.find((n) => getDistance(n.timeMs, t + AUDIO_TO_VIDEO_OFFSET_MS) <= 20)
+              ?.lane,
+        );
+        const [a, b, c, d] = lanes;
+        if (a === undefined || b === undefined || c === undefined || d === undefined) continue;
+        const side = (l: number) => Math.sign(2 * l - k + 1);
+        if (side(a) * side(c) >= 0 || side(a) !== side(b) || side(c) !== side(d)) continue;
+        if ((b - a) * sign > 0 && (d - c) * sign > 0) answered++;
+      }
+    }
+    expect(answered).toBeGreaterThan(0);
+  });
+
+  it('keeps a five-onset trill on an audible alternating line in each expert layout', async () => {
+    const times = Array.from({ length: 56 }, (_, i) => 1010 + i * 250);
+    const chart = await playPhrase(
+      'trill-answer',
+      times.map((timeMs, i) => ({
+        timeMs,
+        layer: i % 2 === 0 ? 'melody' : 'vocal',
+        pitchMidi: i % 2 === 0 ? 56 : 70,
+        strength: i % 2 === 0 ? 0.85 : 1,
+        sustainMs: 0,
+        isAccent: i % 4 === 0,
+      })),
+      [],
+      texture(0.72),
+    );
+    for (const k of LANE_COUNTS) {
+      const { notes } = await chart(k, 'expert');
+      expect(
+        notes.every((n) =>
+          times.some((t) => getDistance(n.timeMs, t + AUDIO_TO_VIDEO_OFFSET_MS) <= 2),
+        ),
+      ).toBe(true);
+      const trills = notes.filter((n, i) => {
+        const b = notes[i + 1];
+        if (!b || n.lane === b.lane || i + 4 >= notes.length) return false;
+        return notes
+          .slice(i, i + 5)
+          .every(
+            (q, j) =>
+              q.lane === (j % 2 === 0 ? n.lane : b.lane) &&
+              getDistance(q.timeMs, n.timeMs + j * 250) <= 2,
+          );
+      });
+      expect(trills.length).toBeGreaterThan(0);
+    }
+  });
+
+  it('assigns the two parts of a returning line to opposite hands without changing the attacks', async () => {
+    const starts = Array.from({ length: 32 }, (_, i) => ({
+      timeMs: 1010 + i * 500,
+      layer: i % 3 === 1 ? 'kick' : 'vocal',
+      strength: 0.92,
+      pitchMidi: i % 3 === 1 ? null : 66 + (i % 2),
+      sustainMs: 0,
+      isAccent: i % 4 === 0,
+      source: i % 3 === 1 ? 'stemOnset' : 'basicPitch',
+    }));
+    const get = await playPhrase('hands', starts, [], texture(0.8));
+    const times = starts.map((q) => q.timeMs + AUDIO_TO_VIDEO_OFFSET_MS);
+    for (const k of LANE_COUNTS) {
+      const { notes } = await get(k, 'expert');
+      expect(notes.every((n) => times.includes(n.timeMs))).toBe(true);
+      const side = (t: number) => {
+        const note = notes.find((n) => n.timeMs === t);
+        return note ? Math.sign(2 * note.lane - k + 1) : 0;
+      };
+      const onsets = new Set(notes.map((n) => n.timeMs));
+      const phrases = times.filter(
+        (t, i) => i % 3 === 0 && [t, t + 500, t + 1000].every((ms) => onsets.has(ms)),
+      );
+      expect(phrases.length).toBeGreaterThanOrEqual(5);
+      const resolved = phrases.filter(
+        (t) => side(t) * side(t + 500) < 0 && side(t) === side(t + 1000),
+      );
+      expect(resolved.length).toBeGreaterThan(phrases.length / 2);
+    }
+  });
+
+  it('leaves out wide strikes on a flat three-part pulse in every layout', async () => {
+    const times = Array.from({ length: 32 }, (_, i) => 1010 + i * 500);
+    const chart = await playPhrase(
+      'ensemble-rests',
+      times.flatMap((timeMs) =>
+        ['vocal', 'bass', 'kick'].map((layer, i) => ({
+          layer,
+          timeMs,
+          pitchMidi: layer === 'kick' ? null : 66 - i * 15,
+          strength: 1,
+          sustainMs: 0,
+          isAccent: true,
+        })),
+      ),
+      [],
+      texture(0.92),
+    );
+    for (const k of LANE_COUNTS) {
+      for (const difficulty of DIFFICULTIES) {
+        const { notes } = await chart(k, difficulty);
+        const widths = times.map(
+          (t) =>
+            notes.filter((n) => getDistance(n.timeMs, t + AUDIO_TO_VIDEO_OFFSET_MS) <= 2).length,
+        );
+        expect(Math.max(...widths)).toBeLessThanOrEqual(2);
+        if (difficulty === 'expert')
+          expect(widths.filter((n) => n > 0).length).toBeGreaterThanOrEqual(26);
+      }
+    }
+  });
+
+  it.each([5010, 11010])(
+    'moves the only wide strike with the measured peak at %i',
+    async (accentMs) => {
+      const times = Array.from({ length: 32 }, (_, i) => 1010 + i * 500);
+      const source = times.flatMap((timeMs) =>
+        ['vocal', 'bass', 'kick'].map((layer, i) => ({
+          layer,
+          timeMs,
+          pitchMidi: layer === 'kick' ? null : 66 - 15 * i,
+          strength: 1,
+          sustainMs: 0,
+          isAccent: true,
+        })),
+      );
+      const chart = await playPhrase('peak-' + String(accentMs), source, [], texture(0.92), [
+        accentMs,
+      ]);
+      for (const k of LANE_COUNTS) {
+        for (const d of DIFFICULTIES) {
+          const { notes } = await chart(k, d);
+          const peaks = Array.from(new Set(notes.map((n) => n.timeMs))).filter(
+            (t) => notes.filter((n) => n.timeMs === t).length >= 3,
+          );
+          expect(peaks).toEqual(
+            d === 'expert' || d === 'hard' ? [accentMs + AUDIO_TO_VIDEO_OFFSET_MS] : [],
+          );
+        }
+      }
+    },
+  );
+
+  it('lets two distinct measured voices overlap and checks each release in Expert', async () => {
+    const onsetMs = 7010;
+    const starts = Array.from({ length: 32 }, (_, i) => 1010 + i * 500).filter(
+      (t) => t !== onsetMs + 1000,
+    );
+    const attacks = starts.map((timeMs) => ({
+      timeMs,
+      source: 'basicPitch',
+      layer: timeMs === onsetMs ? 'vocal' : 'melody',
+      pitchMidi: timeMs === onsetMs ? 67 : 54,
+      strength: 0.95,
+      isAccent: true,
+      sustainMs: timeMs === onsetMs || timeMs === onsetMs + 500 ? 800 : 0,
+    }));
+    const line = await playPhrase('overlapping-voices', attacks, [], texture(0.86));
+    const dry = await playPhrase(
+      'short-second-voice',
+      attacks.map((q) =>
+        q.timeMs === onsetMs + 500
+          ? {
+              ...q,
+              sustainMs: 0,
+            }
+          : q,
+      ),
+      [],
+      texture(0.86),
+    );
+    for (const k of LANE_COUNTS) {
+      for (const d of DIFFICULTIES) {
+        const { notes } = await line(k, d);
+        const held = notes.filter((n) => n.type === 'hold');
+        const first = held.find((h) => h.timeMs === onsetMs + AUDIO_TO_VIDEO_OFFSET_MS);
+        const second = held.find((h) => h.timeMs === onsetMs + 500 + AUDIO_TO_VIDEO_OFFSET_MS);
+        const hasOverlap = held.some((a) =>
+          held.some((b) => a.timeMs < b.timeMs && b.timeMs < a.endTimeMs),
+        );
+        expect(hasOverlap).toBe(d === 'expert');
+        if (d === 'expert') {
+          expect(first && second && (2 * first.lane - k + 1) * (2 * second.lane - k + 1) < 0).toBe(
+            true,
+          );
+          expect(first && second && first.endTimeMs < second.endTimeMs).toBe(true);
+          const control = await dry(k, d);
+          expect(
+            control.notes.some(
+              (n) => n.timeMs === onsetMs + 500 + AUDIO_TO_VIDEO_OFFSET_MS && n.type === 'hold',
+            ),
+          ).toBe(false);
+        }
+      }
+    }
+  });
+
+  it('uses four fingers only for a separated Expert peak with four sounding parts', async () => {
+    const pulse = Array.from({ length: 24 }, (_, i) => 1010 + 500 * i);
+    const parts = pulse.flatMap((timeMs, i) =>
+      (i % 4 === 0 ? ['vocal', 'melody', 'bass', 'kick'] : ['melody']).map((layer, j) => ({
+        layer,
+        timeMs,
+        pitchMidi: layer === 'kick' ? null : 68 - j * 9 + (i % 4),
+        strength: i % 4 === 0 ? 1 : 0.79,
+        sustainMs: 0,
+        isAccent: i % 4 === 0,
+      })),
+    );
+    const peak = await playPhrase('full-peak', parts, [], texture(0.95));
+    const sparse = await playPhrase(
+      'no-bottom',
+      parts.filter((x) => x.layer !== 'bass'),
+      [],
+      texture(0.95),
+    );
+    const soft = await playPhrase('soft-peak', parts, [], texture(0.31));
+    for (const k of LANE_COUNTS)
+      for (const d of DIFFICULTIES) {
+        const chart = await peak(k, d);
+        const grips = pulse.map((t) =>
+          chart.notes.filter((n) => n.timeMs === t + AUDIO_TO_VIDEO_OFFSET_MS),
+        );
+        expect(Math.max(...grips.map((g) => g.length))).toBeLessThanOrEqual(
+          {
+            easy: 1,
+            normal: 2,
+            hard: 3,
+            expert: 4,
+          }[d],
+        );
+        for (const g of grips.filter((x) => x.length === 4)) {
+          expect(g.every((n) => n.type === 'tap')).toBe(true);
+          expect(
+            pulse
+              .filter((_, i) => i % 4 === 0)
+              .some((t) => t + AUDIO_TO_VIDEO_OFFSET_MS === g[0]?.timeMs),
+          ).toBe(true);
+        }
+        if (d === 'expert') {
+          expect(grips.some((x) => x.length === 4)).toBe(true);
+          for (const other of [sparse, soft]) {
+            const notes = (await other(k, d)).notes;
+            expect(
+              pulse.every(
+                (t) => notes.filter((n) => n.timeMs === t + AUDIO_TO_VIDEO_OFFSET_MS).length < 4,
+              ),
+            ).toBe(true);
+          }
+        }
+      }
+  });
+
+  it('keeps a recurring melodic turn on its own attacks and disregards an inaudible cue', async () => {
+    const melody = [56, 58, 60, 58, 56, 58, 60, 58, 56, 58, 60, 58, 56].map((pitchMidi, i) => ({
+      timeMs: 1010 + 250 * i,
+      layer: 'melody',
+      strength: 0.94,
+      pitchMidi,
+      sustainMs: 0,
+    }));
+    const heard = {
+      ...texture(0.54),
+      frames: Array.from({ length: 240 }, () => [0, 0.75, 0, 0, 0.54, 0]),
+    };
+    const natural = await playPhrase('moving-note', melody, [], heard);
+    const missing = await playPhrase('missing-bass', melody, [], {
+      ...heard,
+      directions: [
+        {
+          fromMs: 0,
+          part: 'bass',
+          shape: 'swell',
+        },
+      ],
+    });
+    for (const k of LANE_COUNTS)
+      for (const d of DIFFICULTIES) {
+        const chart = await natural(k, d);
+        expect(chart).toEqual(await missing(k, d));
+        expect(
+          chart.notes.every(
+            (n) =>
+              n.type === 'tap' &&
+              melody.some((m) => n.timeMs === m.timeMs + AUDIO_TO_VIDEO_OFFSET_MS),
+          ),
+        ).toBe(true);
+        if (d !== 'expert') continue;
+        const steps = chart.notes.slice(1).map((n, i) => n.lane - (chart.notes[i]?.lane ?? 0));
+        expect(
+          steps.some(
+            (v, i) => v === 1 && steps[i + 1] === 1 && steps[i + 2] === -1 && steps[i + 3] === -1,
+          ),
+        ).toBe(true);
+      }
+    await expect(playPhrase('invalid-texture', melody, [], texture(1.2))).rejects.toThrow();
+    await expect(
+      playPhrase('unordered', melody, [], {
+        ...heard,
+        directions: [
+          {
+            fromMs: 3100,
+            part: 'melody',
+            shape: 'contour',
+          },
+          {
+            fromMs: 1200,
+            part: 'melody',
+            shape: 'pulse',
+          },
+        ],
+      }),
+    ).rejects.toThrow();
+  });
+
+  it('remembers the voice across an intervening reply on the same timing grid', async () => {
+    const song = (isSame: boolean) =>
+      Array.from({ length: 6 }, (_, i) => {
+        const t = 1010 + 2000 * i;
+        return [
+          {
+            timeMs: t,
+            layer: 'vocal',
+            pitchMidi: 62,
+            strength: 0.96,
+            sustainMs: 0,
+          },
+          {
+            timeMs: t + 500,
+            layer: 'melody',
+            pitchMidi: 50 + i,
+            strength: 0.94,
+            sustainMs: 0,
+          },
+          {
+            timeMs: t + 1000,
+            layer: 'vocal',
+            pitchMidi: isSame ? 62 : 66,
+            strength: 0.96,
+            sustainMs: 0,
+          },
+        ];
+      }).flat();
+    const band = {
+      ...texture(0.68),
+      directions: [
+        {
+          fromMs: 0,
+          part: 'vocal',
+          shape: 'response',
+        },
+      ],
+    };
+    const echoed = await playPhrase('answer-same', song(true), [], band);
+    const raised = await playPhrase('answer-higher', song(false), [], band);
+    for (const count of LANE_COUNTS) {
+      const simple = await echoed(count, 'easy');
+      const voiced = await echoed(count, 'expert');
+      const moving = await raised(count, 'expert');
+      expect(simple.notes.every((n) => n.type === 'tap')).toBe(true);
+      const connected = (notes: typeof voiced.notes, sign: number) => {
+        return song(true)
+          .filter((n) => n.layer === 'melody')
+          .filter((n) => {
+            const center = n.timeMs + AUDIO_TO_VIDEO_OFFSET_MS;
+            const part = (t: number) => notes.find((x) => x.timeMs === t)?.lane;
+            const a = part(center - 500),
+              b = part(center),
+              c = part(center + 500);
+            if (a === undefined || b === undefined || c === undefined) return false;
+            return Math.sign(c - a) === sign && (2 * a - count + 1) * (2 * b - count + 1) < 0;
+          }).length;
+      };
+      expect(connected(voiced.notes, 0)).toBeGreaterThan(0);
+      expect(connected(moving.notes, 1)).toBeGreaterThan(0);
+    }
+  });
+
+  it('keeps an answer playable underneath an audible long tone and requires the sustain', async () => {
+    const song = (sustainMs: number) =>
+      Array.from({ length: 8 }, (_, i) => {
+        const t = 1010 + 2000 * i;
+        return [
+          {
+            timeMs: t,
+            layer: 'vocal',
+            source: 'basicPitch',
+            pitchMidi: 64 + (i % 2),
+            strength: 1,
+            sustainMs,
+            isAccent: true,
+          },
+          {
+            timeMs: t + 500,
+            layer: 'melody',
+            source: 'basicPitch',
+            pitchMidi: 48 + (i % 4),
+            strength: 0.9,
+            sustainMs: 0,
+          },
+          {
+            timeMs: t + 1000,
+            layer: 'kick',
+            pitchMidi: null,
+            strength: 1,
+            sustainMs: 0,
+          },
+        ];
+      }).flat();
+    const band = {
+      ...texture(0.7),
+      directions: [
+        {
+          fromMs: 0,
+          part: 'vocal',
+          shape: 'legato',
+        },
+      ],
+    };
+    const sustained = await playPhrase('legato-enter', song(900), [], band);
+    const plain = await playPhrase('legato-gap', song(0), [], band);
+    for (const k of LANE_COUNTS)
+      for (const d of DIFFICULTIES) {
+        const chart = await sustained(k, d);
+        const free = await plain(k, d);
+        expect(free.notes.every((n) => n.type === 'tap')).toBe(true);
+        let answers = 0;
+        for (const n of chart.notes) {
+          if (n.type !== 'hold') continue;
+          expect(n.endTimeMs - n.timeMs).toBeLessThanOrEqual(1000);
+          for (const other of chart.notes.filter(
+            (x) => x.timeMs > n.timeMs && x.timeMs < n.endTimeMs,
+          )) {
+            expect((2 * n.lane - k + 1) * (2 * other.lane - k + 1)).toBeLessThan(0);
+            answers++;
+          }
+        }
+        if (d === 'easy' || d === 'normal') expect(answers).toBe(0);
+        else expect(answers).toBeGreaterThan(0);
+      }
+  });
+
+  it('keeps narrow melodic handoffs closer than octave responses on the same attacks', async () => {
+    const phrase = (interval: number) =>
+      Array.from({ length: 8 }, (_, i) => ({
+        timeMs: 2260 + 4000 * Math.floor(i / 2) + 750 * (i % 2),
+        isAccent: true,
+        layer: i % 2 ? 'vocal' : 'melody',
+        source: 'basicPitch',
+        pitchMidi: 52 + (i % 3) + (i % 2) * interval,
+        strength: 0.94,
+        sustainMs: 0,
+      })).flatMap((r, j) =>
+        j % 2 === 0
+          ? [r]
+          : [
+              r,
+              {
+                timeMs: r.timeMs + 500,
+                layer: 'hat',
+                strength: 0.47,
+                pitchMidi: null,
+                sustainMs: 0,
+              },
+              {
+                timeMs: r.timeMs + 250,
+                layer: 'hat',
+                strength: 0.42,
+                pitchMidi: null,
+                sustainMs: 0,
+              },
+            ],
+      );
+    const band = {
+      ...texture(0.58),
+      directions: [
+        {
+          fromMs: 0,
+          part: 'melody',
+          shape: 'response',
+        },
+      ],
+    };
+    const close = await playPhrase('near-handoff', phrase(2), [], band);
+    const far = await playPhrase('far-response', phrase(12), [], band);
+    const sparse = await playPhrase(
+      'sparse-reply',
+      phrase(2).filter((n) => n.layer !== 'hat'),
+      [],
+      band,
+    );
+    const easy = await sparse(5, 'easy');
+    expect(
+      easy.notes.every((n) =>
+        phrase(2).some(
+          (x) => x.layer === 'melody' && x.timeMs + AUDIO_TO_VIDEO_OFFSET_MS === n.timeMs,
+        ),
+      ),
+    ).toBe(true);
+    for (const d of DIFFICULTIES) {
+      let checks = 0;
+      let nearDistance = 0,
+        farDistance = 0;
+      for (const k of LANE_COUNTS) {
+        const a = await close(k, d),
+          b = await far(k, d);
+        expect(a.notes.map((n) => n.timeMs)).toEqual(b.notes.map((n) => n.timeMs));
+        const notes = new Map(b.notes.map((n) => [n.timeMs, n.lane]));
+        for (const [i, n] of a.notes.entries()) {
+          const last = a.notes[i - 1];
+          if (!last || n.timeMs - last.timeMs !== 750) continue;
+          const x = notes.get(n.timeMs),
+            y = notes.get(last.timeMs);
+          if (x === undefined || y === undefined) continue;
+          checks++;
+          nearDistance += getDistance(n.lane, last.lane);
+          farDistance += getDistance(x, y);
+        }
+      }
+      expect(checks).toBe(12);
+      expect(nearDistance).toBeLessThan(farDistance);
+    }
+  });
+
+  it('reserves one lane only for a recurring part and keeps distinct answers off that lane', async () => {
+    const phrase = (isRepeated: boolean) =>
+      Array.from({ length: 24 }, (_, i) => {
+        const t = 1010 + 500 * i;
+        return [
+          {
+            timeMs: t,
+            layer: isRepeated ? 'kick' : 'vocal',
+            strength: 1,
+            pitchMidi: isRepeated ? null : 45 + i,
+            sustainMs: 0,
+            isAccent: true,
+          },
+          {
+            timeMs: t + ([125, 250, 375, 250, 250, 125][i % 6] ?? 250),
+            layer: 'melody',
+            strength: 0.88,
+            pitchMidi: 80 - i,
+            sustainMs: 0,
+          },
+        ];
+      }).flat();
+    const inspect = async (name: string, isRepeated: boolean) => {
+      const onsets = phrase(isRepeated);
+      const chart = await playPhrase(name, onsets);
+      const report = parseJson(
+        await readFile(join(stageOptions(name).out, 'songB/stage.json'), 'utf8'),
+      );
+      if (!isRecord(report) || !Array.isArray(report['charts'])) throw new Error('Missing report');
+      let found = 0;
+      const entries: readonly unknown[] = report['charts'];
+      for (const k of LANE_COUNTS)
+        for (const d of ['hard', 'expert'] as const) {
+          const { notes } = await chart(k, d);
+          const detail = entries.find(
+            (x) => isRecord(x) && x['laneCount'] === k && x['difficulty'] === d,
+          );
+          if (!isRecord(detail) || !Array.isArray(detail['lines']))
+            throw new Error('Missing parts');
+          const lines: readonly unknown[] = detail['lines'];
+          for (const item of lines) {
+            if (!isRecord(item) || !Array.isArray(item['times'])) throw new Error('Missing timing');
+            const times: readonly unknown[] = item['times'];
+            const t = times.filter((m): m is number => typeof m === 'number');
+            expect(item['voice']).toBe('kick');
+            expect(t.length).toBeGreaterThanOrEqual(3);
+            expect(
+              t.every((at) =>
+                onsets.some(
+                  (x) =>
+                    x.layer === 'kick' && getDistance(at, x.timeMs + AUDIO_TO_VIDEO_OFFSET_MS) <= 2,
+                ),
+              ),
+            ).toBe(true);
+            const start = requireDefined(t[0], 'No first note');
+            const end = requireDefined(t.at(-1), 'No last note');
+            const span = notes.filter((n) => isInRange(n.timeMs, start, end));
+            expect(span.filter((n) => n.lane === item['lane']).map((n) => n.timeMs)).toEqual(t);
+            const other = span.filter((n) => !t.includes(n.timeMs));
+            expect(new Set(other.map((n) => n.lane)).size).toBeGreaterThan(1);
+            found++;
+          }
+        }
+      return found;
+    };
+    expect(await inspect('kick-line', true)).toBeGreaterThan(0);
+    expect(await inspect('moving-line', false)).toBe(0);
+  });
+
+  it('uses three corroborated tones in the vocal and accompaniment only when their onsets coincide', async () => {
+    const times = Array.from({ length: 24 }, (_, j) => 1010 + 500 * j);
+    const parts = times.flatMap((timeMs) =>
+      ['melody', 'vocal'].map((layer, index) => ({
+        layer,
+        timeMs,
+        source: 'basicPitch',
+        pitchMidi: index ? 64 : 55,
+        strength: 0.94,
+        sustainMs: 0,
+        isAccent: true,
+      })),
+    );
+    const marks = (shift: number, width: number) =>
+      times
+        .filter((_, i) => i % 4 === 0)
+        .map((t) => ({
+          firstMs: t + shift,
+          lastMs: t + shift + 12,
+          width,
+        }));
+    const together = await playPhrase('same', parts, marks(0, 3));
+    const delayed = await playPhrase('late', parts, marks(60, 3));
+    const narrow = await playPhrase('pair', parts, marks(0, 2));
+    const missing = await playPhrase(
+      'no-vocal',
+      parts.filter((s) => s.layer === 'melody'),
+      marks(0, 3),
+    );
+    const hasTriple = (c: Awaited<ReturnType<typeof together>>) =>
+      times.some(
+        (t) => c.notes.filter((n) => n.timeMs === t + AUDIO_TO_VIDEO_OFFSET_MS).length === 3,
+      );
+    for (const k of LANE_COUNTS) {
+      for (const d of DIFFICULTIES) {
+        const mixed = await together(k, d);
+        expect(hasTriple(mixed)).toBe(d === 'hard' || d === 'expert');
+        expect(hasTriple(await delayed(k, d))).toBe(false);
+        expect(hasTriple(await narrow(k, d))).toBe(false);
+        expect(hasTriple(await missing(k, d))).toBe(false);
+        if (d === 'easy' || d === 'normal') expect(mixed).toEqual(await delayed(k, d));
+      }
+    }
+    await expect(
+      playPhrase('invalid', parts, [
+        {
+          firstMs: 1000,
+          lastMs: 1100,
+          width: 3,
+        },
+      ]),
+    ).rejects.toThrow();
+  });
+
+  it('retains long-short timing and answers the pickup across hands without inventing even subdivisions', async () => {
+    const times = Array.from(
+      { length: 32 },
+      (_, i) => 1010 + Math.floor(i / 2) * 500 + (i % 2 === 0 ? 0 : 333),
+    );
+    const groove = await playPhrase(
+      'shuffle',
+      times.map((t, i) => ({
+        timeMs: t,
+        layer: i % 2 === 0 ? 'bass' : 'vocal',
+        strength: 0.95,
+        pitchMidi: null,
+        sustainMs: 0,
+        isAccent: i % 2 === 0,
+      })),
+    );
+    const anchors = times.map((t) => t + AUDIO_TO_VIDEO_OFFSET_MS);
+    const chart = await groove(4, 'expert');
+    const steps = chart.notes;
+    expect(steps.length).toBeGreaterThanOrEqual(26);
+    expect(steps.every((n) => anchors.some((t) => getDistance(n.timeMs, t) <= 2))).toBe(true);
+    const swaps = steps.slice(1).filter((n, i) => n.lane < 2 !== (steps[i]?.lane ?? 0) < 2);
+    expect(swaps.length).toBeGreaterThan(steps.length * 0.75);
+  });
+
+  it('ties sustained lines to opposite-hand releases without holding a rearticulated note', async () => {
+    const phrase = (length: number) =>
+      Array.from({ length: 12 }, (_, i) => i * 1000 + 1010).flatMap((t) => [
+        {
+          timeMs: t,
+          layer: 'vocal',
+          source: 'basicPitch',
+          strength: 0.96,
+          sustainMs: length,
+          pitchMidi: 68,
+        },
+        {
+          timeMs: t + 500,
+          layer: 'melody',
+          source: 'basicPitch',
+          strength: 0.91,
+          sustainMs: 0,
+          pitchMidi: 53,
+        },
+      ]);
+    const long = await playPhrase('sustained', phrase(700));
+    const short = await playPhrase('detached', phrase(200));
+    const recut = await playPhrase(
+      'rearticulated',
+      phrase(700).flatMap((a) =>
+        a.layer === 'vocal'
+          ? [
+              a,
+              {
+                ...a,
+                timeMs: a.timeMs + 300,
+                sustainMs: 0,
+              },
+            ]
+          : [a],
+      ),
+    );
+    for (const k of LANE_COUNTS) {
+      for (const d of ['hard', 'expert'] as const) {
+        const { notes } = await long(k, d);
+        const holds = notes.filter((n) => n.type === 'hold');
+        expect(holds.length).toBeGreaterThan(1);
+        for (const h of holds) {
+          expect(h.endTimeMs - h.timeMs).toBeLessThanOrEqual(700);
+          expect(
+            notes.some(
+              (n) => n.lane === h.lane && n.timeMs > h.timeMs && n.timeMs < h.endTimeMs + 200,
+            ),
+          ).toBe(false);
+        }
+        expect((await short(k, d)).notes.every((n) => n.type === 'tap')).toBe(true);
+        expect((await recut(k, d)).notes.every((n) => n.type === 'tap')).toBe(true);
+      }
+    }
+  });
+
+  it('follows the sound layers on the same clock, without filling the rest or changing beginner charts', async () => {
+    const at = (index: number) => 1010 + index * 125;
+    const steps = Array.from({ length: 32 }, (_, i) => i).concat([48, 52, 56, 60]);
+    const render = async (name: string, voices: readonly string[], shift: number) => {
+      const options = stageOptions(name);
+      const input = {
+        ...analysisJson({
+          songKey: 'songB',
+          audioToVideoOffsetMs: AUDIO_TO_VIDEO_OFFSET_MS,
+          beats: Array.from({ length: 21 }, (_, index) => ({
+            timeMs: at(4 * index),
+            isDownbeat: index % 4 === 0,
+          })),
+          onsets: steps.map((i) => ({
+            layer: 'melody',
+            timeMs: at(i),
+            strength: 0.9,
+            pitchMidi: null,
+            sustainMs: 0,
+          })),
+          mixAttacksMs: steps.map(at),
+        }),
+        stageExpression: {
+          startMs: 0,
+          hopMs: 1000,
+          intensity: Array<number>(30).fill(0.98),
+          vocals: [],
+          parts: steps
+            .filter((i) => i % 4 === shift || i >= 48)
+            .flatMap((i) =>
+              voices.map((voice) => ({
+                atMs: at(i),
+                voice,
+                pitch: null,
+                db: -4,
+                confidence: 0.96,
+                accent: true,
+                harmony: false,
+              })),
+            ),
+        },
+      };
+      await writeEnvelope('songB', Array<number>(3000).fill(1.5));
+      await writeFile(join(options.features, 'songB.json'), JSON.stringify(input));
+      await generateStage(options);
+      return async (k: (typeof LANE_COUNTS)[number], d: (typeof DIFFICULTIES)[number]) => {
+        const path = join(
+          options.out,
+          'stage-charts/songB/charts/' + String(k) + 'k-' + d + '.json',
+        );
+        return parseChart(
+          parseJson(await readFile(path, 'utf8')),
+          {
+            id: 'songB',
+            gameStartMs: 0,
+            gameEndMs: 30000,
+          },
+          d,
+          k,
+        );
+      };
+    };
+    const bare = await render('single-voice', [], 0);
+    const duplicated = await render('doubled-detector', ['melody', 'melody'], 0);
+    const layered = await render('accented', ['kick', 'bass'], 0);
+    const moved = await render('syncopated', ['kick', 'bass'], 2);
+    const width = (c: Awaited<ReturnType<typeof bare>>, i: number) =>
+      c.notes.filter((n) => n.timeMs === at(i) + AUDIO_TO_VIDEO_OFFSET_MS).length;
+    for (const k of LANE_COUNTS) {
+      for (const d of DIFFICULTIES) {
+        const solo = await bare(k, d);
+        const strong = await layered(k, d);
+        const answer = await moved(k, d);
+        expect(await duplicated(k, d)).toEqual(solo);
+        if (d === 'easy' || d === 'normal') {
+          expect(strong).toEqual(solo);
+          expect(answer).toEqual(solo);
+          continue;
+        }
+        expect(steps.every((i) => width(solo, i) <= 1)).toBe(true);
+        expect(
+          steps.some((i) => width(strong, i) === 3),
+          [k, d, steps.map((i) => width(strong, i)).join('')].join('/'),
+        ).toBe(true);
+        expect(
+          strong.notes.every((n) =>
+            steps.some((i) => at(i) + AUDIO_TO_VIDEO_OFFSET_MS === n.timeMs),
+          ),
+        ).toBe(true);
+        const fast = steps.filter((i) => i < 32);
+        expect(fast.every((i) => i % 4 === 0 || width(strong, i) <= 1)).toBe(true);
+        expect(fast.every((i) => i % 4 === 2 || width(answer, i) <= 1)).toBe(true);
+        if (d === 'expert') {
+          expect(fast.filter((i) => width(strong, i) > 1).length).toBeGreaterThanOrEqual(2);
+          expect(fast.some((i) => width(strong, i) === 3)).toBe(true);
+          expect(fast.filter((i) => width(answer, i) > 1).length).toBeGreaterThanOrEqual(2);
+        }
+        for (const [j, n] of strong.notes.entries()) {
+          const prev = strong.notes.slice(0, j).findLast((x) => x.lane === n.lane);
+          if (prev) expect(n.timeMs - prev.timeMs).toBeGreaterThanOrEqual(d === 'hard' ? 200 : 180);
+        }
+      }
+    }
+  });
+
   it('refuses unknown song keys and never publishes a manifest with missing inputs', async () => {
     const options = stageOptions('incomplete');
     await expect(
@@ -2556,10 +4029,7 @@ describe('generateSeedCharts hard and expert selection and lanes', () => {
     );
     expect(
       hardFiveKey.notes.filter(
-        (note) =>
-          hardHold.type === 'hold' &&
-          note.timeMs > hardHold.timeMs &&
-          note.timeMs < hardHold.endTimeMs,
+        (note) => note.timeMs > hardHold.timeMs && note.timeMs < hardHold.endTimeMs,
       ),
     ).toEqual([]);
     for (const difficulty of ['expert']) {
@@ -2569,10 +4039,7 @@ describe('generateSeedCharts hard and expert selection and lanes', () => {
         'Missing 5-key hold',
       );
       const duringHold = fiveKey.notes.filter(
-        (note) =>
-          fiveKeyHold.type === 'hold' &&
-          note.timeMs > fiveKeyHold.timeMs &&
-          note.timeMs < fiveKeyHold.endTimeMs,
+        (note) => note.timeMs > fiveKeyHold.timeMs && note.timeMs < fiveKeyHold.endTimeMs,
       );
       expect(duringHold.some((note) => handOf(5, note.lane) === 'center')).toBe(true);
       expect(duringHold.some((note) => handOf(5, note.lane) === handOf(5, fiveKeyHold.lane))).toBe(

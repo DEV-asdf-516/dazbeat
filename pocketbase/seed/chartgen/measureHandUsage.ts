@@ -1,5 +1,6 @@
+import { getDistance } from '../../../src/range.js';
 import type { Lane, LaneCount, Note } from '../../../src/rhythm/types.js';
-import { msToSec } from '../../../src/time.js';
+import { hasElapsed, msToSec } from '../../../src/time.js';
 import { type ChartEvent } from './beatGrid.js';
 import { CROWDED_GAP, QUICK_REPEAT, REVIEW } from './chartPolicy.js';
 import { findHand, type Hand } from './laneAssignment.js';
@@ -19,7 +20,7 @@ export function isFastSameHandStep(
     hand !== 'center' &&
     previous.lane !== note.lane &&
     findHand(laneCount, previous.lane) === hand &&
-    note.timeMs - previous.timeMs < CROWDED_GAP.minMs
+    !hasElapsed(previous.timeMs, note.timeMs, CROWDED_GAP.minMs)
   );
 }
 
@@ -69,7 +70,7 @@ export function measureHandUsage(input: MetricInput): Pick<
   let fastJackCount = 0;
   for (const note of notes) {
     const previousEndMs = previousEndByLane.get(note.lane);
-    if (previousEndMs !== undefined && note.timeMs - previousEndMs < REVIEW.fastJackMs) {
+    if (previousEndMs !== undefined && !hasElapsed(previousEndMs, note.timeMs, REVIEW.fastJackMs)) {
       fastJackCount += 1;
     }
     previousEndByLane.set(note.lane, endOf(note));
@@ -149,7 +150,7 @@ export function measureHandUsage(input: MetricInput): Pick<
   for (const note of notes) {
     const previousEndMs = lastEndByLane.get(note.lane);
     const quickRepeatMs = scaleByBeat(QUICK_REPEAT, eventOf(note)?.beatIntervalMs ?? null);
-    if (previousEndMs !== undefined && note.timeMs - previousEndMs < quickRepeatMs) {
+    if (previousEndMs !== undefined && !hasElapsed(previousEndMs, note.timeMs, quickRepeatMs)) {
       quickJackCount += 1;
       quickJackTimesMs.add(note.timeMs);
     }
@@ -202,7 +203,7 @@ export function measureHandUsage(input: MetricInput): Pick<
     bothHandsHeldMs,
     quickJackCount,
     handBias:
-      sidedNotes === 0 ? 0 : Math.abs(handNoteCounts.left - handNoteCounts.right) / sidedNotes,
+      sidedNotes === 0 ? 0 : getDistance(handNoteCounts.left, handNoteCounts.right) / sidedNotes,
     maxHandNotesPerSecond: maxHandNotes / msToSec(HAND_WINDOW_MS),
     quickJackTimesMs,
     fastSameHandTimesMs,

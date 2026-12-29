@@ -1,3 +1,4 @@
+import { hasElapsed } from '../../../src/time.js';
 import { requireDefined } from '../../../src/invariant.js';
 import { getDistance, isInRange } from '../../../src/range.js';
 import type { Difficulty, LaneCount, Note } from '../../../src/rhythm/types.js';
@@ -27,11 +28,11 @@ export type ChartWarning =
   | { readonly kind: 'tierGap'; readonly noteCount: number; readonly lowerNoteCount: number }
   | { readonly kind: 'sparse'; readonly noteCount: number };
 
-export type NoteConflict = {
+export interface NoteConflict {
   readonly kind: 'duplicateNote' | 'insideHold' | 'holdEndRepress' | 'sameLaneGap' | 'minGap';
   readonly timeMs: number;
   readonly lane: number;
-};
+}
 
 export type ChartViolation =
   | NoteConflict
@@ -219,6 +220,7 @@ export function findChartViolations(
   laneCount: LaneCount,
   limits: DifficultyLimits,
   toleranceMs: number,
+  mode: 'standard' | 'performance' = 'standard',
 ): readonly ChartViolation[] {
   const policy = DIFFICULTY_POLICY[difficulty];
   const violations: ChartViolation[] = [
@@ -234,8 +236,11 @@ export function findChartViolations(
       });
     }
   }
+  let chordLimit = 2;
+  if (mode === 'performance' && difficulty === 'hard') chordLimit = 3;
+  if (mode === 'performance' && difficulty === 'expert') chordLimit = 4;
   for (const [timeMs, noteCount] of countsByTime) {
-    if (noteCount > 2 || (noteCount > 1 && policy.chord.kind === 'none')) {
+    if (noteCount > chordLimit || (noteCount > 1 && policy.chord.kind === 'none')) {
       violations.push({
         kind: 'chordSize',
         timeMs,
@@ -289,7 +294,7 @@ export function reviewChart(input: ChartReviewInput): readonly ChartWarning[] {
   const previousEndByLane = new Map<number, number>();
   for (const note of notes) {
     const previousEndMs = previousEndByLane.get(note.lane);
-    if (previousEndMs !== undefined && note.timeMs - previousEndMs < REVIEW.fastJackMs) {
+    if (previousEndMs !== undefined && !hasElapsed(previousEndMs, note.timeMs, REVIEW.fastJackMs)) {
       warnings.push({
         kind: 'fastJack',
         lane: note.lane,

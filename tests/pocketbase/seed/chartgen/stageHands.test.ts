@@ -1,3 +1,7 @@
+import { compareHands, restFingers } from '../../../../pocketbase/seed/chartgen/stageRecovery.js';
+import { grips } from '../../../../pocketbase/seed/chartgen/stageFingers.js';
+import { changeKeys, measureGaps } from '../../../../pocketbase/seed/chartgen/stagePatterns.js';
+import { playNotes, releaseHandoffs } from '../../../../pocketbase/seed/chartgen/stageChords.js';
 import { describe, expect, it } from 'vitest';
 import type { EventAttack } from '../../../../pocketbase/seed/chartgen/beatGrid.js';
 import type { DifficultyLimits } from '../../../../pocketbase/seed/chartgen/calibration.js';
@@ -5,7 +9,7 @@ import { findChartViolations } from '../../../../pocketbase/seed/chartgen/chartR
 import { findHand, mirrorLane } from '../../../../pocketbase/seed/chartgen/laneAssignment.js';
 import { selectStageHits } from '../../../../pocketbase/seed/chartgen/stageRhythm.js';
 import { playSustains } from '../../../../pocketbase/seed/chartgen/stageHolds.js';
-import type { Scene } from '../../../../pocketbase/seed/chartgen/stageSound.js';
+import { analyzeStage, type Scene } from '../../../../pocketbase/seed/chartgen/stageSound.js';
 import { playHands } from '../../../../pocketbase/seed/chartgen/stageHands.js';
 import type { StageHit, StageShape } from '../../../../pocketbase/seed/chartgen/stageTypes.js';
 import { LANE_COUNTS } from '../../../../src/rhythm/lanes.js';
@@ -47,6 +51,7 @@ function hit(
     groupLength: noteCount,
     shape,
     hook: shape,
+    motifSlot: null,
     response: 0,
     theme: 'flow',
     energy: 0.65,
@@ -165,6 +170,23 @@ describe('Stage hand paths', () => {
     }
   });
 
+  it('uses a real hand for the space bar across short runs and gesture boundaries', () => {
+    const hits = Array.from({ length: 72 }, (_, i) => hit(125 * i, i % 6, 6, 'pedal'));
+    const notes = playHands(hits, 5, 'expert', limits);
+    expect(notes).toHaveLength(hits.length);
+    expect(notes.some((n) => n.lane === 2)).toBe(true);
+    const even = new Set<string>();
+    const odd = new Set<string>();
+    for (const [index, n] of notes.entries()) {
+      if (n.lane === 2) continue;
+      const sides = index % 2 === 0 ? even : odd;
+      sides.add(findHand(5, n.lane));
+    }
+    expect(even.size).toBe(1);
+    expect(odd.size).toBe(1);
+    expect(even).not.toEqual(odd);
+  });
+
   it('does not spend the shared thumb on a chord, or strand the next attack after a double', () => {
     const hits = [0, 184, 395, 579, 1400].map((t, i) => {
       const n = hit(t, i, 5, 'pedal');
@@ -241,6 +263,7 @@ describe('Stage notes and breath', () => {
         timeMs,
         event,
         attacks: event.attacks,
+        alignment: 1,
         power: i % 4 === 0 ? 1.4 : 0.75,
         hook: '',
         recurrence: 1,
@@ -260,6 +283,239 @@ describe('Stage notes and breath', () => {
       shape: 'cascade',
     };
   }
+  function strikes(keys: readonly number[]) {
+    const { sounds } = section(0.82, 500);
+    const single = grips(4)[1];
+    return measureGaps(
+      keys.map((key, i) => {
+        const sound = requireDefined(sounds[i], 'Missing test attack');
+        const grip = requireDefined(
+          single?.find((g) => g.center === key),
+          'Missing grip',
+        );
+        return changeKeys(
+          {
+            grip,
+            sound,
+            timeMs: sound.timeMs + (i === 0 ? 200 : 0),
+            fixed: [],
+            hasHold: false,
+            isFixedPhrase: false,
+            width: 1,
+            mirror: 0,
+            reverse: 0,
+            hands: 0,
+            gap: 0,
+          },
+          grip,
+          4,
+        );
+      }),
+    );
+  }
+  it('keeps the hold key when its release hands the next attack to another finger', () => {
+    const rows = strikes([1, 3, 2, 0, 3, 1]);
+    const head = requireDefined(rows[0], 'Missing start');
+    const end = requireDefined(rows[2], 'Missing next attack').timeMs;
+    const anchors = (endTimeMs: number) =>
+      releaseHandoffs([
+        {
+          ...head,
+          hasHold: true,
+          fixed: [
+            {
+              type: 'hold',
+              timeMs: head.timeMs,
+              lane: head.grip.center,
+              endTimeMs,
+            },
+          ],
+        },
+        ...rows.slice(1),
+      ]);
+    expect(anchors(end)).toEqual(new Set([head.timeMs]));
+    expect(anchors(end - 1).size).toBe(0);
+    expect(anchors(end + 1).size).toBe(0);
+    expect(releaseHandoffs(rows).size).toBe(0);
+  });
+  it('compares a revised hand path with both pending and completed songs, including mirrors', () => {
+    const original = [0, 1, 3, 2, 1, 0];
+    const answer = [0, 2, 1, 3, 2, 1];
+    const edited = [3, 2, 1, 3, 0, 1];
+    const a = strikes(original);
+    const b = strikes(answer);
+    const compare = compareHands([a, b]);
+    compare(0, a, (admissible) => {
+      expect(admissible()).toBe(true);
+      a.splice(0, 6, ...strikes(answer.map((k) => 3 - k)));
+      expect(admissible()).toBe(false);
+      a.splice(0, 6, ...strikes(edited));
+      expect(admissible()).toBe(true);
+    });
+    compare(1, b, (admissible) => {
+      expect(admissible()).toBe(true);
+      b.splice(0, 6, ...strikes(edited.map((k) => 3 - k)));
+      expect(admissible()).toBe(false);
+      b.splice(0, 6, ...strikes(original));
+      expect(admissible()).toBe(true);
+    });
+  });
+  it('rejects an unchecked mirror collision before accepting the final notes', () => {
+    const a = strikes([0, 1, 3, 2, 1, 0]);
+    const b = strikes([0, 2, 1, 3, 2, 1]);
+    const compare = compareHands([a, b]);
+    expect(() =>
+      compare(0, a, () => {
+        a.splice(0, a.length, ...strikes([3, 1, 2, 0, 1, 2]));
+      }),
+    ).toThrow('Hand reassignment exceeds pattern budget');
+  });
+  it('relieves a close solo pair on the same clock and honors a protected gesture and a rejected edit', () => {
+    const guide = strikes([0, 1, 2, 0, 3, 1, 0, 2, 1, 3, 2, 3]);
+    const rows = guide.slice();
+    const chart = {
+      songId: 'exercise',
+      difficulty: 'normal' as const,
+      laneCount: 4 as const,
+      offsetMs: 0,
+      notes: playNotes(guide),
+    };
+    const timeline = {
+      beatTimesMs: [],
+      beatLabels: [],
+      barStartTimesMs: [],
+      freeRanges: [],
+      gridSegments: [],
+      snapSpreadMs: 0,
+      sigmaMs: null,
+      frameMs: {},
+      mixAttackTimesMs: [],
+      events: [],
+    };
+    const recover = (protectedTimes: number[], canAccept: boolean) =>
+      restFingers(
+        rows,
+        chart,
+        guide,
+        new Map(),
+        limits,
+        timeline,
+        [],
+        new Set(protectedTimes),
+        () => canAccept,
+        new Set(),
+      );
+    expect(recover([], false)).toBe(0);
+    expect(
+      recover(
+        rows.slice(0, 2).map((r) => r.timeMs),
+        true,
+      ),
+    ).toBe(0);
+    expect(rows).toEqual(guide);
+    expect(recover([], true)).toBe(1);
+    expect(rows[0]?.grip.left).not.toBe(rows[1]?.grip.left);
+    expect(playNotes(rows).map((n) => n.timeMs)).toEqual(chart.notes.map((n) => n.timeMs));
+    expect(rows.slice(2)).toEqual(guide.slice(2));
+  });
+  it('links a returning rhythm to a bar inside a previous phrase and follows chained repeats', () => {
+    const template = hit(1000, 0, 1);
+    const phrases = [1, 4, 6].map((firstBar, index) => ({
+      ...template.phrase,
+      index,
+      firstBar,
+      lastBar: index === 0 ? 3 : firstBar + 1,
+      source:
+        index === 0
+          ? null
+          : {
+              firstBar: firstBar - 2,
+              similarity: 1,
+            },
+      startMs: firstBar * 2000,
+    }));
+    const events = Array.from({ length: 7 }, (_, i) => ({
+      ...hit((i + 1) * 2000, 0, 1).event,
+      bar: i + 1,
+      position: {
+        kind: 'grid' as const,
+        division: 'downbeat' as const,
+        beatInBar: 1,
+        numerator: 0,
+        denominator: 1,
+      },
+    }));
+    const stage = analyzeStage({
+      gameStartMs: 0,
+      gameEndMs: 16000,
+      audioToVideoOffsetMs: 0,
+      envelope: {
+        startMs: 0,
+        hopMs: 10,
+        values: Array<number>(1600).fill(1),
+      },
+      phrasePlan: {
+        phrases,
+        phraseOfBar: new Map(
+          events.map(({ bar }) => [
+            bar,
+            requireDefined(
+              phrases.find((p) => p.lastBar >= bar),
+              'Missing phrase',
+            ),
+          ]),
+        ),
+        leadOfBar: new Map(),
+      },
+      timeline: {
+        events,
+        beatTimesMs: [],
+        beatLabels: [],
+        barStartTimesMs: [],
+        freeRanges: [],
+        gridSegments: [],
+        snapSpreadMs: 0,
+        sigmaMs: null,
+        frameMs: {},
+        mixAttackTimesMs: [],
+      },
+    });
+    const selected = selectStageHits(stage, 4, 'hard', limits);
+    const slots = selected.map((s) => s.motifSlot);
+    expect(slots).toHaveLength(7);
+    expect(slots[0]).toBeNull();
+    expect(slots[1]).not.toBeNull();
+    expect(slots[1]).not.toBe(slots[2]);
+    expect(slots.slice(3)).toEqual([slots[1], slots[2], slots[1], slots[2]]);
+  });
+
+  it('keeps the one-second budget even when a late Expert fill would fit the two-second window', () => {
+    for (const [difficulty, spacing, cap] of [
+      ['hard', 111, 8],
+      ['expert', 92, 10],
+    ] as const) {
+      const scene = section(1, spacing);
+      const chosen = selectStageHits(
+        {
+          scenes: [scene],
+          theme: 'flow',
+          density: 10,
+        },
+        6,
+        difficulty,
+        {
+          ...limits,
+          minGapMs: spacing,
+        },
+      );
+      expect(chosen.length).toBeGreaterThan(cap);
+      for (const [index, s] of chosen.entries()) {
+        const prior = chosen[index - cap];
+        if (prior) expect(s.timeMs - prior.timeMs).toBeGreaterThanOrEqual(1000);
+      }
+    }
+  });
+
   it('keeps a fuller climax under the sliding two-second input budget', () => {
     for (const count of LANE_COUNTS) {
       const draw = (energy: number) =>
@@ -421,6 +677,83 @@ describe('Stage notes and breath', () => {
       }
     }
   });
+  it('allows simultaneous Expert holds only on two sustained voices and stops at the shared end', () => {
+    const base = hit(1000, 0, 1, 'lift', 62);
+    const line: EventAttack = {
+      ...base.attack,
+      source: 'basicPitch',
+      sustainMs: 820,
+      sustainConfidence: 0.9,
+    };
+    const draw = (difficulty: Difficulty, second: EventAttack) => {
+      const both = {
+        ...base,
+        attack: line,
+        chord: second,
+        event: {
+          ...base.event,
+          attacks: [line, second],
+        },
+      };
+      return playSustains(
+        {
+          songId: 'harmony',
+          difficulty,
+          laneCount: 4,
+          offsetMs: 0,
+          notes: [
+            {
+              type: 'tap',
+              lane: 0,
+              timeMs: 1000,
+            },
+            {
+              type: 'tap',
+              lane: 3,
+              timeMs: 1000,
+            },
+          ],
+        },
+        [both, ...Array.from({ length: 16 }, (_, j) => hit(3500 + j * 600, 0, 1))],
+        {
+          events: [both.event],
+          beatTimesMs: [],
+          beatLabels: [],
+          barStartTimesMs: [],
+          freeRanges: [],
+          gridSegments: [],
+          snapSpreadMs: 0,
+          sigmaMs: null,
+          frameMs: {},
+          mixAttackTimesMs: [],
+        },
+        limits,
+        15000,
+      )
+        .notes.filter((n) => n.type === 'hold')
+        .map((n) => n.endTimeMs);
+    };
+    const voice: EventAttack = {
+      ...line,
+      voice: 'vocal',
+      sustainMs: 730,
+    };
+    expect(draw('expert', voice)).toEqual([1730, 1730]);
+    expect(draw('hard', voice)).toHaveLength(1);
+    expect(draw('expert', line)).toHaveLength(1);
+    expect(
+      draw('expert', {
+        ...voice,
+        timeMs: 1041,
+      }),
+    ).toHaveLength(1);
+    expect(
+      draw('expert', {
+        ...voice,
+        sustainMs: 150,
+      }),
+    ).toHaveLength(1);
+  });
   it('clips a tail at a new articulation, leaves a free hand and rejects unsupported sustains', () => {
     const h = hit(1000, 0, 2, 'lift', 65);
     const attack: EventAttack = {
@@ -461,7 +794,7 @@ describe('Stage notes and breath', () => {
       frameMs: {},
       mixAttackTimesMs: [],
     };
-    const trial = (lane: number, confidence: number) => {
+    const trial = (lane: number, confidence: number, landingMs = 2000) => {
       const tone = {
         ...attack,
         sustainConfidence: confidence,
@@ -480,7 +813,7 @@ describe('Stage notes and breath', () => {
             },
             {
               type: 'tap',
-              timeMs: 2000,
+              timeMs: landingMs,
               lane,
             },
           ],
@@ -493,7 +826,10 @@ describe('Stage notes and breath', () => {
               attacks: [tone],
             },
           },
-          following,
+          {
+            ...following,
+            timeMs: landingMs,
+          },
         ],
         timeline,
         limits,
@@ -501,6 +837,18 @@ describe('Stage notes and breath', () => {
       ).notes[0];
     };
     expect(trial(3, 0.8)).toMatchObject({
+      type: 'hold',
+      endTimeMs: 2000,
+    });
+    expect(trial(3, 0.8, 1960)).toMatchObject({
+      type: 'hold',
+      endTimeMs: 1960,
+    });
+    expect(trial(3, 0.8, 1959)).toMatchObject({
+      type: 'hold',
+      endTimeMs: 2000,
+    });
+    expect(trial(3, 0.8, 2010)).toMatchObject({
       type: 'hold',
       endTimeMs: 2000,
     });

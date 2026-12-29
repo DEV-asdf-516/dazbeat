@@ -1,3 +1,4 @@
+import { clamp } from '../../../src/range.js';
 import type { Chart, Note } from '../../../src/rhythm/types.js';
 import type { DifficultyLimits } from './calibration.js';
 import { measureChart, WHOLE_RANGE, type MeasureContext } from './chartMetrics.js';
@@ -106,9 +107,10 @@ function arrange(
   const recalled = new Set<string>();
   const density = new Map<number, number>();
   const locked = chart.notes.filter((note) => note.type === 'hold');
-  let room = Math.min(
+  let room = clamp(
+    Math.floor(n * profile.limit) - reference.holdCount,
+    0,
     Math.ceil(n * profile.rate),
-    Math.max(0, Math.floor(n * profile.limit) - reference.holdCount),
   );
   let budget = Math.max(
     0,

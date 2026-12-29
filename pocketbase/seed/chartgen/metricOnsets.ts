@@ -1,7 +1,7 @@
 import { requireDefined } from '../../../src/invariant.js';
 import { getDistance } from '../../../src/range.js';
 import { isFiniteNumber, isRecord } from '../../../src/typeGuards.js';
-import { type OnsetEnvelope } from './metricContext.js';
+import type { OnsetEnvelope } from './metricContext.js';
 
 const ONSET_SEARCH_MS = 35;
 

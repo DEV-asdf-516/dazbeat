@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { parseChart } from '../../src/data/chartSchema.js';
 import { parseJson } from '../../src/json.js';
-import { isRecord } from '../../src/typeGuards.js';
+import { isRecord, isString } from '../../src/typeGuards.js';
 import { formatPath } from '../../src/data/parseIssue.js';
 import {
   CHART_LEVELS,
@@ -160,19 +160,25 @@ export type SeedLevels = ManifestSong['levels'];
 function describeIssueLocation(input: unknown, path: readonly PropertyKey[]): string {
   const location = formatPath(path, 'manifest');
   const [root, index] = path;
-  if (
-    root !== 'songs' ||
-    typeof index !== 'number' ||
-    typeof input !== 'object' ||
-    input === null
-  ) {
+  if (root !== 'songs' || typeof index !== 'number' || !isRecord(input)) {
     return location;
   }
-  const songs: unknown = Reflect.get(input, 'songs');
+  const songs = input['songs'];
   const song: unknown = Array.isArray(songs) ? songs[index] : undefined;
-  const key: unknown =
-    typeof song === 'object' && song !== null ? Reflect.get(song, 'key') : undefined;
-  return typeof key === 'string' ? `${location} (song "${key}")` : location;
+  const key = isRecord(song) ? song['key'] : undefined;
+  return isString(key) ? `${location} (song "${key}")` : location;
+}
+
+function parseManifest(input: unknown, manifestPath: string): z.infer<typeof manifestSchema> {
+  const result = manifestSchema.safeParse(input);
+  if (!result.success) {
+    const [issue] = result.error.issues;
+    throw new InvalidSeedDataError(
+      manifestPath,
+      `${describeIssueLocation(input, issue?.path ?? [])} ${issue?.message ?? 'is invalid'}`,
+    );
+  }
+  return result.data;
 }
 
 export function resolveDataPath(dataDir: URL, relativePath: string, location: string): URL {
@@ -293,17 +299,10 @@ export async function loadSeedManifest(dataDir: URL): Promise<SeedManifest> {
   const manifestPath = fileURLToPath(manifestUrl);
   const text = (await readDataFile(manifestUrl, 'manifest')).toString('utf8');
   const input = readJson(text, manifestUrl, 'manifest');
-  const result = manifestSchema.safeParse(input);
-  if (!result.success) {
-    const [issue] = result.error.issues;
-    throw new InvalidSeedDataError(
-      manifestPath,
-      `${describeIssueLocation(input, issue?.path ?? [])} ${issue?.message ?? 'is invalid'}`,
-    );
-  }
+  const parsed = parseManifest(input, manifestPath);
 
   const songs: SeedSong[] = [];
-  for (const song of result.data.songs) {
+  for (const song of parsed.songs) {
     songs.push({
       key: song.key,
       title: song.title,
@@ -322,7 +321,7 @@ export async function loadSeedManifest(dataDir: URL): Promise<SeedManifest> {
     });
   }
   return {
-    albums: result.data.albums,
+    albums: parsed.albums,
     songs,
   };
 }
@@ -342,7 +341,7 @@ export async function updateSeedLevels(
   for (const song of songList) {
     const key = isRecord(song) ? song['key'] : undefined;
     songKeys.add(key);
-    const levels = typeof key === 'string' ? levelsBySongKey.get(key) : undefined;
+    const levels = isString(key) ? levelsBySongKey.get(key) : undefined;
     updatedSongs.push(
       isRecord(song) && levels !== undefined
         ? {
@@ -366,13 +365,6 @@ export async function updateSeedLevels(
       `songs not in the manifest: ${missingKeys.join(', ')}`,
     );
   }
-  const result = manifestSchema.safeParse(updated);
-  if (!result.success) {
-    const [issue] = result.error.issues;
-    throw new InvalidSeedDataError(
-      manifestPath,
-      `${describeIssueLocation(updated, issue?.path ?? [])} ${issue?.message ?? 'is invalid'}`,
-    );
-  }
+  parseManifest(updated, manifestPath);
   await writeFile(manifestUrl, `${JSON.stringify(updated, null, 2)}\n`);
 }

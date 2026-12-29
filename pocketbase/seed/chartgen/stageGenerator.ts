@@ -1,3 +1,6 @@
+import { getDistance } from '../../../src/range.js';
+import { newLibrary } from './stagePatterns.js';
+import { readTexture } from './stageTexture.js';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -12,15 +15,21 @@ import { parseChartFeatures } from './chartFeatures.js';
 import { parseOnsetEnvelope } from './chartMetrics.js';
 import { formatChartFile } from './generationTables.js';
 import { planPhrases } from './phrasePlan.js';
-import { composeStage } from './stageScore.js';
+import { addStageExpression } from './stageExpression.js';
+import { readInstrumentParts, readVoicings } from './stageBand.js';
+import { performWithStems } from './stageGroove.js';
+import { readStemWindows } from './stageStemWindows.js';
+import { planStage, performStages } from './stageScore.js';
 
 export interface StageOptions {
   readonly data: string;
   readonly features: string;
+  readonly stemWindows?: string;
   readonly calibration: string;
   readonly envelopes: string;
   readonly out: string;
   readonly songs: readonly string[];
+  readonly isCheckingPatterns?: boolean;
 }
 
 async function jsonFile(path: string): Promise<unknown> {
@@ -47,9 +56,17 @@ export async function generateStage(options: StageOptions): Promise<number> {
   for (const s of songs) if (!/^[a-zA-Z0-9_-]+$/u.test(s.key)) throw new Error('Invalid song key');
   await mkdir(out);
   const tree = pathToFileURL(resolve(out, 'stage-charts') + sep);
-  for (const song of songs) {
+  const library = newLibrary();
+  const durationMs = (s: (typeof songs)[number]) => s.gameEndMs - s.gameStartMs;
+  const centerMs = songs.map(durationMs).sort((a, b) => a - b)[Math.floor(songs.length / 2)] ?? 0;
+  const scarcity = (s: (typeof songs)[number]) => getDistance(durationMs(s), centerMs);
+  const ordered = songs.toSorted((a, b) => scarcity(b) - scarcity(a));
+  const plans = [];
+  const sources = [];
+  for (const song of ordered) {
     const { key, gameStartMs, gameEndMs } = song;
-    const analysis = parseChartFeatures(await jsonFile(join(features, key + '.json')), song);
+    const raw = await jsonFile(join(features, key + '.json'));
+    const analysis = parseChartFeatures(raw, song);
     const envelope = parseOnsetEnvelope(
       await jsonFile(join(envelopes, key + '.json')),
       key,
@@ -61,12 +78,22 @@ export async function generateStage(options: StageOptions): Promise<number> {
       minOffsetMs: 0,
       maxOffsetMs: 0,
     };
-    const timeline = buildChartTimeline(analysis, bounds);
+    const timeline = buildChartTimeline(analysis, bounds, 'stage');
     const phrasePlan = planPhrases(timeline, bounds);
-    const result = composeStage(
+    const texture = readTexture(raw);
+    const plan = planStage(
       key,
       {
-        timeline,
+        ...(texture ? { texture } : {}),
+        parts: readInstrumentParts(raw),
+        voicings: readVoicings(raw),
+        timeline: addStageExpression(
+          raw,
+          timeline,
+          phrasePlan,
+          bounds,
+          analysis.audioToVideoOffsetMs,
+        ),
         phrasePlan,
         gameStartMs,
         gameEndMs,
@@ -74,7 +101,45 @@ export async function generateStage(options: StageOptions): Promise<number> {
         audioToVideoOffsetMs: analysis.audioToVideoOffsetMs,
       },
       calibration,
+      library,
     );
+    if (options.stemWindows !== undefined) {
+      const anchors = readStemWindows(
+        await jsonFile(join(options.stemWindows, key + '.json')),
+        plan.band,
+        {
+          songKey: key,
+          sha256: analysis.audio.sha256,
+          audioToVideoOffsetMs: analysis.audioToVideoOffsetMs,
+          rangeMs: analysis.rangeMs,
+        },
+      );
+      sources.push({
+        anchors,
+        timeline: plan.timeline,
+        gameStartMs,
+        gameEndMs,
+      });
+    }
+    plans.push(plan);
+  }
+  library.patterns.clear();
+  library.trills.clear();
+  const base = performStages(plans);
+  const performances = sources.length ? performWithStems(base, sources, calibration) : base;
+  for (const [i, song] of ordered.entries()) {
+    const { key, gameStartMs, gameEndMs } = song;
+    const result = requireDefined(performances[i], 'Missing performance');
+    if (options.isCheckingPatterns) {
+      const failed = result.charts.filter((c) => c.costs.length);
+      if (failed.length)
+        throw new Error(
+          'Pattern budget exceeded ' +
+            key +
+            ' ' +
+            JSON.stringify(failed.map((c) => [c.laneCount, c.difficulty, c.costs])),
+        );
+    }
     for (const { chart, laneCount, difficulty } of result.charts) {
       const path = requireDefined(
         song.charts[`${laneCount}`]?.[difficulty],
@@ -108,21 +173,26 @@ export async function generateStage(options: StageOptions): Promise<number> {
 if (import.meta.main) {
   const { values, positionals } = parseArgs({
     options: {
+      'check-patterns': { type: 'boolean' },
       data: { type: 'string' },
       features: { type: 'string' },
+      'stem-windows': { type: 'string' },
       calibration: { type: 'string' },
       envelopes: { type: 'string' },
       out: { type: 'string' },
     },
     allowPositionals: true,
   });
+  const features = requireDefined(values.features, 'Missing --features');
   const generated = await generateStage({
     data: requireDefined(values.data, 'Missing --data'),
-    features: requireDefined(values.features, 'Missing --features'),
+    features,
+    stemWindows: values['stem-windows'] ?? join(features, '..', 'windows'),
     envelopes: requireDefined(values.envelopes, 'Missing --envelopes'),
     calibration: requireDefined(values.calibration, 'Missing --calibration'),
     out: requireDefined(values.out, 'Missing --out'),
     songs: positionals,
+    isCheckingPatterns: values['check-patterns'] ?? false,
   });
   process.stdout.write('Generated ' + String(generated) + ' songs\n');
 }
