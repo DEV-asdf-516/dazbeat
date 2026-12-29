@@ -1,4 +1,3 @@
-import type { PlaybackStatus } from '../../../audio/LeadInPlayback.js';
 import type { Lane } from '../../../rhythm/types.js';
 import type { PlayQuitKey } from '../../app/sceneRoutes.js';
 import type { GameplayCommand } from './gameplayCommand.js';
@@ -47,7 +46,7 @@ export function getErrorKeyAction(key: GameplayKey, isRepeat: boolean): ErrorKey
 export function getPlayingKeyAction(
   quitKey: PlayQuitKey,
   isQuitConfirmOpen: boolean,
-  status: PlaybackStatus,
+  isRunning: boolean,
   key: GameplayKey,
   isRepeat: boolean,
 ): PlayingKeyAction {
@@ -66,7 +65,7 @@ export function getPlayingKeyAction(
     case 'pass':
       break;
   }
-  if (key.lane !== null && status.kind === 'running') {
+  if (key.lane !== null && isRunning) {
     return {
       kind: 'pressLane',
       lane: key.lane,

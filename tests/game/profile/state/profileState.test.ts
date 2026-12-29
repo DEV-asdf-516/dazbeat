@@ -95,10 +95,10 @@ function screenOf(page: ProfileState, isControlsOpen = false): ProfileScreenStat
 
 function openRhythm(state: LoadedProfileState): LoadedProfileState {
   const selection = selectFocused(selectSummaryTab(state, 'collection'), 'rhythm');
-  if (selection.kind !== 'state') {
+  if (selection.kind !== 'select') {
     throw new Error(`expected a state, got ${selection.kind}`);
   }
-  return selection.state;
+  return selection.page;
 }
 
 describe('getChangedRegions', () => {
@@ -483,7 +483,7 @@ describe('getFeaturedIdentity', () => {
   it('shows the emblem of the featured achievement only while the nickname is idle', () => {
     const equipped = loadedState(createProfile({ featuredAchievement: FIRST_FINISH }));
     const selection = selectFocused(equipped);
-    if (selection.kind !== 'state') {
+    if (selection.kind !== 'select') {
       throw new Error(`expected a state, got ${selection.kind}`);
     }
 
@@ -492,7 +492,7 @@ describe('getFeaturedIdentity', () => {
       achievement: FIRST_FINISH,
       isEmblemShown: true,
     });
-    expect(getFeaturedIdentity(selection.state)).toEqual({
+    expect(getFeaturedIdentity(selection.page)).toEqual({
       kind: 'equipped',
       achievement: FIRST_FINISH,
       isEmblemShown: false,

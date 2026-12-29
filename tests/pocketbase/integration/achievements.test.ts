@@ -29,6 +29,10 @@ import type { TestUser } from './testData.js';
 
 const LEO_SONG_KEY = 'leo';
 const VIRGO_SONG_KEY = 'virgo';
+const LONG_SONG_KEY = 'long';
+const LONG_CHART_TIMES_MS = Array.from({ length: 20 }, (_, index) => 1_000 + index * 180);
+const GREAT_OFFSET_MS = 60;
+const GOOD_OFFSET_MS = 90;
 const GAME_END_MS = 5_000;
 // Longer than the minimum elapsed time (0.9 × play duration) of a 5 s song.
 const ELAPSED_PLAY_MS = 10_000;
@@ -261,6 +265,52 @@ describe('POST /api/dazbeat/play/{sessionId}/result achievements', () => {
     expect(await findPlayResults(player.id)).toHaveLength(2);
     expect(await findMarks(player.id)).toHaveLength(4);
     expect(await findEarned(player.id)).toHaveLength(FIRST_PERFECT_LEO_ACHIEVEMENTS.length);
+  });
+
+  describe('marks of a cleared play', () => {
+    let longChart: RecordModel;
+
+    beforeAll(async () => {
+      const song = await createSong(server.superuser, LONG_SONG_KEY, GAME_END_MS, {
+        constellation: 'pisces',
+      });
+      longChart = await createChart(server.superuser, song.id, 'easy', {
+        ...tapChartOf(LONG_SONG_KEY),
+        notes: LONG_CHART_TIMES_MS.map((timeMs, index) => ({
+          type: 'tap',
+          timeMs,
+          lane: index % 4,
+        })),
+      });
+    });
+
+    it.each([
+      ['only clear below S with a GOOD', 6, GOOD_OFFSET_MS, ['clear']],
+      ['S without FULL COMBO when one GOOD remains', 1, GOOD_OFFSET_MS, ['clear', 's']],
+      ['FULL COMBO without S for all GREAT', 20, GREAT_OFFSET_MS, ['clear', 'fc']],
+    ])('are %s', async (_case, lateCount, offsetMs, expected) => {
+      const player = await newPlayer();
+      const inputs = LONG_CHART_TIMES_MS.flatMap((timeMs, index): InputEvent[] => {
+        const lane = index % 4;
+        const songTimeMs = timeMs + (index < lateCount ? offsetMs : 0);
+        return [
+          {
+            lane,
+            kind: 'press',
+            songTimeMs,
+          },
+          {
+            lane,
+            kind: 'release',
+            songTimeMs: songTimeMs + 50,
+          },
+        ];
+      }).sort((a, b) => a.songTimeMs - b.songTimeMs);
+
+      await playRanked(player, longChart, inputs);
+
+      expect((await findMarks(player.id)).map(({ kind }) => String(kind)).sort()).toEqual(expected);
+    });
   });
 
   it('records a play that does not beat the best score', async () => {

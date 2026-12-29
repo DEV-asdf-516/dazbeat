@@ -14,12 +14,10 @@ onRecordUpdate((e) => {
 }, 'songs');
 
 routerAdd('GET', '/api/dazbeat/songs/search', (e) => {
-  const {
-    canListUnpublishedSongs,
-    parseSongSearchInput,
-    InvalidSongSearchError,
-    SONG_SEARCH_REJECTIONS,
-  } = require(`${__hooks}/lib/song/dto.cjs`);
+  const { parseSongSearchInput, InvalidSongSearchError, SONG_SEARCH_REJECTIONS } = require(
+    `${__hooks}/lib/song/dto.cjs`,
+  );
+  const { checkUnpublishedSongAccess } = require(`${__hooks}/lib/song/service.cjs`);
   const { readSongSearchPage } = require(`${__hooks}/lib/song/repository.cjs`);
   const { HTTP_STATUS } = require(`${__hooks}/lib/httpStatus.cjs`);
   const fail = (status, code, message) => e.json(status, { status, code, message });
@@ -38,7 +36,7 @@ routerAdd('GET', '/api/dazbeat/songs/search', (e) => {
       laneCount,
       minLevel,
       maxLevel,
-      canListUnpublished: canListUnpublishedSongs(requestInfo.hasSuperuserAuth(), e.auth),
+      canListUnpublished: checkUnpublishedSongAccess(requestInfo.hasSuperuserAuth(), e.auth),
     });
   } catch (error) {
     if (error instanceof InvalidSongSearchError) {
@@ -47,8 +45,6 @@ routerAdd('GET', '/api/dazbeat/songs/search', (e) => {
     throw error;
   }
 
-  const { songs, hasMore } = readSongSearchPage(e.app, request);
-  const last = songs[songs.length - 1];
-  const next = hasMore ? { releasedOn: last.releasedOn, recordId: last.id } : null;
+  const { songs, next } = readSongSearchPage(e.app, request);
   return e.json(HTTP_STATUS.ok, { items: songs, next });
 });

@@ -12,6 +12,8 @@ const isReviewDecision = isOneOf(REVIEW_DECISIONS);
 
 type ModerationRejectionCode = 'invalid_review_status' | 'invalid_review_note' | 'already_reviewed';
 
+const REVIEW_NOTE_MAX_LENGTH = 500;
+
 export const MODERATION_REJECTIONS: Record<
   ModerationRejectionCode,
   { status: number; field: 'reviewStatus' | 'reviewNote'; message: string }
@@ -24,7 +26,7 @@ export const MODERATION_REJECTIONS: Record<
   invalid_review_note: {
     status: HTTP_STATUS.badRequest,
     field: 'reviewNote',
-    message: 'reviewNote is required to reject and must be up to 500 characters.',
+    message: `reviewNote is required to reject and must be up to ${REVIEW_NOTE_MAX_LENGTH} characters.`,
   },
   already_reviewed: {
     status: HTTP_STATUS.conflict,
@@ -40,8 +42,6 @@ export class InvalidModerationRequestError extends Error {
     super(MODERATION_REJECTIONS[code].message);
   }
 }
-
-export const REVIEW_NOTE_MAX_LENGTH = 500;
 
 interface ReviewFields {
   readonly reviewStatus: string;

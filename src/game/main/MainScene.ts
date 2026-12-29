@@ -50,11 +50,11 @@ import { queueAchievementEmblemLoads } from '../ui/view/widgets/achievementEmble
 import { Button, QUIET_PADDING_PX } from '../ui/view/widgets/Button.js';
 import {
   ACCOUNT_BUTTON_RIGHT_X_PX,
-  IDENTITY_CENTER_Y_PX,
   AccountNameplate,
   addAccountActionButton,
   GOOGLE_ICON_IMAGE,
   GOOGLE_ICON_SIZE_PX,
+  placeAccountButton,
 } from '../ui/view/widgets/accountCard.js';
 import { MENU_KEY_HINT_STYLE } from '../ui/view/widgets/keyHintView.js';
 import { getControlsBaselineYPx } from '../ui/view/widgets/auxiliaryButton.js';
@@ -63,10 +63,14 @@ import { pointButton } from '../ui/view/input/hoverTarget.js';
 import { queueImageLoads } from '../ui/view/textures/imageLoad.js';
 import { SoundEffects, queueSoundEffects } from '../ui/view/soundEffects.js';
 import { YOUTUBE_HEART_IMAGE, playYoutubeHearts } from './view/youtubeHearts.js';
-import { ListRowMarker, SelectedRowHalo } from '../ui/view/widgets/listRowFocus.js';
+import {
+  ListRowMarker,
+  SELECTED_HALO_ID,
+  SelectedRowHalo,
+} from '../ui/view/widgets/listRowFocus.js';
 import { MenuSceneChrome, getMenuSceneTextureUses } from '../ui/view/widgets/MenuSceneChrome.js';
 import { MaintenanceLine } from '../ui/view/widgets/MaintenanceLine.js';
-import { formatMaintenanceRange } from '../ui/state/format.js';
+import { formatDate, formatMaintenanceRange } from '../ui/state/format.js';
 import {
   TITLE_CHARACTER_IMAGE,
   TITLE_LOGO_Y_PX,
@@ -78,7 +82,7 @@ import { ConfirmDialog } from '../ui/view/widgets/ConfirmDialog.js';
 import {
   addSignInFailureDialog,
   getSignInFailureDialog,
-} from '../ui/view/widgets/SignInFailureDialog.js';
+} from '../ui/view/widgets/signInFailure.js';
 import { COLORS, LIST_ROW, SCREEN_LAYOUT, typeStyle } from '../ui/view/theme.js';
 import { MOTION } from '../ui/state/motion.js';
 
@@ -146,7 +150,6 @@ const PROFILE_REQUEST: SceneRequest = {
 const MENU_TOP_Y_PX = 560;
 // 곡 선택과 설정의 선택 행과 같은 별과 고리를 포커스된 항목에 둔다. 배경 그림 위라 판은 쓰지 않는다. 좌표는 버튼 기준이다.
 const MENU_FOCUS_NODE_ID = 'R17';
-const MENU_FOCUS_HALO_ID = 'R29';
 const MENU_FOCUS_NODE_X_PX = QUIET_PADDING_PX.xPx - LIST_ROW.nodeOffsetXPx;
 const YOUTUBE_URL = 'https://www.youtube.com/@dazbeeee';
 const YOUTUBE_ICON_TEXTURE_KEY = 'ui:youtube';
@@ -267,7 +270,7 @@ export class MainScene extends Phaser.Scene {
       ...getTitleBackdropTextureUses(this.celestial),
       this.celestial.atlasPresentations[LOADING_STAR_ID],
       this.celestial.atlasPresentations[MENU_FOCUS_NODE_ID],
-      this.celestial.atlasPresentations[MENU_FOCUS_HALO_ID],
+      this.celestial.atlasPresentations[SELECTED_HALO_ID],
     ]);
   }
 
@@ -300,10 +303,8 @@ export class MainScene extends Phaser.Scene {
                           label: content.text,
                         },
                   )
-                  .alignX(ACCOUNT_BUTTON_RIGHT_X_PX, 1);
-                account.button
-                  .setY(IDENTITY_CENTER_Y_PX - account.button.height / 2)
                   .setVisible(true);
+                placeAccountButton(account.button);
                 account.nameplate.render(null);
                 account.loadingStar.show(
                   panel.isSigningIn
@@ -350,7 +351,7 @@ export class MainScene extends Phaser.Scene {
               mainView.account.youtubeButton.render(getMainButtonView(next, 'youtube'));
               break;
             case 'controlsEntry':
-              mainView.chrome.renderControlsEntry(isControlsEntryHovered(next.hover));
+              controlsEntry.render(isControlsEntryHovered(next.hover));
               break;
             case 'controlsClose':
               mainView.chrome.controls.closeButton.render(getControlsCloseView(next.hover));
@@ -506,14 +507,9 @@ export class MainScene extends Phaser.Scene {
         const language = getLanguage(this.i18n);
         return mainView.noticeBoard.layout(
           items.map((notice) => {
-            const createdDate = new Date(notice.createdAtMs);
             return {
               title: notice.title[language],
-              dateLabel: [
-                createdDate.getFullYear(),
-                String(createdDate.getMonth() + 1).padStart(2, '0'),
-                String(createdDate.getDate()).padStart(2, '0'),
-              ].join('.'),
+              dateLabel: formatDate(notice.createdAtMs),
               body: splitNoticeBody(notice.body[language]),
             };
           }),
@@ -532,7 +528,6 @@ export class MainScene extends Phaser.Scene {
       {
         celestial: this.celestial,
         screen: 'main',
-        account: null,
       },
       {
         isLeaving: () => this.exit.kind === 'leaving',
@@ -568,7 +563,7 @@ export class MainScene extends Phaser.Scene {
       .setOrigin(0, 0);
     const accountButton = addAccountActionButton(this, pointButton(controller, 'account'));
     const youtubeButton = new Button(this, 0, 0, {
-      variant: 'quiet',
+      kind: 'quiet',
       focus: 'slide',
       label: 'YOUTUBE',
       pointer: pointButton(controller, 'youtube'),
@@ -593,7 +588,7 @@ export class MainScene extends Phaser.Scene {
     youtubeButton.alignX(ACCOUNT_BUTTON_RIGHT_X_PX, 1);
     // 공지를 불러오기 전에는 숨긴다.
     const noticeButton = new Button(this, 0, 0, {
-      variant: 'quiet',
+      kind: 'quiet',
       focus: 'slide',
       label: 'NOTICE',
       pointer: pointButton(controller, 'notice'),
@@ -610,7 +605,7 @@ export class MainScene extends Phaser.Scene {
       .setY(youtubeButton.y + (youtubeButton.height - noticeButton.height) / 2)
       .alignX(youtubeButton.x - NOTICE_YOUTUBE_GAP_PX, 1);
     const feedbackButton = new Button(this, 0, 0, {
-      variant: 'quiet',
+      kind: 'quiet',
       focus: 'slide',
       label: 'FEEDBACK',
       pointer: pointButton(controller, 'feedback'),
@@ -636,7 +631,7 @@ export class MainScene extends Phaser.Scene {
     const createMenuButton = (item: MainMenuItem): MenuButtonView => {
       const button = new Button(this, SCREEN_LAYOUT.leftXPx, MENU_TOP_Y_PX, {
         label: MENU_ITEMS[item].label,
-        variant: 'quiet',
+        kind: 'quiet',
         focus: 'slide',
         pointer: pointButton(controller, item),
       });
@@ -651,7 +646,7 @@ export class MainScene extends Phaser.Scene {
         },
         this.celestial.atlasPresentations[MENU_FOCUS_NODE_ID],
       );
-      const halo = new SelectedRowHalo(this, this.celestial.atlasPresentations[MENU_FOCUS_HALO_ID]);
+      const halo = new SelectedRowHalo(this, this.celestial.atlasPresentations[SELECTED_HALO_ID]);
       // 버튼에 넣어 메뉴 자리와 숨김을 함께 따른다.
       button.addAt([...marker.getVisuals(), halo.sprite], 0);
       return {
@@ -712,7 +707,7 @@ export class MainScene extends Phaser.Scene {
         credits: createMenuButton('credits'),
       },
     };
-    chrome.start(logo.getBounds());
+    const controlsEntry = chrome.start(logo.getBounds());
     const scrollNoticeBoard = (
       _pointer: Phaser.Input.Pointer,
       _over: unknown,

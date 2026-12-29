@@ -35,7 +35,7 @@ routerAdd(
       issue: explainStatements((app) => issuePlaySession(app, auth, chart)).flat(),
       guest: explainStatements((app) => recordGuestPlayer(app, partition)).flat(),
       decide: explainStatements((app) =>
-        applyPlayDecision(app, {
+        applyPlayDecision(createContext(app), {
           playId,
           decision: 'approved',
           note: '',

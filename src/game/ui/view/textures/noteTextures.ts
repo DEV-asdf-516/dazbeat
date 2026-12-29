@@ -4,6 +4,7 @@ import { getProgress, lerp } from '../../../../range.js';
 import { createCanvasTexture } from './canvasTexture.js';
 import { PIXEL_BYTES, PIXEL_CHANNEL } from './imagePixels.js';
 import { fillGradient, maskHorizontally, rgba, white } from './lightTextures.js';
+import { fillStar } from './starShapes.js';
 import { COLORS, cssColor } from '../theme.js';
 
 // 사방 여백은 halo blur 가 잘리지 않을 만큼 둔다.
@@ -438,27 +439,23 @@ function paintStarButton(context: CanvasRenderingContext2D, plate: NotePlate): v
   const notchXPx = xPx + radiusPx + STAR_BUTTON_NOTCH_INSET * notchScale;
   const notchYPx = yPx + plate.heightPx / 2;
   context.fillStyle = white(STAR_BUTTON_NOTCH_HIGHLIGHT_ALPHA);
-  traceStar(context, notchXPx, notchYPx + 1, notchScale);
-  context.fill();
+  fillStar(
+    context,
+    notchXPx,
+    notchYPx + 1,
+    STAR_BUTTON_NOTCH_POINTS,
+    STAR_BUTTON_NOTCH_OUTER_RADIUS * notchScale,
+    notchScale,
+  );
   context.fillStyle = cssColor(COLORS.noteShade);
-  traceStar(context, notchXPx, notchYPx, notchScale);
-  context.fill();
-}
-
-function traceStar(
-  context: CanvasRenderingContext2D,
-  centerXPx: number,
-  centerYPx: number,
-  scale: number,
-): void {
-  const vertexCount = STAR_BUTTON_NOTCH_POINTS * 2;
-  context.beginPath();
-  for (let i = 0; i < vertexCount; i++) {
-    const radiusPx = (i % 2 === 0 ? STAR_BUTTON_NOTCH_OUTER_RADIUS : 1) * scale;
-    const angle = (Math.PI * i) / STAR_BUTTON_NOTCH_POINTS - Math.PI / 2;
-    context.lineTo(centerXPx + radiusPx * Math.cos(angle), centerYPx + radiusPx * Math.sin(angle));
-  }
-  context.closePath();
+  fillStar(
+    context,
+    notchXPx,
+    notchYPx,
+    STAR_BUTTON_NOTCH_POINTS,
+    STAR_BUTTON_NOTCH_OUTER_RADIUS * notchScale,
+    notchScale,
+  );
 }
 
 // miss drain 은 색을 채널마다 nightTrace 와 곱해 밤하늘 쪽으로 가라앉힌다.

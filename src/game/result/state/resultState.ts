@@ -87,6 +87,7 @@ export interface ToastQueue {
 }
 
 export interface ResultState {
+  readonly kind: 'open';
   readonly retryChart: ChartRef;
   readonly hover: ResultHover | null;
   readonly focus: ResultMenuItem;
@@ -111,6 +112,7 @@ export function createResultState(
   report: ResultReport = { kind: 'graded' },
 ): ResultState {
   return {
+    kind: 'open',
     retryChart,
     hover: null,
     focus: 'retry',
@@ -405,7 +407,7 @@ export function getResultExitRequest(
   }
 }
 
-export function queueToasts(state: ResultState, contents: readonly ToastContent[]): ResultState {
+function queueToasts(state: ResultState, contents: readonly ToastContent[]): ResultState {
   return {
     ...state,
     toasts: admitWaiting({

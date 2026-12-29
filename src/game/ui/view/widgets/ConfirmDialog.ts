@@ -26,7 +26,7 @@ const BODY_GAP_PX = 12;
 const ACTIONS_GAP_PX = 28;
 const BUTTON_GAP_PX = 12;
 const BUTTON_HEIGHT_PX = 44;
-const BUTTON_PADDING_X_PX = 20;
+export const CONFIRM_BUTTON_PADDING_X_PX = 20;
 const BUTTON_BORDER_PX = 1;
 const BUTTON_HOVER_FILL = 0x1a2740;
 const TITLE_TYPE = {
@@ -76,17 +76,17 @@ const ACCEPT_TONE_FILLS: Record<ConfirmTone, { hover: number; pressed: number }>
   },
 };
 
-type ButtonStyle<V extends ButtonOptions['variant']> = Omit<
-  Extract<ButtonOptions, { variant: V }>,
+type ButtonStyle<V extends ButtonOptions['kind']> = Omit<
+  Extract<ButtonOptions, { kind: V }>,
   'label' | 'pointer'
 >;
 
 function createAcceptStyle(tone: ConfirmTone): ButtonStyle<'secondary'> {
   const toneColor = ACCEPT_TONE_COLORS[tone];
   return {
-    variant: 'secondary',
+    kind: 'secondary',
     heightPx: BUTTON_HEIGHT_PX,
-    paddingXPx: BUTTON_PADDING_X_PX,
+    paddingXPx: CONFIRM_BUTTON_PADDING_X_PX,
     labelType: BUTTON_LABEL_TYPE,
     borderWidthPx: BUTTON_BORDER_PX,
     focus: 'glow',
@@ -108,9 +108,9 @@ const ACCEPT_STYLES: Readonly<Record<ConfirmTone, ButtonStyle<'secondary'>>> = {
 
 // 다른 창도 확인 창과 같은 버튼을 쓰도록 생성 옵션을 이곳 하나에서 정한다.
 export const CONFIRM_CANCEL_BUTTON: ButtonStyle<'quiet'> = {
-  variant: 'quiet',
+  kind: 'quiet',
   heightPx: BUTTON_HEIGHT_PX,
-  paddingXPx: BUTTON_PADDING_X_PX,
+  paddingXPx: CONFIRM_BUTTON_PADDING_X_PX,
   focus: 'slide',
   colors: CANCEL_BUTTON_COLORS,
   labelType: BUTTON_LABEL_TYPE,

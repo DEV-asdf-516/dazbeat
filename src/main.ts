@@ -36,9 +36,8 @@ import type { AccountSource } from './game/ui/state/accountIdentity.js';
 import type { AccountAuth } from './game/app/accountState.js';
 import { loadCelestialCatalog } from './game/celestial/state/celestialCatalog.js';
 import { createGameConfig } from './game/app/config.js';
-import { BootErrorScene } from './game/boot/BootErrorScene.js';
+import { BootErrorScene, getBootFailureLines } from './game/boot/BootErrorScene.js';
 import { getBootFailure } from './game/boot/state/bootErrorState.js';
-import { getBootFailureLines } from './game/boot/view/bootFailureLines.js';
 import { LoadingController } from './game/boot/LoadingController.js';
 import { LoadingShell } from './game/boot/view/LoadingShell.js';
 import { ChartEditorScene } from './game/editor/ChartEditorScene.js';
@@ -58,6 +57,7 @@ import { ProfileScene } from './game/profile/ProfileScene.js';
 import type { RankingPorts } from './game/ranking/RankingController.js';
 import { RankingScene } from './game/ranking/RankingScene.js';
 import { ResultScene } from './game/result/ResultScene.js';
+import { CalibrationScene } from './game/settings/CalibrationScene.js';
 import { SettingsScene } from './game/settings/SettingsScene.js';
 import { SharedSongFeeds } from './game/app/SongFeed.js';
 import type { SongBatchLoader } from './game/app/SongFeed.js';
@@ -374,6 +374,7 @@ await Promise.all([loadSongCatalog(), celestialLoad]).then(
         () => loadMaintenance(pb, save),
       ),
       new SettingsScene(save, i18n, celestial, menuMusic, account),
+      new CalibrationScene(save, mvLayer, i18n, celestial, isSoftwareRendering),
       new ProfileScene(save, i18n, celestial, profilePorts, account),
       new RankingScene(save, i18n, celestial, achievements, rankingPorts, account),
       new GameplayScene(
@@ -409,11 +410,12 @@ await Promise.all([loadSongCatalog(), celestialLoad]).then(
     console.error('Failed to start game', error);
     const savedMaintenance = save.loadMaintenanceWindow();
     const failure = getBootFailure(savedMaintenance, Date.now());
-    const failureLines = getBootFailureLines(i18n, failure);
+    const { message, hint } = getBootFailureLines(i18n, failure);
+    const failureText = `${message} ${hint}`;
     // 실패 화면도 천체 배경을 그리므로, 천체 목록까지 못 받았을 때만 글자로 알린다.
     await celestialLoad.then(
       async (celestial) => {
-        await preloadCjkFonts(failureLines.join(''));
+        await preloadCjkFonts(failureText);
         startGame([
           new BootErrorScene(i18n, celestial, {
             retry: () => window.location.reload(),
@@ -422,8 +424,9 @@ await Promise.all([loadSongCatalog(), celestialLoad]).then(
           }),
         ]);
       },
-      () => {
-        gameElement.textContent = failureLines.join(' ');
+      (celestialError: unknown) => {
+        console.error('Failed to load the celestial catalog', celestialError);
+        gameElement.textContent = failureText;
         gameElement.classList.add('boot-error');
         loading.remove();
       },

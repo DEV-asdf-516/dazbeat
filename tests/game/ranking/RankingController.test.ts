@@ -12,8 +12,9 @@ import {
   getRankingRows,
 } from '../../../src/game/ranking/state/rankingState.js';
 import type { RankingState } from '../../../src/game/ranking/state/rankingState.js';
-import type { SoundEffect } from '../../../src/game/ui/view/soundEffects.js';
+import type { SoundEffect } from '../../../src/game/ui/state/soundEffect.js';
 import { requireDefined } from '../../../src/invariant.js';
+import { readMenuAction } from '../../../src/game/ui/state/menuAction.js';
 
 const SONG: Song = {
   id: 'song-1',
@@ -371,6 +372,34 @@ describe('RankingController', () => {
       expect(harness.last().topRow).toBe(12);
     });
 
+    it('scrolls one row for each up or down key, repeated or not, and ignores page and end keys', async () => {
+      const harness = await loaded(
+        boardOf('easy-4', {
+          top,
+          totalPlayers: 20,
+        }),
+      );
+      const press = (code: string, isRepeat: boolean): void =>
+        harness.controller.handleMenuKey(
+          readMenuAction({
+            code,
+            repeat: isRepeat,
+          }),
+        );
+
+      press('ArrowDown', false);
+      press('KeyS', false);
+      press('ArrowDown', true);
+      press('KeyS', true);
+      expect(harness.last().topRow).toBe(4);
+      press('ArrowUp', false);
+      press('KeyW', true);
+      expect(harness.last().topRow).toBe(2);
+      const shown = harness.last();
+      ['PageUp', 'PageDown', 'Home', 'End'].forEach((code) => press(code, false));
+      expect(harness.last()).toBe(shown);
+    });
+
     it('does not scroll while a dialog is open', async () => {
       const harness = await loaded(
         boardOf('easy-4', {
@@ -468,7 +497,7 @@ describe('RankingController', () => {
         rank: myRank,
         hasTopBadge: true,
       });
-      expect(rows.find((row) => !row.isMe && row.tier === 'plain')?.hasTopBadge).toBe(false);
+      expect(rows.find((row) => !row.isMe && row.rank > 3)?.hasTopBadge).toBe(false);
     });
 
     it.each([
@@ -495,7 +524,6 @@ describe('RankingController', () => {
       expect(rows.at(-1)).toMatchObject({
         nickname: 'me',
         isMe: true,
-        tier: 'none',
         outsideTopRank: label,
       });
       expect(rows.at(0)?.outsideTopRank).toBeNull();
@@ -624,6 +652,30 @@ describe('RankingController', () => {
       hover: null,
     });
     expect(harness.request(1).chartId).toBe('easy-4');
+  });
+
+  it('closes the load failure when a sign-in started before it reloads the board', async () => {
+    const signIns: ((user: AuthUser) => void)[] = [];
+    const harness = createHarness(
+      false,
+      new Map(),
+      () => new Promise((resolve) => signIns.push(resolve)),
+    );
+    harness.controller.pointerDown('accountSignIn');
+    harness.controller.pointerUp('accountSignIn');
+    harness.request(0).reject(new Error('network'));
+    await flush();
+    expect(harness.last().dialog).toBe('failed');
+
+    requireDefined(signIns[0], 'Missing sign-in', 0)(USER);
+    await flush();
+    harness.request(1).resolve(boardOf('easy-4'));
+    await flush();
+
+    expect(harness.last()).toMatchObject({
+      load: { kind: 'loaded' },
+      dialog: 'none',
+    });
   });
 
   it('keeps the guest board when sign-in is cancelled', async () => {

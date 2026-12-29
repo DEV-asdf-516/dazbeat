@@ -60,13 +60,12 @@ export function applyPlayAchievements(
         constellation: song.constellation,
       };
       savePlayChartMark(tx, userId, stored);
-      return {
-        ...stored,
+      return Object.assign({}, stored, {
         isCurrent:
           chart.current !== null &&
           chartRevision === chart.current.revision &&
           chart.current.isPublished,
-      };
+      });
     });
   return saveUserAchievements(
     tx,
@@ -78,7 +77,7 @@ export function applyPlayAchievements(
 // 소급된 기록이나 콘텐츠 변경으로 새로 증명된 업적을 조회 때 지급해, 돌려준 업적에 방금 쓴 것이
 // 항상 반영된다. 대부분의 조회는 지급할 것이 없으므로, 새 것이 있을 때만 쓰기 트랜잭션을 잡고
 // 그 안에서 다시 평가한다.
-export function grantUserAchievements(app: TransactionalApp, userId: string): UserAchievements {
+function grantUserAchievements(app: TransactionalApp, userId: string): UserAchievements {
   const ctx = createContext(app);
   const evaluated = evaluateUserAchievements(ctx, userId, readMarks(ctx, userId));
   if (evaluated.newSongMarks.length === 0 && evaluated.newAchievements.length === 0) {

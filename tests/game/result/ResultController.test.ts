@@ -19,7 +19,7 @@ import type {
   ResultReport,
 } from '../../../src/game/app/sceneRoutes.js';
 import { requireDefined } from '../../../src/invariant.js';
-import type { SoundEffect } from '../../../src/game/ui/view/soundEffects.js';
+import type { SoundEffect } from '../../../src/game/ui/state/soundEffect.js';
 
 function achievementOf(id: AchievementId): NamedAchievementDefinition {
   return {

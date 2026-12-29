@@ -4,6 +4,7 @@ import { requireDefined } from '../../../src/invariant.js';
 import type { JsvmSecurity, TransactionalApp } from '../jsvm.js';
 import type { RejoinBlockKeys, SignInEmail } from './dto.js';
 import {
+  GOOGLE_PROVIDER,
   deleteUser,
   hasUnknownKeyRows,
   isIdentityBlocked,
@@ -13,7 +14,6 @@ import {
 } from './repository.js';
 
 const KEY_ID_TEXT = 'dazbeat:rejoin-block-key-id';
-const GOOGLE_PROVIDER = 'google';
 
 interface CheckRuntime {
   readonly security: JsvmSecurity;
@@ -48,6 +48,19 @@ export function checkSignInAllowed(
         kind: 'rejected',
         code: 'sign_in_not_allowed',
       };
+}
+
+interface AccountIdentity {
+  readonly provider: string;
+  readonly providerId: string;
+}
+
+function identityDigestOf(
+  security: JsvmSecurity,
+  { provider, providerId }: AccountIdentity,
+  key: string,
+): string {
+  return security.hs256(`${provider}:${providerId}`, key);
 }
 
 function keyIdOf(security: JsvmSecurity, key: string): string {
@@ -97,7 +110,14 @@ export function deleteAccount(
     }
     saveDeletedIdentity(tx, {
       provider: GOOGLE_PROVIDER,
-      identityDigest: runtime.security.hs256(`${GOOGLE_PROVIDER}:${providerId}`, keys.current),
+      identityDigest: identityDigestOf(
+        runtime.security,
+        {
+          provider: GOOGLE_PROVIDER,
+          providerId,
+        },
+        keys.current,
+      ),
       keyId: keyIdOf(runtime.security, keys.current),
     });
     // 종속 기록과 외부 인증 연결은 PocketBase cascade 가 같은 트랜잭션에서 지운다.
@@ -112,7 +132,7 @@ export function checkRejoin(
   runtime: CheckRuntime,
   tx: JsvmContext,
   keys: RejoinBlockKeys,
-  identity: { readonly provider: string; readonly providerId: string },
+  identity: AccountIdentity,
 ): RejoinCheck {
   if (hasUnknownKeys(runtime, tx, keys)) {
     return {
@@ -127,7 +147,7 @@ export function checkRejoin(
     };
   }
   const digests = [keys.current, ...keys.retired].map((key) =>
-    runtime.security.hs256(`${identity.provider}:${identity.providerId}`, key),
+    identityDigestOf(runtime.security, identity, key),
   );
   if (isIdentityBlocked(tx, identity.provider, digests)) {
     return {

@@ -1,3 +1,4 @@
+import { SETTINGS_KEY } from '../../../storage/settingsKey.js';
 import { detectLanguage, parseLanguage } from '../../../i18n/language.js';
 import type { Language } from '../../../i18n/language.js';
 import { parseJson } from '../../../json.js';
@@ -16,7 +17,7 @@ const MOBILE_NOTICE_IMAGE_SIZE_PX = 384;
 function readSavedLanguage(): Language | undefined {
   let text: string | null;
   try {
-    text = localStorage.getItem('dazbeat:settings:v1');
+    text = localStorage.getItem(SETTINGS_KEY);
   } catch {
     return undefined;
   }

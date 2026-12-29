@@ -41,6 +41,8 @@ const TOGGLE_CODE = 'KeyH';
 // 도움말 그림은 레인 하나만 그려 레인 2 의 키를 보인다(기본 4K 는 F).
 const HELP_LANE_INDEX = 1;
 const MOVE_KEYS = '↑↓';
+const PAGE_KEYS = 'PgUp/PgDn';
+const END_KEYS = 'Home/End';
 const SELECT_KEY = 'Enter';
 const BACK_KEY = 'Esc';
 const ADJUST_KEYS = '←→';
@@ -172,6 +174,14 @@ export function getControlsGuide(
         {
           keys: [MOVE_KEYS],
           label: messages.menu.move,
+        },
+        {
+          keys: [PAGE_KEYS],
+          label: messages.menu.movePage,
+        },
+        {
+          keys: [END_KEYS],
+          label: messages.menu.moveEnds,
         },
         {
           keys: [SELECT_KEY],

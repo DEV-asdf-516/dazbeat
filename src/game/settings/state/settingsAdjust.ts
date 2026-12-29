@@ -16,7 +16,9 @@ export type SettingsRow =
   | { kind: 'scrollSpeedUnit' }
   | { kind: 'scrollSpeed' }
   | { kind: 'mvMode' }
+  | { kind: 'accuracyDisplay' }
   | { kind: 'language' }
+  | { kind: 'calibrate' }
   | { kind: 'key'; lane: Lane };
 
 // 0.1 같은 소수 step 을 더할 때 생기는 부동소수 오차(0.7 + 0.1 = 0.7999…)를 지운다.
@@ -87,6 +89,8 @@ export function adjustSetting(
       });
     case 'mvMode':
       return withChange(settings, { mvMode: stepItem(MV_MODES, settings.mvMode, direction) });
+    case 'accuracyDisplay':
+      return withChange(settings, { isAccuracyShown: direction === 'next' });
     case 'language': {
       const next = stepItem(LANGUAGES, language, direction);
       return next === language
@@ -96,6 +100,7 @@ export function adjustSetting(
             language: next,
           };
     }
+    case 'calibrate':
     case 'key':
       return settings;
   }

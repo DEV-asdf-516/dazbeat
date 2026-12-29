@@ -13,9 +13,11 @@ import type {
 import { isDraftDirty } from '../../../src/game/editor/state/chartDraft.js';
 import type { ChartDraft } from '../../../src/game/editor/state/chartDraft.js';
 import {
-  canClearNotes,
-  canDeleteSelected,
-  canSave,
+  createEditorLayout,
+  getLaneAtXPx,
+  getLaneCenterXPx,
+} from '../../../src/game/editor/state/chartEditorLayout.js';
+import {
   getEditorDecorations,
   getEditorStatus,
   getEditorButtonView,
@@ -23,7 +25,6 @@ import {
   getPending,
   getSelection,
   getSession,
-  getTransport,
   hasUnsavedChanges,
 } from '../../../src/game/editor/state/chartEditorState.js';
 import type {
@@ -359,10 +360,14 @@ function pressButton(harness: Harness, button: EditorButton): void {
   harness.editor.pointerUp(button);
 }
 
+function isButtonEnabled(state: ChartEditorState, button: EditorButton): boolean {
+  return getEditorButtonView(state, button).appearance !== 'disabled';
+}
+
 function startPlaying(harness: Harness): void {
   harness.editor.togglePlayback();
   reportPlayerState(harness, 'playing');
-  expect(getTransport(harness.editor.state).kind).toBe('playing');
+  expect(harness.editor.state.playhead.transport.kind).toBe('playing');
 }
 
 beforeEach(() => {
@@ -731,6 +736,22 @@ describe('clearing notes', () => {
     expect([editing.editor.state, loading.editor.state]).toEqual(states);
   });
 
+  it('adds a note to the pointed lane and to the edge lane when pointed outside the lanes', async () => {
+    const layout = createEditorLayout(1920, 1080);
+    const { leftPx, widthPx } = layout.lanes;
+    const harness = await openLoaded();
+
+    addTap(harness, 3000, getLaneAtXPx(layout, 4, leftPx - 1));
+    addTap(harness, 4000, getLaneAtXPx(layout, 4, getLaneCenterXPx(layout, 4, 2)));
+    addTap(harness, 5000, getLaneAtXPx(layout, 4, leftPx + widthPx));
+
+    expect(
+      getNotes(harness.editor.state)
+        .filter(({ timeMs }) => timeMs >= 3000)
+        .map(({ lane }) => lane),
+    ).toEqual([0, 2, 3]);
+  });
+
   it('does not ask when the only note is a hold still being created', async () => {
     const harness = await openLoaded();
     harness.editor.selectTool('hold');
@@ -738,7 +759,7 @@ describe('clearing notes', () => {
       lane: 3,
       timeMs: 3000,
     });
-    expect(canClearNotes(harness.editor.state)).toBe(true);
+    expect(isButtonEnabled(harness.editor.state, 'clear')).toBe(true);
 
     pressButton(harness, 'clear');
 
@@ -777,7 +798,7 @@ describe('the open confirm dialog', () => {
 
   it('pauses playback when opened and applies the save result', async () => {
     const harness = await heldWhileSaving();
-    expect(getTransport(harness.editor.state)).toEqual({ kind: 'paused' });
+    expect(harness.editor.state.playhead.transport).toEqual({ kind: 'paused' });
     expect(harness.pauseCount).toBe(1);
 
     lastSave(harness).resolve(SAVED);
@@ -806,10 +827,10 @@ describe('the open confirm dialog', () => {
 
     lastSave(harness).resolve(SAVED);
     await flush();
-    expect(canSave(harness.editor.state)).toBe(false);
+    expect(isButtonEnabled(harness.editor.state, 'save')).toBe(false);
     pressButton(harness, 'confirmCancel');
 
-    expect(canSave(harness.editor.state)).toBe(true);
+    expect(isButtonEnabled(harness.editor.state, 'save')).toBe(true);
   });
 
   it('keeps DELETE and CLEAR as they were', async () => {
@@ -817,9 +838,9 @@ describe('the open confirm dialog', () => {
     addTap(harness, 3000);
     harness.editor.back();
 
-    expect(canDeleteSelected(harness.editor.state)).toBe(true);
-    expect(canClearNotes(harness.editor.state)).toBe(true);
-    expect(canSave(harness.editor.state)).toBe(false);
+    expect(isButtonEnabled(harness.editor.state, 'delete')).toBe(true);
+    expect(isButtonEnabled(harness.editor.state, 'clear')).toBe(true);
+    expect(isButtonEnabled(harness.editor.state, 'save')).toBe(false);
   });
 });
 
@@ -982,12 +1003,12 @@ describe('gestures', () => {
   it('deletes the selected note', async () => {
     const harness = await openLoaded();
     addTap(harness, 3000);
-    expect(canDeleteSelected(harness.editor.state)).toBe(true);
+    expect(isButtonEnabled(harness.editor.state, 'delete')).toBe(true);
 
     harness.editor.deleteSelected();
 
     expect(getNotes(harness.editor.state)).toEqual([]);
-    expect(canDeleteSelected(harness.editor.state)).toBe(false);
+    expect(isButtonEnabled(harness.editor.state, 'delete')).toBe(false);
   });
 });
 
@@ -1139,7 +1160,7 @@ describe('saving', () => {
       notes,
     });
     expect(getEditorStatus(harness.editor.state)).toEqual({ kind: 'unsaved' });
-    expect(canSave(harness.editor.state)).toBe(false);
+    expect(isButtonEnabled(harness.editor.state, 'save')).toBe(false);
   });
 
   it('clears unsaved changes when nothing was edited during the save', async () => {
@@ -1164,7 +1185,7 @@ describe('saving', () => {
     ]);
     expect(getDraft(harness).song).toBe(savedSong);
     expect(hasUnsavedChanges(harness.editor.state)).toBe(false);
-    expect(canSave(harness.editor.state)).toBe(false);
+    expect(isButtonEnabled(harness.editor.state, 'save')).toBe(false);
   });
 
   it('keeps edits made during the save as unsaved', async () => {
@@ -1181,7 +1202,7 @@ describe('saving', () => {
     expect(getNotes(harness.editor.state)).toBe(edited);
     expect(getEditorStatus(harness.editor.state)).toEqual({ kind: 'unsaved' });
     expect(hasUnsavedChanges(harness.editor.state)).toBe(true);
-    expect(canSave(harness.editor.state)).toBe(true);
+    expect(isButtonEnabled(harness.editor.state, 'save')).toBe(true);
   });
 
   it('keeps the saved notes when a hold started during the save is cancelled after it', async () => {
@@ -1244,11 +1265,11 @@ describe('saving', () => {
     await flush();
 
     expect(getPending(harness.editor.state)).toEqual({ kind: 'saveFailed' });
-    expect(canSave(harness.editor.state)).toBe(false);
+    expect(isButtonEnabled(harness.editor.state, 'save')).toBe(false);
     harness.editor.confirmPending();
     expect(getPending(harness.editor.state)).toBeNull();
     expect(getEditorStatus(harness.editor.state)).toEqual({ kind: 'unsaved' });
-    expect(canSave(harness.editor.state)).toBe(true);
+    expect(isButtonEnabled(harness.editor.state, 'save')).toBe(true);
   });
 
   it('closes a save notice with back without leaving', async () => {
@@ -1324,7 +1345,7 @@ describe('saving', () => {
     expect(draft.savedNotes).toBe(before.savedNotes);
     expect(draft.baseRevision).toBe(LOADED_REVISION);
     expect(harness.applied).toEqual([]);
-    expect(canSave(harness.editor.state)).toBe(true);
+    expect(isButtonEnabled(harness.editor.state, 'save')).toBe(true);
 
     addTap(harness, 5000, 1);
     expect(getEditorStatus(harness.editor.state)).toEqual({ kind: 'unsaved' });
@@ -1598,7 +1619,7 @@ describe('playback', () => {
 
     harness.editor.togglePlayback();
     expect(harness.requestedSec).toEqual([3]);
-    expect(getTransport(harness.editor.state).kind).toBe('starting');
+    expect(harness.editor.state.playhead.transport.kind).toBe('starting');
     harness.nowMs += 1000;
     harness.editor.advancePlayback();
     expect(harness.editor.state.playhead.currentTimeMs).toBe(3000);
@@ -1638,7 +1659,7 @@ describe('playback', () => {
 
     moveVideoTo(harness, 9.999);
     harness.editor.advancePlayback();
-    expect(getTransport(harness.editor.state).kind).toBe('playing');
+    expect(harness.editor.state.playhead.transport.kind).toBe('playing');
 
     moveVideoTo(harness, 10);
     harness.editor.advancePlayback();
@@ -1654,7 +1675,7 @@ describe('playback', () => {
     startPlaying(harness);
 
     harness.editor.togglePlayback();
-    expect(getTransport(harness.editor.state)).toEqual({ kind: 'paused' });
+    expect(harness.editor.state.playhead.transport).toEqual({ kind: 'paused' });
     startPlaying(harness);
     harness.editor.seek(5000);
 
@@ -1669,11 +1690,11 @@ describe('playback', () => {
     const harness = await openLoaded();
     startPlaying(harness);
     reportPlayerState(harness, 'buffering');
-    expect(getTransport(harness.editor.state).kind).toBe('playing');
+    expect(harness.editor.state.playhead.transport.kind).toBe('playing');
 
     reportPlayerState(harness, 'ended');
 
-    expect(getTransport(harness.editor.state)).toEqual({ kind: 'paused' });
+    expect(harness.editor.state.playhead.transport).toEqual({ kind: 'paused' });
   });
 
   it('does not start before the player is ready or without a draft', async () => {
@@ -1696,7 +1717,7 @@ describe('playback', () => {
   it('ignores a late playing report after another chart is opened', async () => {
     const harness = await openLoaded();
     harness.editor.togglePlayback();
-    expect(getTransport(harness.editor.state).kind).toBe('starting');
+    expect(harness.editor.state.playhead.transport.kind).toBe('starting');
 
     harness.editor.selectDifficulty('hard');
     const reopened = harness.editor.state;
@@ -1717,7 +1738,7 @@ describe('playback', () => {
 
     reportPlayerState(harness, 'playing');
 
-    expect(getTransport(harness.editor.state)).toEqual({ kind: 'paused' });
+    expect(harness.editor.state.playhead.transport).toEqual({ kind: 'paused' });
     expect(harness.pauseCount).toBe(2);
     reportPlayerState(harness, 'paused');
     expect(harness.pauseCount).toBe(2);
@@ -1761,7 +1782,7 @@ describe('video player', () => {
 
     expect(first.isDestroyed).toBe(true);
     expect(harness.pauseCount).toBe(pauseCount);
-    expect(getTransport(harness.editor.state)).toEqual({ kind: 'paused' });
+    expect(harness.editor.state.playhead.transport).toEqual({ kind: 'paused' });
     expect(harness.editor.state.player).toEqual({ kind: 'loading' });
   });
 
@@ -1807,7 +1828,7 @@ describe('video player', () => {
         code: 150,
       },
     });
-    expect(getTransport(harness.editor.state)).toEqual({ kind: 'paused' });
+    expect(harness.editor.state.playhead.transport).toEqual({ kind: 'paused' });
   });
 
   it('ignores a late load and late events of the previous song', async () => {
@@ -1966,7 +1987,7 @@ describe('TEST PLAY', () => {
 
     pressTestPlay(harness);
 
-    expect(getTransport(harness.editor.state).kind).toBe('paused');
+    expect(harness.editor.state.playhead.transport.kind).toBe('paused');
   });
 
   it('does nothing while loading or saving', async () => {
@@ -2128,7 +2149,7 @@ describe('level', () => {
     pressButton(harness, 'levelUp');
 
     expect(hasUnsavedChanges(harness.editor.state)).toBe(true);
-    expect(canSave(harness.editor.state)).toBe(true);
+    expect(isButtonEnabled(harness.editor.state, 'save')).toBe(true);
     pressButton(harness, 'save');
 
     expect(lastSave(harness).level).toBe(2);

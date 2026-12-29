@@ -1,3 +1,4 @@
+import type { QuitConfirmReason } from './quitConfirm.js';
 import type { PlaybackStatus } from '../../../audio/LeadInPlayback.js';
 import type { YouTubeErrorKind } from '../../../audio/YouTubePlayer.js';
 import type { StateReader } from '../../../changedRegions.js';
@@ -172,30 +173,45 @@ export function getMvModeMarks(
 
 export type GameplayButton = 'back' | 'quitCancel' | 'quitAccept';
 
+export type QuitConfirm =
+  { readonly kind: 'closed' } | { readonly kind: 'open'; readonly reason: QuitConfirmReason };
+
+const QUIT_CONFIRM_CLOSED: QuitConfirm = { kind: 'closed' };
+
 export interface GameplayButtons {
   readonly hover: ButtonHover<GameplayButton> | null;
-  readonly isQuitConfirmOpen: boolean;
+  readonly quitConfirm: QuitConfirm;
 }
 
 export const INITIAL_GAMEPLAY_BUTTONS: GameplayButtons = {
   hover: null,
-  isQuitConfirmOpen: false,
+  quitConfirm: QUIT_CONFIRM_CLOSED,
 };
 
 export function withQuitConfirmOpen(
   buttons: GameplayButtons,
-  isQuitConfirmOpen: boolean,
+  reason: QuitConfirmReason,
 ): GameplayButtons {
-  if (buttons.isQuitConfirmOpen === isQuitConfirmOpen) {
-    return buttons;
-  }
-  return {
-    isQuitConfirmOpen,
-    // Phaser 는 숨긴 대상에 POINTER_OUT 을 보내지 않으므로 확인 창을 닫을 때 그 안 버튼의 hover 를 푼다.
-    hover: isQuitConfirmOpen
-      ? buttons.hover
-      : unhoverButton(unhoverButton(buttons.hover, 'quitCancel'), 'quitAccept'),
-  };
+  const { quitConfirm } = buttons;
+  return quitConfirm.kind === 'open' && quitConfirm.reason === reason
+    ? buttons
+    : {
+        ...buttons,
+        quitConfirm: {
+          kind: 'open',
+          reason,
+        },
+      };
+}
+
+export function withQuitConfirmClosed(buttons: GameplayButtons): GameplayButtons {
+  return buttons.quitConfirm.kind === 'closed'
+    ? buttons
+    : {
+        quitConfirm: QUIT_CONFIRM_CLOSED,
+        // Phaser 는 숨긴 대상에 POINTER_OUT 을 보내지 않으므로 확인 창을 닫을 때 그 안 버튼의 hover 를 푼다.
+        hover: unhoverButton(unhoverButton(buttons.hover, 'quitCancel'), 'quitAccept'),
+      };
 }
 
 function withHover(buttons: GameplayButtons, hover: GameplayButtons['hover']): GameplayButtons {

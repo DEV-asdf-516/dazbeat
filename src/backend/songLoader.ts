@@ -68,23 +68,23 @@ function readCharts(record: RecordModel): SongCharts {
 }
 
 function parseSongRecord(pb: PocketBase, record: RecordModel): Song {
-  const credit = readRecordField(record, 'songs', 'credit', isCredit);
-  const previewStartMs = readRecordField(record, 'songs', 'previewStartMs', isFiniteNumber);
+  const credit = readRecordField(record, SONGS.credit, isCredit);
+  const previewStartMs = readRecordField(record, SONGS.previewStartMs, isFiniteNumber);
   return {
-    id: readRecordField(record, 'songs', 'key', isString),
-    title: readRecordField(record, 'songs', 'title', isString),
-    category: readRecordField(record, 'songs', 'category', isCategory),
-    youtubeVideoId: readRecordField(record, 'songs', 'youtubeVideoId', isString),
+    id: readRecordField(record, SONGS.key, isString),
+    title: readRecordField(record, SONGS.title, isString),
+    category: readRecordField(record, SONGS.category, isCategory),
+    youtubeVideoId: readRecordField(record, SONGS.youtubeVideoId, isString),
     jacketUrl: createFiles(pb).url(
       SONGS,
       record,
       SONGS.jacket,
-      readRecordField(record, 'songs', 'jacket', isString),
+      readRecordField(record, SONGS.jacket, isString),
     ),
-    accentColor: readRecordField(record, 'songs', 'accentColor', isFiniteNumber),
-    constellation: readRecordField(record, 'songs', 'constellation', isZodiac),
-    gameStartMs: readRecordField(record, 'songs', 'gameStartMs', isFiniteNumber),
-    gameEndMs: readRecordField(record, 'songs', 'gameEndMs', isFiniteNumber),
+    accentColor: readRecordField(record, SONGS.accentColor, isFiniteNumber),
+    constellation: readRecordField(record, SONGS.constellation, isZodiac),
+    gameStartMs: readRecordField(record, SONGS.gameStartMs, isFiniteNumber),
+    gameEndMs: readRecordField(record, SONGS.gameEndMs, isFiniteNumber),
     charts: readCharts(record),
     ...(previewStartMs === 0 ? {} : { previewStartMs }),
     ...(credit === null ? {} : { credit }),

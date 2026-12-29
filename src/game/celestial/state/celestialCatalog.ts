@@ -72,7 +72,6 @@ export interface CelestialAtlasPresentation {
   firstFrameName: string;
   playback: CelestialPlayback;
   scaleXY: readonly [number, number];
-  scaleRange: { x: readonly [number, number]; y: readonly [number, number] } | null;
   originXY: readonly [number, number];
   opacity: number;
 }
@@ -131,19 +130,6 @@ const atlas = z.object({
   regions: path,
 });
 
-const scaleRange = z.union([
-  pair.transform((range) => ({
-    x: range,
-    y: range,
-  })),
-  z.object({
-    x: pair,
-    y: pair,
-  }),
-  // 이미지 role 의 정책 문자열처럼 수치 범위가 아닌 값은 범위가 없는 것으로 본다.
-  z.unknown().transform(() => null),
-]);
-
 const imageRole = z.object({
   kind: z.literal('image'),
   id: z.string(),
@@ -158,7 +144,6 @@ const atlasRoleFields = {
   resource: z.string(),
   opacity: z.number(),
   scaleXY: pair,
-  scaleRange,
   anchorPx: pair,
   blend,
   runtimeTint,
@@ -356,7 +341,6 @@ function toStaticPresentation(
   resolved: ResolvedResource,
   anchorPx: readonly [number, number],
   scaleXY: readonly [number, number],
-  scaleRange: CelestialAtlasPresentation['scaleRange'],
   opacity: number,
 ): CelestialStaticPresentation {
   return {
@@ -364,7 +348,6 @@ function toStaticPresentation(
     firstFrameName: frameNameOf(resolved.state, 0),
     playback: { kind: 'static' },
     scaleXY,
-    scaleRange,
     originXY: toOrigin(anchorPx, resolved.region),
     opacity,
   };
@@ -379,13 +362,7 @@ function toStaticRolePresentation(
   if (frameCount !== 1) {
     throw invalid(MANIFEST_URL, `role ${atlasRole.id} has ${frameCount} frames but no durations`);
   }
-  return toStaticPresentation(
-    resolved,
-    atlasRole.anchorPx,
-    atlasRole.scaleXY,
-    atlasRole.scaleRange,
-    atlasRole.opacity,
-  );
+  return toStaticPresentation(resolved, atlasRole.anchorPx, atlasRole.scaleXY, atlasRole.opacity);
 }
 
 function toClipRolePresentation(
@@ -413,7 +390,6 @@ function toClipRolePresentation(
       frames: toFrames(resolved, frameDurationsMs),
     },
     scaleXY: atlasRole.scaleXY,
-    scaleRange: atlasRole.scaleRange,
     originXY: toOrigin(atlasRole.anchorPx, resolved.region),
     opacity: atlasRole.opacity,
   };
@@ -449,7 +425,6 @@ function toAtlasSequenceStep(
         frames: toFrames(resolved, frameDurationsMs),
       },
       scaleXY: presentationRole.scaleXY,
-      scaleRange: presentationRole.scaleRange,
       originXY: toOrigin(presentationRole.anchorPx, resolved.region),
       opacity: presentationRole.opacity,
     },
@@ -553,7 +528,6 @@ export async function loadCelestialCatalog(
     semanticResource,
     semanticResource.region.anchor_px,
     semantic.scaleXY,
-    null,
     semantic.opacity,
   );
 

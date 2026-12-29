@@ -24,7 +24,7 @@ import { addVerticalDivider } from './verticalDivider.js';
 
 // 왼쪽 내용과 좌우 여백을 맞추고, 화면 제목과 같은 줄에 둔다.
 const IDENTITY_RIGHT_X_PX = SCREEN_LAYOUT.rightXPx;
-export const IDENTITY_CENTER_Y_PX = 120;
+const IDENTITY_CENTER_Y_PX = 120;
 // 버튼 안쪽 여백을 빼고 아이콘 끝이 여백에 닿게 한다.
 export const ACCOUNT_BUTTON_RIGHT_X_PX = IDENTITY_RIGHT_X_PX + QUIET_PADDING_PX.xPx;
 const IDENTITY_EMBLEM_SIZE_PX = 44;
@@ -71,7 +71,7 @@ const CARD_EMAIL_TYPE = {
 /** 계정 동작은 메뉴보다 한 단계 작은 글자로 두어 PLAY 등 주 메뉴와 경쟁하지 않게 한다. */
 export function addAccountActionButton(scene: Phaser.Scene, pointer: PointerActions): Button {
   return new Button(scene, 0, 0, {
-    variant: 'quiet',
+    kind: 'quiet',
     focus: 'slide',
     label: '',
     radiusPx: RADIUS.mediumPx,
@@ -151,6 +151,10 @@ class AccountIdentityLine {
   }
 }
 
+export function placeAccountButton(button: Button): void {
+  button.alignX(ACCOUNT_BUTTON_RIGHT_X_PX, 1).setY(IDENTITY_CENTER_Y_PX - button.height / 2);
+}
+
 export class AccountCard {
   private readonly line: AccountIdentityLine;
   private readonly divider: Phaser.GameObjects.Image;
@@ -184,9 +188,8 @@ export class AccountCard {
         textureKey: getSignOutIconTexture(this.scene, CARD_ICON_SIZE_PX),
         sizePx: CARD_ICON_SIZE_PX,
       })
-      .alignX(ACCOUNT_BUTTON_RIGHT_X_PX, 1)
       .setVisible(true);
-    signOutButton.setY(IDENTITY_CENTER_Y_PX - signOutButton.height / 2);
+    placeAccountButton(signOutButton);
     line.render(identity, IDENTITY_RIGHT_X_PX - CARD_ICON_SIZE_PX - CARD_ICON_GAP_PX * 2);
   }
 }
@@ -203,7 +206,7 @@ export class AccountNameplate {
       .setVisible(false);
     // 밑줄은 버튼에 붙여 버튼이 숨을 때 함께 숨는다.
     this.button = new Button(scene, 0, IDENTITY_CENTER_Y_PX - IDENTITY_EMBLEM_SIZE_PX / 2, {
-      variant: 'quiet',
+      kind: 'quiet',
       focus: 'slide',
       label: '',
       pointer,
@@ -277,10 +280,8 @@ export class AccountCorner {
         label: GOOGLE_SIGN_IN_LABEL,
       });
     }
-    signInButton
-      .alignX(ACCOUNT_BUTTON_RIGHT_X_PX, 1)
-      .setY(IDENTITY_CENTER_Y_PX - signInButton.height / 2)
-      .setVisible(true);
+    signInButton.setVisible(true);
+    placeAccountButton(signInButton);
   }
 }
 

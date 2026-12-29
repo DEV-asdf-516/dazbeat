@@ -65,6 +65,7 @@ import { readMenuAction } from '../../ui/state/menuAction.js';
 import type { MenuAction } from '../../ui/state/menuAction.js';
 import type { PlayMode } from '../../app/sceneRoutes.js';
 import type { ListDirection } from '../../../range.js';
+import { hasElapsed, msToSec } from '../../../time.js';
 
 export type SongSelection =
   | { readonly kind: 'none'; readonly difficulty: Difficulty | null }
@@ -89,6 +90,11 @@ export type SongSelectButton =
   | AccountPanelButton
   | SignInFailureButton
   | MaintenanceConfirmButton;
+
+export type MaintenanceConfirm =
+  { readonly kind: 'closed' } | { readonly kind: 'open'; readonly startsAtMs: number };
+
+const MAINTENANCE_CONFIRM_CLOSED: MaintenanceConfirm = { kind: 'closed' };
 
 export type MaintenanceConfirmButton = 'maintenanceCancel' | 'maintenancePlay';
 
@@ -134,7 +140,7 @@ export interface SongSelectState {
   readonly topIndex: number;
   readonly visibleRowCount: number;
   readonly maintenance: MaintenanceWindow | null;
-  readonly maintenanceConfirm: 'closed' | 'open';
+  readonly maintenanceConfirm: MaintenanceConfirm;
 }
 
 interface ChartPreference {
@@ -161,7 +167,6 @@ export interface SongSelectView {
   readonly state: SongSelectState;
   readonly notice: SongSelectNotice | null;
   readonly isLoadingMore: boolean;
-  readonly songCount: number;
 }
 
 const NO_TOP_RANKS: ReadonlyMap<string, number> = new Map();
@@ -177,7 +182,7 @@ const IDLE_LEVEL_SLIDER: LevelSlider = {
 
 type SongSelectTarget = Pick<SongSelectRestore, 'index' | 'topIndex' | 'songId' | 'difficulty'>;
 
-export function createSongSelectState({
+function createSongSelectState({
   songs,
   filter,
   laneCount,
@@ -207,7 +212,7 @@ export function createSongSelectState({
       topIndex: 0,
       visibleRowCount,
       maintenance: null,
-      maintenanceConfirm: 'closed',
+      maintenanceConfirm: MAINTENANCE_CONFIRM_CLOSED,
     };
   }
   const current = selectAt(songs, laneCount, findPositionIndex(songs, target), {
@@ -230,7 +235,7 @@ export function createSongSelectState({
     topIndex: fitKeptRow(current, songs.length, visibleRowCount, target),
     visibleRowCount,
     maintenance: null,
-    maintenanceConfirm: 'closed',
+    maintenanceConfirm: MAINTENANCE_CONFIRM_CLOSED,
   };
 }
 
@@ -405,6 +410,10 @@ export function isLoadingMoreSongs(loadedCount: number, status: SongFeedStatus):
   return loadedCount > 0 && status === 'loading';
 }
 
+export function isMoreSongsExpected(status: SongFeedStatus): boolean {
+  return status === 'hasMore' || status === 'loading';
+}
+
 /** 곡이 없어 실패 안내만 보이는 동안 PLAY 와 RANKING 은 다시 불러오기로 받는다. */
 export function isFeedRetryInput(state: SongSelectState, status: SongFeedStatus): boolean {
   return getSongSelectNotice(state.songs.length, status) === 'loadFailed';
@@ -418,7 +427,7 @@ export function getSelectedLevel(state: SongSelectState): ChartLevel | null {
   return getPlayableSelection(state)?.level ?? null;
 }
 
-export function getSelectedRecord(state: SongSelectState): ChartRecord | null {
+function getSelectedRecord(state: SongSelectState): ChartRecord | null {
   const selection = getPlayableSelection(state);
   return selection === null || state.records.kind !== 'ready'
     ? null
@@ -478,7 +487,7 @@ export const SONG_ROW_NODE_IDS = [
 
 type SongRowNodeId = (typeof SONG_ROW_NODE_IDS)[number];
 
-export function getSongRowNodeId(
+function getSongRowNodeId(
   appearance: SongRowAppearance,
   record: ChartRecord | null,
 ): SongRowNodeId {
@@ -625,10 +634,6 @@ export function selectSong(state: SongSelectState, index: number): SongSelectSta
   };
 }
 
-export function canSelectRandomSong(state: SongSelectState): boolean {
-  return getRandomCandidates(state).length > 0;
-}
-
 export type SongActionAppearance = 'disabled' | 'hovered' | 'idle';
 
 export function getActionAppearance(
@@ -646,7 +651,7 @@ export function getActionAppearance(
     : 'idle';
 }
 
-function isActionEnabled(state: SongSelectState, action: SongSelectAction): boolean {
+export function isActionEnabled(state: SongSelectState, action: SongSelectAction): boolean {
   return action === 'random'
     ? getRandomCandidates(state).length > 0
     : getPlayableSelection(state) !== null;
@@ -1163,49 +1168,49 @@ export function isSongSelectWheelBlocked(state: SongSelectState): boolean {
   return (
     isControlsPanelOpen(state) ||
     state.signInFailure !== 'none' ||
-    state.maintenanceConfirm === 'open'
+    state.maintenanceConfirm.kind === 'open'
   );
 }
 
-export function isMaintenanceConfirmNeeded(
-  state: SongSelectState,
+export function findPlayMaintenance(
+  { maintenance }: SongSelectState,
   chart: ChartRef,
   mode: PlayMode,
   nowMs: number,
-): boolean {
-  const { maintenance } = state;
-  return (
+): MaintenanceWindow | undefined {
+  const isInterrupted =
     mode === 'standard' &&
     maintenance !== null &&
     nowMs < maintenance.endsAtMs &&
-    nowMs + getPlayDurationMs(chart.song.gameStartMs, chart.song.gameEndMs) > maintenance.startsAtMs
-  );
+    !hasElapsed(
+      nowMs,
+      maintenance.startsAtMs,
+      getPlayDurationMs(chart.song.gameStartMs, chart.song.gameEndMs),
+    );
+  return isInterrupted ? maintenance : undefined;
 }
 
-export function openMaintenanceConfirm(state: SongSelectState): SongSelectState {
-  if (state.maintenanceConfirm === 'open') {
-    return state;
-  }
+export function openMaintenanceConfirm(
+  state: SongSelectState,
+  { startsAtMs }: MaintenanceWindow,
+): SongSelectState {
   return {
     ...state,
-    maintenanceConfirm: 'open',
+    maintenanceConfirm: {
+      kind: 'open',
+      startsAtMs,
+    },
   };
-}
-
-export function getMaintenanceConfirmStartMs(state: SongSelectState): number | null {
-  return state.maintenanceConfirm === 'open' && state.maintenance !== null
-    ? state.maintenance.startsAtMs
-    : null;
 }
 
 export function closeMaintenanceConfirm(state: SongSelectState): SongSelectState {
   const hover = unhoverButton(unhoverButton(state.hover, 'maintenanceCancel'), 'maintenancePlay');
-  if (state.maintenanceConfirm === 'closed' && hover === state.hover) {
+  if (state.maintenanceConfirm.kind === 'closed' && hover === state.hover) {
     return state;
   }
   return {
     ...state,
-    maintenanceConfirm: 'closed',
+    maintenanceConfirm: MAINTENANCE_CONFIRM_CLOSED,
     hover,
   };
 }
@@ -1214,7 +1219,7 @@ export function readMaintenanceConfirmKey(
   state: SongSelectState,
   event: Pick<KeyboardEvent, 'code' | 'repeat'>,
 ): 'play' | 'cancel' | 'block' | 'pass' {
-  if (state.maintenanceConfirm === 'closed') {
+  if (state.maintenanceConfirm.kind === 'closed') {
     return 'pass';
   }
   switch (readMenuAction(event)) {
@@ -1296,6 +1301,111 @@ export function readSongSelectShortcut(
     default:
       return null;
   }
+}
+
+export type SongListKey =
+  | { readonly kind: 'pass' }
+  | { readonly kind: 'drop' }
+  | { readonly kind: 'hold'; readonly delta: number }
+  | { readonly kind: 'jump'; readonly delta: number };
+
+export function readSongListKey(
+  state: SongSelectState,
+  action: MenuAction | null,
+  event: Pick<KeyboardEvent, 'code' | 'repeat'>,
+): SongListKey {
+  if (action === 'up' || action === 'down') {
+    if (event.repeat) {
+      return { kind: 'drop' };
+    }
+    return readLevelSliderKey(state, action).kind === 'pass'
+      ? {
+          kind: 'hold',
+          delta: action === 'up' ? -1 : 1,
+        }
+      : { kind: 'pass' };
+  }
+  switch (event.code) {
+    case 'PageUp':
+      return {
+        kind: 'jump',
+        delta: -state.visibleRowCount,
+      };
+    case 'PageDown':
+      return {
+        kind: 'jump',
+        delta: state.visibleRowCount,
+      };
+    case 'Home':
+      return {
+        kind: 'jump',
+        delta: -state.songs.length,
+      };
+    case 'End':
+      return {
+        kind: 'jump',
+        delta: state.songs.length,
+      };
+    default:
+      return { kind: 'pass' };
+  }
+}
+
+const HOLD_REPEAT_DELAY_MS = 350;
+const HOLD_RAMP_MS = 1500;
+const HOLD_START_ROWS_PER_SECOND = 8;
+const HOLD_MAX_ROWS_PER_SECOND = 30;
+const HOLD_FOCUS_SOUND_GAP_MS = 90;
+
+export interface SongListHold {
+  readonly code: string;
+  readonly delta: number;
+  readonly startedAtMs: number;
+  readonly repeatRows: number;
+  readonly focusSoundAtMs: number | null;
+}
+
+export function repeatSongListHold(
+  state: SongSelectState,
+  hold: SongListHold,
+  atMs: number,
+): { state: SongSelectState; hold: SongListHold; isFocusSoundDue: boolean } {
+  const repeatRows = getHeldRepeatRows(atMs - hold.startedAtMs);
+  if (repeatRows === hold.repeatRows) {
+    return {
+      state,
+      hold,
+      isFocusSoundDue: false,
+    };
+  }
+  const next = moveSong(state, (repeatRows - hold.repeatRows) * hold.delta);
+  const isFocusSoundDue =
+    next !== state &&
+    (hold.focusSoundAtMs === null ||
+      hasElapsed(hold.focusSoundAtMs, atMs, HOLD_FOCUS_SOUND_GAP_MS));
+  return {
+    state: next,
+    hold: {
+      ...hold,
+      repeatRows,
+      focusSoundAtMs: isFocusSoundDue ? atMs : hold.focusSoundAtMs,
+    },
+    isFocusSoundDue,
+  };
+}
+
+function getHeldRepeatRows(heldMs: number): number {
+  if (heldMs < HOLD_REPEAT_DELAY_MS) {
+    return 0;
+  }
+  const repeatingSec = msToSec(heldMs - HOLD_REPEAT_DELAY_MS);
+  const rampSec = Math.min(repeatingSec, msToSec(HOLD_RAMP_MS));
+  const accelerationPerSecond =
+    (HOLD_MAX_ROWS_PER_SECOND - HOLD_START_ROWS_PER_SECOND) / msToSec(HOLD_RAMP_MS);
+  const rampRows =
+    HOLD_START_ROWS_PER_SECOND * rampSec + (accelerationPerSecond * rampSec ** 2) / 2;
+  const steadyRows = HOLD_MAX_ROWS_PER_SECOND * (repeatingSec - rampSec);
+  return 1 + Math.floor(rampRows + steadyRows);
 }
 
 function withChart(
@@ -1572,7 +1682,7 @@ const REGION_SOURCES: Readonly<
     (view) => isButtonPressed(view.state.hover, 'signInFailureClose'),
   ],
   maintenanceLine: [(view) => view.state.maintenance],
-  maintenanceConfirm: [(view) => view.state.maintenanceConfirm, (view) => view.state.maintenance],
+  maintenanceConfirm: [(view) => view.state.maintenanceConfirm],
   maintenanceConfirmButtons: [
     (view) => isButtonHovered(view.state.hover, 'maintenanceCancel'),
     (view) => isButtonPressed(view.state.hover, 'maintenanceCancel'),

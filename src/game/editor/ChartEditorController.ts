@@ -7,65 +7,61 @@ import { requireDefined } from '../../invariant.js';
 import type { Chart, Difficulty, LaneCount } from '../../rhythm/types.js';
 import { stepItem } from '../../range.js';
 import type { ListDirection } from '../../range.js';
-import {
-  completeSave,
-  createDraft,
-  findInvalidNote,
-  selectNote,
-  toChart,
-} from './state/chartDraft.js';
+import { completeSave, createDraft, toChart } from './state/chartDraft.js';
 import {
   acceptPending,
+  advanceEditorPlayback,
+  cancelPending,
   decideTestPlay,
+  dragTimeline,
+  failChartLoad,
+  failPlayer,
+  failSaving,
+  finishSaving,
+  followPlayer,
   getEditableSession,
   getLevelControl,
   getSelection,
   getSession,
   hoverEditorButton,
   hoverSegment,
+  openLoadedDraft,
   openSelection,
   parseLevelInput,
   pressEditorButton,
-  recordEdit,
+  pressTimeline,
+  readyPlayer,
   releaseEditorButton,
+  releaseTimeline,
   removeSelectedNote,
   requestNavigation,
   seekTo,
+  selectTool,
   settleEditorButtons,
   settleGesture,
-  startEditing,
+  startEditorPlayback,
+  startSaving,
   stepLevel,
-  undoEdit,
+  toggleEditorPlayback,
+  undoLastEdit,
   unhoverEditorButton,
   unhoverSegment,
-  withDraft,
+  withInvalidChart,
   withLevel,
   withPending,
   withSession,
-  SAVE_FAILURE_NOTICES,
 } from './state/chartEditorState.js';
 import type {
   ChartEditorState,
   EditorButton,
-  EditorPlayerStatus,
   EditorSession,
   Navigation,
-  NavigationFollow,
-  SaveNotice,
+  NavigationEffect,
   SegmentHover,
   Selection,
 } from './state/chartEditorState.js';
-import { continueGesture, endGesture, NO_GESTURE, startGesture } from './state/chartGesture.js';
 import type { EditTool, GestureLimits, TimelinePointer } from './state/chartGesture.js';
-import {
-  advancePlayback,
-  createPlayhead,
-  followPlayerState,
-  pausePlayback,
-  seekPlayback,
-  startPlayback,
-  togglePlayback,
-} from './state/chartPlayback.js';
+import { createPlayhead } from './state/chartPlayback.js';
 import { getOpeningTimeMs, getPlayStartMs, toEditTimeMs } from './state/editorTimeline.js';
 
 interface PlaybackPlayer {
@@ -152,11 +148,6 @@ type ScreenState =
   | { readonly kind: 'unstarted'; readonly last: ChartEditorState }
   | { readonly kind: 'closed'; readonly last: ChartEditorState };
 
-const PLAYER_LOAD_FAILED: EditorPlayerStatus = {
-  kind: 'failed',
-  failure: { kind: 'loadFailed' },
-};
-
 export class ChartEditorController {
   private screenState: ScreenState;
   /** player 이벤트와 늦은 API 로드 결과는 시작 때 잡은 토큰이 아직 현재일 때만 반영한다. */
@@ -191,6 +182,7 @@ export class ChartEditorController {
     this.screenState = {
       kind: 'unstarted',
       last: {
+        kind: 'open',
         phase: {
           kind: 'loading',
           selection: first,
@@ -211,7 +203,7 @@ export class ChartEditorController {
       this.resumeTimeMs === null ? null : toEditTimeMs(this.resumeTimeMs, this.first.song),
     );
     this.apply(step.state);
-    this.follow(step.follow);
+    this.runEffect(step.effect);
   }
 
   get state(): ChartEditorState {
@@ -219,11 +211,11 @@ export class ChartEditorController {
   }
 
   private get current(): ChartEditorState {
-    return 'kind' in this.screenState ? this.screenState.last : this.screenState;
+    return this.screenState.kind === 'open' ? this.screenState : this.screenState.last;
   }
 
   private get isClosed(): boolean {
-    return 'kind' in this.screenState && this.screenState.kind === 'closed';
+    return this.screenState.kind === 'closed';
   }
 
   /** 씬이 닫힌 뒤 끝나는 로드·저장 결과가 반영되지 않도록 세션을 버린다. 화면이 없으므로 다시 그리지 않는다. */
@@ -246,7 +238,7 @@ export class ChartEditorController {
     }
     const step = requestNavigation(this.current, { kind: 'leave' });
     this.apply(step.state);
-    this.follow(step.follow);
+    this.runEffect(step.effect);
   }
 
   selectLaneCount(laneCount: LaneCount): void {
@@ -255,7 +247,7 @@ export class ChartEditorController {
     }
     const step = requestNavigation(this.current, this.getListNavigation({ laneCount }));
     this.apply(step.state);
-    this.follow(step.follow);
+    this.runEffect(step.effect);
   }
 
   selectDifficulty(difficulty: Difficulty): void {
@@ -264,7 +256,7 @@ export class ChartEditorController {
     }
     const step = requestNavigation(this.current, this.getListNavigation({ difficulty }));
     this.apply(step.state);
-    this.follow(step.follow);
+    this.runEffect(step.effect);
   }
 
   confirmPending(): void {
@@ -273,16 +265,11 @@ export class ChartEditorController {
     }
     const step = acceptPending(this.current);
     this.apply(step.state);
-    this.follow(step.follow);
+    this.runEffect(step.effect);
   }
 
   selectTool(tool: EditTool): void {
-    if (this.current.tool !== tool) {
-      this.apply({
-        ...this.current,
-        tool,
-      });
-    }
+    this.apply(selectTool(this.current, tool));
   }
 
   hoverSegment(target: SegmentHover): void {
@@ -327,7 +314,7 @@ export class ChartEditorController {
               }),
         );
         this.apply(step.state);
-        this.follow(step.follow);
+        this.runEffect(step.effect);
         return;
       }
       case 'confirmAccept': {
@@ -336,22 +323,11 @@ export class ChartEditorController {
         }
         const step = acceptPending(released);
         this.apply(step.state);
-        this.follow(step.follow);
+        this.runEffect(step.effect);
         return;
       }
       case 'confirmCancel': {
-        const { phase } = released;
-        this.apply(
-          phase.kind === 'confirming'
-            ? {
-                ...released,
-                phase: {
-                  kind: 'editing',
-                  session: phase.session,
-                },
-              }
-            : released,
-        );
+        this.apply(cancelPending(released));
         return;
       }
       case 'save': {
@@ -368,32 +344,10 @@ export class ChartEditorController {
           if (!(error instanceof InvalidChartError)) {
             throw error;
           }
-          const notice: SaveNotice = {
-            kind: 'invalidChart',
-            reason: error.message,
-          };
-          const note = findInvalidNote(draft, error);
-          this.apply(
-            note === null
-              ? withPending(released, session, notice)
-              : {
-                  ...released,
-                  phase: {
-                    kind: 'confirming',
-                    session: withDraft(session, selectNote(draft, note)),
-                    pending: notice,
-                  },
-                  playhead: seekPlayback(released.playhead, draft.song, note.timeMs),
-                },
-          );
+          this.apply(withInvalidChart(released, session, error));
           return;
         }
-        this.apply(
-          withSession(released, {
-            ...session,
-            saveProgress: { kind: 'saving' },
-          }),
-        );
+        this.apply(startSaving(released, session));
         void this.requestSave(session, chart);
         return;
       }
@@ -418,38 +372,9 @@ export class ChartEditorController {
       case 'restart':
         this.apply(seekTo(released, getSelection(released).song.gameStartMs));
         return;
-      case 'play': {
-        const session = getEditableSession(released);
-        if (session === null) {
-          this.apply(released);
-          return;
-        }
-        const { song, offsetMs } = session.draft;
-        const toggle = togglePlayback(released.playhead, song, offsetMs);
-        if (toggle.kind === 'pause') {
-          this.apply({
-            ...released,
-            playhead: toggle.playhead,
-          });
-          return;
-        }
-        const timeSource = this.player.play(toggle.fromSec);
-        this.apply(
-          timeSource === null
-            ? released
-            : {
-                ...released,
-                playhead: startPlayback(
-                  toggle.startMs,
-                  new RhythmClock(timeSource, 0, offsetMs, {
-                    audioStartTimeSec: 0,
-                    songStartMs: 0,
-                  }),
-                ),
-              },
-        );
+      case 'play':
+        this.apply(this.withPlaybackToggled(released));
         return;
-      }
       case 'delete':
         this.apply(removeSelectedNote(released));
         return;
@@ -501,57 +426,19 @@ export class ChartEditorController {
   }
 
   undo(): void {
-    const session = getEditableSession(this.current);
-    if (session !== null && session.gesture.kind === 'none') {
-      this.apply(withSession(this.current, undoEdit(session)));
-    }
+    this.apply(undoLastEdit(this.current));
   }
 
   pressTimeline(pointer: TimelinePointer): void {
-    const session = getEditableSession(this.current);
-    if (session === null) {
-      return;
-    }
-    const { draft, gesture } = startGesture(
-      session.draft,
-      this.current.tool,
-      pointer,
-      this.getGestureLimits(),
-    );
-    this.apply(
-      withSession(this.current, {
-        ...withDraft(session, draft),
-        gesture,
-      }),
-    );
+    this.apply(pressTimeline(this.current, pointer, this.getGestureLimits()));
   }
 
   dragTimeline(pointer: TimelinePointer): void {
-    const session = getEditableSession(this.current);
-    if (session === null || session.gesture.kind === 'none') {
-      return;
-    }
-    const draft = continueGesture(session.draft, session.gesture, pointer, this.getGestureLimits());
-    this.apply(withSession(this.current, withDraft(session, draft)));
+    this.apply(dragTimeline(this.current, pointer, this.getGestureLimits()));
   }
 
   releaseTimeline(pointerTimeMs: number): void {
-    const session = getEditableSession(this.current);
-    if (session === null || session.gesture.kind === 'none') {
-      return;
-    }
-    this.apply(
-      withSession(
-        this.current,
-        recordEdit(
-          {
-            ...withDraft(session, endGesture(session.draft, session.gesture, pointerTimeMs)),
-            gesture: NO_GESTURE,
-          },
-          session.gesture.before,
-        ),
-      ),
-    );
+    this.apply(releaseTimeline(this.current, pointerTimeMs));
   }
 
   seek(targetMs: number): void {
@@ -559,49 +446,40 @@ export class ChartEditorController {
   }
 
   togglePlayback(): void {
-    const session = getEditableSession(this.current);
-    if (session === null) {
-      return;
-    }
-    const { song, offsetMs } = session.draft;
-    const toggle = togglePlayback(this.current.playhead, song, offsetMs);
-    if (toggle.kind === 'pause') {
-      this.apply({
-        ...this.current,
-        playhead: toggle.playhead,
-      });
-      return;
-    }
-    const timeSource = this.player.play(toggle.fromSec);
-    if (timeSource === null) {
-      return;
-    }
-    const clock = new RhythmClock(timeSource, 0, offsetMs, {
-      audioStartTimeSec: 0,
-      songStartMs: 0,
-    });
-    this.apply({
-      ...this.current,
-      playhead: startPlayback(toggle.startMs, clock),
-    });
+    this.apply(this.withPlaybackToggled(this.current));
   }
 
   advancePlayback(): void {
-    const { playhead } = this.current;
-    if (playhead.transport.kind !== 'playing') {
-      return;
+    const { transport } = this.current.playhead;
+    if (transport.kind === 'playing') {
+      this.apply(
+        advanceEditorPlayback(this.current, transport.clock.getRenderTimeMs(this.ports.frameNow())),
+      );
     }
-    const next = advancePlayback(
-      playhead,
-      getSelection(this.current).song,
-      playhead.transport.clock.getTimeMs(this.ports.frameNow()),
+  }
+
+  private withPlaybackToggled(state: ChartEditorState): ChartEditorState {
+    const toggle = toggleEditorPlayback(state);
+    if (toggle.kind !== 'play') {
+      return toggle.state;
+    }
+    const timeSource = this.player.play(toggle.fromSec);
+    if (timeSource === null) {
+      return state;
+    }
+    const clock = new RhythmClock(
+      timeSource,
+      {
+        judgmentMs: 0,
+        renderMs: 0,
+      },
+      toggle.offsetMs,
+      {
+        audioStartTimeSec: 0,
+        songStartMs: 0,
+      },
     );
-    if (next !== playhead) {
-      this.apply({
-        ...this.current,
-        playhead: next,
-      });
-    }
+    return startEditorPlayback(state, toggle.startMs, clock);
   }
 
   private getListNavigation(change: {
@@ -624,21 +502,21 @@ export class ChartEditorController {
     };
   }
 
-  private follow(follow: NavigationFollow): void {
-    switch (follow.kind) {
+  private runEffect(effect: NavigationEffect): void {
+    switch (effect.kind) {
       case 'none':
         return;
       case 'leave':
-        this.screen.leave(follow.songId);
+        this.screen.leave(effect.songId);
         return;
       case 'loadChart':
-        void this.loadChart(follow);
+        void this.loadChart(effect);
         return;
     }
   }
 
-  private async loadChart(follow: Extract<NavigationFollow, { kind: 'loadChart' }>): Promise<void> {
-    const { chart, loading, keptTimeMs } = follow;
+  private async loadChart(effect: Extract<NavigationEffect, { kind: 'loadChart' }>): Promise<void> {
+    const { chart, loading, keptTimeMs } = effect;
     const loaded = await this.catalog.loadChart(chart).catch((error: unknown) => {
       console.error(
         `Failed to load chart for song ${chart.song.id} ${chart.laneCount}K difficulty ${chart.difficulty}`,
@@ -651,26 +529,19 @@ export class ChartEditorController {
       return;
     }
     if (loaded === undefined) {
-      this.apply({
-        ...current,
-        phase: {
-          kind: 'loadFailed',
-          selection: loading.selection,
-        },
-        playhead: createPlayhead(current.playhead.currentTimeMs),
-      });
+      this.apply(failChartLoad(current, loading.selection));
       return;
     }
     const draft = createDraft(chart.song, loaded.chart, loaded.revision, loaded.level);
-    this.apply({
-      ...current,
-      phase: startEditing(draft),
-      playhead: createPlayhead(
+    this.apply(
+      openLoadedDraft(
+        current,
+        draft,
         keptTimeMs === null
           ? getOpeningTimeMs(draft.notes, this.timing.openingLeadMs, chart.song)
           : current.playhead.currentTimeMs,
       ),
-    });
+    );
   }
 
   /** 저장 중에도 편집할 수 있고, 끝나면 요청 때의 notes 만 저장 기준으로 삼으므로 그 뒤의 편집은 미저장으로 남는다. */
@@ -690,18 +561,7 @@ export class ChartEditorController {
       if (current?.id !== session.id) {
         return;
       }
-      // 다른 확인 팝업이 떠 있어도 실패를 놓치지 않게 알림으로 바꾼다.
-      // 충돌이면 초안과 기준 revision 은 그대로 두고, 다시 열 때만 서버 최신으로 바꾼다.
-      this.apply(
-        withPending(
-          this.current,
-          {
-            ...current,
-            saveProgress: { kind: 'idle' },
-          },
-          SAVE_FAILURE_NOTICES[outcome.kind],
-        ),
-      );
+      this.apply(failSaving(this.current, current, outcome.kind));
       return;
     }
     // 편집 목록은 곡 고르기 화면으로 돌아가도 쓰이므로 세션 확인 전에 반영한다. 저장이 겹칠 수 있으므로 요청 때의
@@ -719,11 +579,11 @@ export class ChartEditorController {
       return;
     }
     this.apply(
-      withSession(this.current, {
-        ...current,
-        draft: completeSave(current.draft, draft.notes, draft.level, song, outcome.revision),
-        saveProgress: { kind: 'idle' },
-      }),
+      finishSaving(
+        this.current,
+        current,
+        completeSave(current.draft, draft.notes, draft.level, song, outcome.revision),
+      ),
     );
   }
 
@@ -742,10 +602,7 @@ export class ChartEditorController {
     }
     if (loaded.kind === 'failed') {
       console.error('Failed to load YouTube player for chart editor', loaded.error);
-      this.apply({
-        ...this.current,
-        player: PLAYER_LOAD_FAILED,
-      });
+      this.apply(failPlayer(this.current, { kind: 'loadFailed' }));
       return;
     }
     const timeSource = new YouTubeTimeSource(now);
@@ -761,28 +618,19 @@ export class ChartEditorController {
             player,
             timeSource,
           };
-          this.apply({
-            ...this.current,
-            player: { kind: 'ready' },
-          });
+          this.apply(readyPlayer(this.current));
         },
         onStateChange: (playerState) => {
           if (this.playerToken !== token) {
             return;
           }
           timeSource.handleStateChange(playerState);
-          const { current } = this;
-          const playhead = followPlayerState(current.playhead, playerState);
+          const next = followPlayer(this.current, playerState);
           // 멈춘 뒤에 도착한 playing 은 영상만 재생 중이라는 뜻이므로 player 도 다시 멈춘다.
-          if (playerState === 'playing' && playhead.transport.kind === 'paused') {
+          if (playerState === 'playing' && next.playhead.transport.kind === 'paused') {
             this.player.pause();
           }
-          if (playhead !== current.playhead) {
-            this.apply({
-              ...current,
-              playhead,
-            });
-          }
+          this.apply(next);
         },
         onError: (errorKind, code) => {
           if (this.playerToken !== token) {
@@ -790,18 +638,13 @@ export class ChartEditorController {
           }
           player.destroy();
           this.video = { kind: 'none' };
-          this.apply({
-            ...this.current,
-            player: {
-              kind: 'failed',
-              failure: {
-                kind: 'videoError',
-                errorKind,
-                code,
-              },
-            },
-            playhead: pausePlayback(this.current.playhead),
-          });
+          this.apply(
+            failPlayer(this.current, {
+              kind: 'videoError',
+              errorKind,
+              code,
+            }),
+          );
         },
       });
       this.video = {
@@ -810,20 +653,17 @@ export class ChartEditorController {
       };
     } catch (error) {
       console.error('Failed to load YouTube player for chart editor', error);
-      this.apply({
-        ...this.current,
-        player: PLAYER_LOAD_FAILED,
-      });
+      this.apply(failPlayer(this.current, { kind: 'loadFailed' }));
     }
   }
 
   /** player 가 스스로 알린 정지 뒤의 pause 는 무해하다. */
   private apply(requested: ChartEditorState): void {
     const { screenState } = this;
-    if ('kind' in screenState && screenState.kind === 'closed') {
+    if (screenState.kind === 'closed') {
       return;
     }
-    const previous = 'kind' in screenState ? null : screenState;
+    const previous = screenState.kind === 'unstarted' ? null : screenState;
     const next = settleEditorButtons(requested);
     if (next === previous) {
       return;

@@ -5,7 +5,7 @@ import type {
 } from '../../../celestial/state/celestialCatalog.js';
 import { addCelestialSprite } from '../../../celestial/view/celestialSprites.js';
 import { requireDefined } from '../../../../invariant.js';
-import { getTopRankTier } from '../../state/topRank.js';
+import { getTopRankTier, isMedalTier } from '../../state/topRank.js';
 import type { TopRankTier } from '../../state/topRank.js';
 import { createCanvasTexture } from '../textures/canvasTexture.js';
 import { rgba } from '../textures/lightTextures.js';
@@ -29,7 +29,6 @@ const GLOW_ALPHA = 0.3;
 const GLOW_SIDE_PADDING_PX = 6;
 const GLINT_SIZE_RATIO = 0.65;
 const GRADIENT_MIDDLE_STOP = 0.52;
-const MEDAL_TIERS: ReadonlySet<TopRankTier> = new Set(['gold', 'silver', 'bronze']);
 const TIERS: readonly TopRankTier[] = ['gold', 'silver', 'bronze', 'plain'];
 
 interface TierNumber {
@@ -218,7 +217,7 @@ export class TopRankBadge {
   private show(numberText: string, tier: TopRankTier): void {
     this.word?.setTexture(getWordTextureKey(tier)).setVisible(true);
     TIERS.forEach((numberTier) => this.numbers[numberTier].layer.setVisible(numberTier === tier));
-    this.glint.setVisible(MEDAL_TIERS.has(tier));
+    this.glint.setVisible(isMedalTier(tier));
     const { glyphs, layer } = this.numbers[tier];
     glyphs.render(numberText);
     const numberWidthPx = Math.ceil(layer.getTextBounds().local.width);

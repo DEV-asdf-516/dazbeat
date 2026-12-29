@@ -51,6 +51,7 @@ export interface ChartEditorSelectScreen {
 }
 
 interface SelectState {
+  readonly kind: 'open';
   readonly feed: SongFeed;
   readonly list: SongListState;
   readonly unsubscribe: () => void;
@@ -76,20 +77,20 @@ export class ChartEditorSelectController {
 
   // 씬의 render 가 생성자 뒤에 만드는 위젯을 그리므로 생성자가 아니라 생성 뒤에 시작한다.
   start(): void {
-    const current = this.open;
-    if (current === null) {
+    const { current } = this;
+    if (current.kind === 'closed') {
       return;
     }
     this.screen.showSearchText(current.feed.query.title);
-    this.apply(current);
+    this.apply(current, current.list);
     if (isListEndVisible(current.list)) {
       void current.feed.requestMore();
     }
   }
 
   handleKey(key: SongListKey): boolean {
-    const current = this.open;
-    if (current === null) {
+    const { current } = this;
+    if (current.kind === 'closed') {
       return false;
     }
     const command = readSongListCommand(
@@ -106,12 +107,9 @@ export class ChartEditorSelectController {
     let query: SongQuery;
     switch (command.kind) {
       case 'move': {
-        const list = moveSongListFocus(current.list, command.delta);
+        const list = moveSongListFocus(current.list, command.direction);
         if (list !== current.list) {
-          this.apply({
-            ...current,
-            list,
-          });
+          this.apply(current, list);
           if (isListEndVisible(list)) {
             void current.feed.requestMore();
           }
@@ -142,34 +140,15 @@ export class ChartEditorSelectController {
       case 'leave':
         this.screen.leave();
         return true;
-      case 'retry': {
+      case 'retry':
         if (!canRetry(current)) {
           return false;
         }
-        void current.feed.requestNext();
-        // 요청이 곧바로 loading 으로 바뀌므로 그 뒤에 취소를 풀어야 팝업이 잠깐 다시 열리지 않는다.
-        const loading = this.open;
-        if (loading !== null) {
-          const list = setLoadMoreFailureCancelled(loading.list, false);
-          if (list !== loading.list) {
-            this.apply({
-              ...loading,
-              list,
-            });
-          }
-        }
+        this.retry(current, current.list);
         return true;
-      }
-      case 'cancelLoadMoreFailure': {
-        const list = setLoadMoreFailureCancelled(current.list, true);
-        if (list !== current.list) {
-          this.apply({
-            ...current,
-            list,
-          });
-        }
+      case 'cancelLoadMoreFailure':
+        this.apply(current, setLoadMoreFailureCancelled(current.list, true));
         return true;
-      }
       case 'focusSearch':
         this.screen.focusSearch();
         return true;
@@ -182,7 +161,7 @@ export class ChartEditorSelectController {
     }
     current.unsubscribe();
     const next = this.attach(this.ports.feeds.create(query), null, current.list.hover);
-    this.apply(next);
+    this.apply(next, next.list);
     if (isListEndVisible(next.list)) {
       void next.feed.requestMore();
     }
@@ -190,8 +169,8 @@ export class ChartEditorSelectController {
   }
 
   selectCategory(category: SongFilter): void {
-    const current = this.open;
-    if (current === null) {
+    const { current } = this;
+    if (current.kind === 'closed') {
       return;
     }
     const query: SongQuery = {
@@ -204,41 +183,35 @@ export class ChartEditorSelectController {
     }
     current.unsubscribe();
     const next = this.attach(this.ports.feeds.create(query), null, current.list.hover);
-    this.apply(next);
+    this.apply(next, next.list);
     if (isListEndVisible(next.list)) {
       void next.feed.requestMore();
     }
   }
 
   hoverRow(rowIndex: number): void {
-    const current = this.open;
-    if (current === null) {
+    const { current } = this;
+    if (current.kind === 'closed') {
       return;
     }
     const list = focusSongListRow(current.list, rowIndex);
     if (list === current.list) {
       return;
     }
-    this.apply({
-      ...current,
-      list,
-    });
+    this.apply(current, list);
     if (isListEndVisible(list)) {
       void current.feed.requestMore();
     }
   }
 
   pickRow(rowIndex: number): void {
-    const current = this.open;
-    if (current === null) {
+    const { current } = this;
+    if (current.kind === 'closed') {
       return;
     }
     const list = focusSongListRow(current.list, rowIndex);
     if (list !== current.list) {
-      this.apply({
-        ...current,
-        list,
-      });
+      this.apply(current, list);
     }
     const song = getFocusedSong(list, current.feed.songs);
     if (song !== undefined) {
@@ -247,8 +220,8 @@ export class ChartEditorSelectController {
   }
 
   scrollByWheel(deltaYPx: number): void {
-    const current = this.open;
-    if (current === null) {
+    const { current } = this;
+    if (current.kind === 'closed') {
       return;
     }
     const read = readWheelRows(this.wheel, deltaYPx, this.ports.now(), this.frame.rowHeightPx);
@@ -257,88 +230,70 @@ export class ChartEditorSelectController {
     if (list === current.list) {
       return;
     }
-    this.apply({
-      ...current,
-      list,
-    });
+    this.apply(current, list);
     if (isListEndVisible(list)) {
       void current.feed.requestMore();
     }
   }
 
   hoverFilter(category: SongFilter): void {
-    const current = this.open;
-    if (current === null) {
+    const { current } = this;
+    if (current.kind === 'closed') {
       return;
     }
     const list = hoverEditorSelectFilter(current.list, category);
     if (list !== current.list) {
-      this.apply({
-        ...current,
-        list,
-      });
+      this.apply(current, list);
     }
   }
 
   unhoverFilter(category: SongFilter): void {
-    const current = this.open;
-    if (current === null) {
+    const { current } = this;
+    if (current.kind === 'closed') {
       return;
     }
     const list = unhoverEditorSelectFilter(current.list, category);
     if (list !== current.list) {
-      this.apply({
-        ...current,
-        list,
-      });
+      this.apply(current, list);
     }
   }
 
   pointerOver(button: EditorSelectButton): void {
-    const current = this.open;
-    if (current === null) {
+    const { current } = this;
+    if (current.kind === 'closed') {
       return;
     }
     const list = hoverEditorSelectButton(current.list, button);
     if (list !== current.list) {
-      this.apply({
-        ...current,
-        list,
-      });
+      this.apply(current, list);
     }
   }
 
   pointerOut(button: EditorSelectButton): void {
-    const current = this.open;
-    if (current === null) {
+    const { current } = this;
+    if (current.kind === 'closed') {
       return;
     }
     const list = unhoverEditorSelectButton(current.list, button);
     if (list !== current.list) {
-      this.apply({
-        ...current,
-        list,
-      });
+      this.apply(current, list);
     }
   }
 
   pointerDown(button: EditorSelectButton): void {
-    const current = this.open;
-    if (current === null) {
+    const { current } = this;
+    if (current.kind === 'closed') {
       return;
     }
     const list = pressEditorSelectButton(current.list, button);
     if (list !== current.list) {
-      this.apply({
-        ...current,
-        list,
-      });
+      this.apply(current, list);
     }
   }
 
   pointerUp(button: EditorSelectButton): void {
-    const current = this.open;
-    if (current === null) {
+    const { current } = this;
+    if (current.kind === 'closed') {
       return;
     }
     const released = releaseEditorSelectButton(current.list, button);
@@ -348,60 +303,34 @@ export class ChartEditorSelectController {
     }
     switch (button) {
       case 'back':
-        this.apply({
-          ...current,
-          list: released,
-        });
+        this.apply(current, released);
         this.screen.leave();
         return;
       case 'failureCancel':
-        this.apply({
-          ...current,
-          list: setLoadMoreFailureCancelled(released, true),
-        });
+        this.apply(current, setLoadMoreFailureCancelled(released, true));
         return;
       case 'retry':
-      case 'failureRetry': {
-        if (!canRetry(current)) {
-          this.apply({
-            ...current,
-            list: released,
-          });
-          return;
-        }
-        // 요청의 동기 알림이 handleFeedChange 로 다시 들어와 목록을 바꿀 수 있어 요청 뒤에 다시 읽는다.
-        void current.feed.requestNext();
-        const loading = this.open;
-        if (loading === null) {
-          return;
-        }
-        // 요청이 곧바로 loading 으로 바뀌므로 그 뒤에 취소를 풀어야 팝업이 잠깐 다시 열리지 않는다.
-        const list = setLoadMoreFailureCancelled(
-          releaseEditorSelectButton(loading.list, button),
-          false,
-        );
-        if (list !== loading.list) {
-          this.apply({
-            ...loading,
-            list,
-          });
-        }
+      case 'failureRetry':
+        this.retry(current, released);
         return;
-      }
     }
   }
 
   close(): void {
-    const current = this.open;
-    if (current === null) {
+    const { current } = this;
+    if (current.kind === 'closed') {
       return;
     }
     current.unsubscribe();
     this.current = { kind: 'closed' };
   }
 
-  private get open(): SelectState | null {
-    return 'kind' in this.current ? null : this.current;
+  private retry(current: SelectState, list: SongListState): void {
+    this.current = {
+      ...current,
+      list: setLoadMoreFailureCancelled(list, false),
+    };
+    void current.feed.requestNext();
   }
 
   private attach(
@@ -410,6 +339,7 @@ export class ChartEditorSelectController {
     hover: SongListState['hover'],
   ): SelectState {
     return {
+      kind: 'open',
       feed,
       list: createSongList(feed.songs, focusedSongId, this.frame.visibleRowCount, hover),
       unsubscribe: feed.subscribe(() => this.handleFeedChange()),
@@ -417,26 +347,23 @@ export class ChartEditorSelectController {
   }
 
   private handleFeedChange(): void {
-    const current = this.open;
-    if (current === null) {
+    const { current } = this;
+    if (current.kind === 'closed') {
       return;
     }
     const list = withSongCount(current.list, current.feed.songs.length);
-    this.apply({
-      ...current,
-      list,
-    });
+    this.apply(current, list);
     if (isListEndVisible(list)) {
       void current.feed.requestMore();
     }
   }
 
-  private apply(next: SelectState): void {
-    const isRetryable = canRetry(next);
-    const list = releaseHiddenRetryHover(next.list, isRetryable);
-    const { feed } = next;
+  private apply(current: SelectState, next: SongListState): void {
+    const isRetryable = canRetry(current);
+    const list = releaseHiddenRetryHover(next, isRetryable);
+    const { feed } = current;
     this.current = {
-      ...next,
+      ...current,
       list,
     };
     const status = getSongListStatus(list.songCount, feed.status);

@@ -63,12 +63,15 @@ const GROUP_TITLE_LETTER_SPACING_PX = 2;
 const GROUP_TITLE_UNDERLINE_GAP_PX = 8;
 // 밑줄에서 레인 위끝까지.
 const GROUP_UNDERLINE_LANE_GAP_PX = 16;
-const LANE = {
-  widthPx: 132,
-  heightPx: 174,
+export const TAP_LANE_LOOK = {
   fill: 0x0c1424,
   edgeColor: 0xc8dcf0,
   edgeAlpha: 0.45,
+} as const;
+const LANE = {
+  widthPx: 132,
+  heightPx: 174,
+  ...TAP_LANE_LOOK,
   // 판정선은 그림 아래끝에서 이만큼 위에 있다.
   judgeFromBottomPx: 40,
   judgeOverhangPx: 10,
@@ -397,7 +400,10 @@ export class ControlsHelpCard {
     this.renderNote(this.tapNote, tapGeometry, tap.note, 1);
     const headYPx = this.renderNote(this.holdHead, holdGeometry, hold.head, HIT_SQUASH.holdScaleX);
     if (hold.tail === null) {
-      [this.holdTail, ...getRibbonObjects(this.ribbon)].forEach((image) => image.setVisible(false));
+      const { glass, sides } = this.ribbon;
+      [this.holdTail, glass, ...sides.flatMap(({ edge, glow }) => [edge, glow])].forEach((image) =>
+        image.setVisible(false),
+      );
     } else {
       const tail = {
         untilJudgeMs: hold.tail.untilJudgeMs,
@@ -755,10 +761,6 @@ function getActionPrompt(text: string, sinceMs: number, durationMs: number): Pro
     meter: null,
     scale: lerp(PROMPT.popScale, 1, pop),
   };
-}
-
-function getRibbonObjects(ribbon: RibbonImages): Phaser.GameObjects.Image[] {
-  return [ribbon.glass, ...ribbon.sides.flatMap(({ edge, glow }) => [edge, glow])];
 }
 
 function getLaneFigureObjects(figure: LaneFigure): Phaser.GameObjects.GameObject[] {

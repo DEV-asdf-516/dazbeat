@@ -36,7 +36,7 @@ export type NoticeListItem = Pick<
 
 export interface NoticePage {
   readonly notices: readonly NoticeListItem[];
-  readonly hasMore: boolean;
+  readonly next: { readonly created: string; readonly recordId: string } | null;
 }
 
 export function parseNoticeListInput({

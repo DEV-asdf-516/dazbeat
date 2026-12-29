@@ -89,10 +89,11 @@ export function readSongSearchPage(
           .fetch()
       : listed.fetch();
   const songs = matched.slice(0, SONG_SEARCH_BATCH_SIZE);
-  if (songs.length === 0) {
+  const last = songs.at(-1);
+  if (last === undefined) {
     return {
       songs: [],
-      hasMore: false,
+      next: null,
     };
   }
 
@@ -124,7 +125,13 @@ export function readSongSearchPage(
         charts: chartsBySong.get(song.id) ?? [],
       }),
     ),
-    hasMore: matched.length > SONG_SEARCH_BATCH_SIZE,
+    next:
+      matched.length > SONG_SEARCH_BATCH_SIZE
+        ? {
+            releasedOn: last.releasedOn,
+            recordId: last.id,
+          }
+        : null,
   };
 }
 

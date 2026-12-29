@@ -28,16 +28,22 @@ import {
   getStatusView,
 } from './state/gameplayStatus.js';
 import type { GameplayStatusMessage, LoadErrorMessage } from './state/gameplayStatus.js';
-import { getChangedGameplayRegions, getFrame } from './state/gameplayScreen.js';
+import { getChangedGameplayRegions, getFrame, getLoadError } from './state/gameplayScreen.js';
 import { QUIT_CONFIRM_TEXTS } from './state/quitConfirm.js';
-import { HUD_LABEL, addHudEffect, addHudText, withHudOutline } from './view/hudObjects.js';
+import {
+  addHudEffect,
+  addHudText,
+  withHudOutline,
+  PLAY_HUD,
+  addPlayHudLabel,
+} from '../ui/view/widgets/hudObjects.js';
 import {
   JUDGMENT_SHIMMER_ID,
   LANE_EFFECT_IDS,
   getJudgmentEffect,
   getJudgmentSoundEffect,
   getShownJudgment,
-} from './state/judgmentEffects.js';
+} from '../ui/state/judgmentEffects.js';
 import { Button } from '../ui/view/widgets/Button.js';
 import {
   addCelestialAtmosphere,
@@ -46,30 +52,31 @@ import {
 import { playCelestialOnce, queueCelestialTextures } from '../celestial/view/celestialSprites.js';
 import { ConfirmDialog } from '../ui/view/widgets/ConfirmDialog.js';
 import { pointButton } from '../ui/view/input/hoverTarget.js';
-import { formatKeyCode, formatScore } from '../ui/state/format.js';
+import { formatAccuracy, formatScore } from '../ui/state/format.js';
 import { queueImageLoads } from '../ui/view/textures/imageLoad.js';
-import { LaneFx } from './view/LaneFx.js';
+import { KEY_LABEL_Y_PX, LaneKeyLabels } from '../ui/view/widgets/LaneKeyLabels.js';
+import { LaneFx } from '../ui/view/widgets/LaneFx.js';
 import { MvModeIndicator } from './view/MvModeIndicator.js';
-import { LANE_ORNAMENT_IMAGES, addLaneOrnaments } from './view/laneOrnaments.js';
+import { LANE_ORNAMENT_IMAGES, addLaneOrnaments } from '../ui/view/widgets/laneOrnaments.js';
 import {
   LIGHT_TEXTURES,
   addLight,
   ensureLightTextures,
 } from '../ui/view/textures/lightTextures.js';
-import { NoteLayer } from './view/NoteLayer.js';
+import { NoteLayer } from '../ui/view/widgets/NoteLayer.js';
 import { SoundEffects, queueSoundEffects } from '../ui/view/soundEffects.js';
 import { LOADING_STAR_ID } from '../ui/view/widgets/LoadingStar.js';
 import { NoticeText } from '../ui/view/widgets/NoticeText.js';
-import { OrbitTrace } from './view/OrbitTrace.js';
-import { getPlayfieldLayout, getPlayfieldXAtY } from './state/playfieldLayout.js';
-import type { PlayfieldLayout } from './state/playfieldLayout.js';
+import { OrbitTrace } from '../ui/view/widgets/OrbitTrace.js';
+import { getPlayfieldLayout, getPlayfieldXAtY } from '../ui/state/playfieldGeometry.js';
+import type { PlayfieldLayout } from '../ui/state/playfieldGeometry.js';
 import { GlyphText } from '../ui/view/widgets/GlyphText.js';
-import { PracticeStats } from './view/PracticeStats.js';
+import { PracticeStats, addAccuracyText } from './view/PracticeStats.js';
 import { StarlightGauge } from './view/StarlightGauge.js';
 import { IntroStarChart, getIntroStarChartUses } from './view/IntroStarChart.js';
 import { getComboTier } from './state/comboTier.js';
 import { getEnteredNoteRange } from './state/gameplayHud.js';
-import { getNoteTrailMs } from './state/noteAppearance.js';
+import { getNoteTrailMs } from '../ui/state/noteAppearance.js';
 import type { HudRegion } from './state/gameplayHud.js';
 import { getStarlightBand, isBreathingBand } from './state/starlightBand.js';
 import type { ComboTier } from './state/comboTier.js';
@@ -78,7 +85,7 @@ import {
   addLaneDividers,
   addSkyScrim,
   fitSkyScrim,
-} from './view/gameplayTextures.js';
+} from '../ui/view/textures/laneTextures.js';
 import {
   CELESTIAL_COLORS,
   COLORS,
@@ -91,9 +98,6 @@ import { getGraphicsLevel } from '../ui/state/graphicsLevel.js';
 
 // 판정·콤보는 플레이필드 가운데에, 안내·종료 문구는 화면 가운데에 놓는다.
 const SCREEN_CENTER_X_PX = GAME_WIDTH / 2;
-const KEY_LABEL_Y_PX = 968;
-// 흰색으로 한 번 굽고 틴트로 색을 내야 번쩍일 때 글자를 다시 굽지 않는다.
-const KEY_LABEL_FILL = 0xffffff;
 const JUDGMENT_Y_PX = 780;
 const JUDGMENT_HOLD_MS = 300;
 const JUDGMENT_FADE_MS = 150;
@@ -139,10 +143,6 @@ const COMBO_TIER_POP_SCALE = 1.25;
 const COMBO_LABEL_WEIGHT = 600;
 const COMBO_LABEL_LETTER_SPACING_PX = 6;
 const COMBO_LABEL_ALPHA = 0.75;
-const SCORE_RIGHT_X_PX = 1800;
-const SCORE_LABEL_Y_PX = 96;
-const SCORE_Y_PX = 128;
-const PROGRESS_Y_PX = 40;
 // 진행 궤도(y 40)와 SCORE 라벨(y 96) 사이. 오른쪽 끝은 SCORE 와 같은 세로줄에 맞춘다.
 const STARLIGHT_Y_PX = 68;
 // SCORE 숫자 바로 아래에 붙여 연습 지표도 우상단 한 묶음으로 읽게 한다.
@@ -178,15 +178,11 @@ const STATUS_MESSAGES = {
   resuming: 'gameplay.resuming',
 } as const satisfies Record<GameplayStatusMessage, string>;
 
-interface LaneView {
-  keyLabel: Phaser.GameObjects.Text;
-}
-
 interface GameplayView {
   playfield: PlayfieldLayout;
   playfieldChrome: readonly Phaser.GameObjects.GameObject[];
   soundEffects: SoundEffects;
-  lanes: readonly LaneView[];
+  keyLabels: LaneKeyLabels;
   laneFx: LaneFx;
   comboGlint: Phaser.GameObjects.Sprite;
   judgmentShimmer: Phaser.GameObjects.Sprite;
@@ -222,7 +218,11 @@ interface JudgmentTexts {
 }
 
 type ModeHud =
-  | { readonly kind: 'standard'; readonly starlight: StarlightGauge }
+  | {
+      readonly kind: 'standard';
+      readonly starlight: StarlightGauge;
+      readonly accuracy: GlyphText | null;
+    }
   | { readonly kind: 'practice'; readonly stats: PracticeStats };
 
 export class GameplayScene extends Phaser.Scene {
@@ -281,23 +281,17 @@ export class GameplayScene extends Phaser.Scene {
       letterSpacing: COMBO_LABEL_LETTER_SPACING_PX,
     }).setAlpha(0);
     const rightHudStartIndex = this.children.list.length;
-    addHudText(
-      this,
-      SCORE_RIGHT_X_PX,
-      SCORE_LABEL_Y_PX,
-      'SCORE',
-      withHudOutline({
-        ...textStyle('meta', HUD_LABEL.color, HUD_LABEL.weight),
-        letterSpacing: HUD_LABEL.letterSpacingPx,
-      }),
-    ).setOrigin(1, 0);
+    addPlayHudLabel(this, 'SCORE');
     // STARLIGHT(연습이면 배지)는 SCORE 위에 두어 체력·점수를 우상단 한 묶음으로 읽게 한다.
     // YouTube 임베드가 재생 시작·일시정지 때 띄우는 제목 바(좌상단)·버튼(아래 양 구석)과도 겹치지 않는다.
     const modeHud: ModeHud =
       data.origin.mode === 'standard'
         ? {
             kind: 'standard',
-            starlight: new StarlightGauge(this, SCORE_RIGHT_X_PX, STARLIGHT_Y_PX),
+            starlight: new StarlightGauge(this, PLAY_HUD.rightXPx, STARLIGHT_Y_PX),
+            accuracy: settings.isAccuracyShown
+              ? addAccuracyText(this, PLAY_HUD.rightXPx, PRACTICE_STATS_Y_PX)
+              : null,
           }
         : {
             kind: 'practice',
@@ -307,8 +301,8 @@ export class GameplayScene extends Phaser.Scene {
       fontKey: SCORE_GLYPH_FONT_KEY,
       style: withHudOutline(textStyle('hudScore', COLORS.textPrimary)),
       chars: '0123456789,',
-      xPx: SCORE_RIGHT_X_PX,
-      yPx: SCORE_Y_PX,
+      xPx: PLAY_HUD.rightXPx,
+      yPx: PLAY_HUD.valueYPx,
       originX: 1,
       originY: 0,
       text: formatScore(0),
@@ -320,12 +314,6 @@ export class GameplayScene extends Phaser.Scene {
       .sort('depth')
       .setDepth(GAMEPLAY_DEPTH.text);
     const laneKeys = settings.keyBindings[data.laneCount];
-    const progressLeftXPx = getPlayfieldXAtY(playfield, playfield.leftPx, PROGRESS_Y_PX);
-    const progressRightXPx = getPlayfieldXAtY(
-      playfield,
-      playfield.leftPx + playfield.widthPx,
-      PROGRESS_Y_PX,
-    );
     const statusText = addHudText(
       this,
       SCREEN_CENTER_X_PX,
@@ -338,7 +326,8 @@ export class GameplayScene extends Phaser.Scene {
     const screen: GameplayScreen = {
       render: (previous, next) => {
         const { countdownText } = view;
-        const isQuitConfirmOpen = next.buttons.isQuitConfirmOpen;
+        const { quitConfirm } = next.buttons;
+        const isQuitConfirmOpen = quitConfirm.kind === 'open';
         const { notice, countdownDigit } = getStatusView(next.status);
         for (const region of getChangedGameplayRegions(previous, next)) {
           switch (region) {
@@ -375,7 +364,7 @@ export class GameplayScene extends Phaser.Scene {
               break;
             case 'backButton':
               view.backButton
-                .setVisible(next.loadError !== null)
+                .setVisible(next.kind === 'error')
                 .render(getGameplayButtonView(next.buttons, 'back'));
               break;
             case 'backButtonFocus':
@@ -383,7 +372,7 @@ export class GameplayScene extends Phaser.Scene {
               break;
             case 'quitDialog': {
               if (isQuitConfirmOpen) {
-                const { titleKey, bodyKey } = QUIT_CONFIRM_TEXTS[next.quitConfirmReason];
+                const { titleKey, bodyKey } = QUIT_CONFIRM_TEXTS[quitConfirm.reason];
                 view.quitDialog.render({
                   title: this.i18n.t(titleKey),
                   body: this.i18n.t(bodyKey),
@@ -414,7 +403,8 @@ export class GameplayScene extends Phaser.Scene {
               }
               break;
             case 'loadError': {
-              if (next.loadError === null) {
+              const loadError = getLoadError(next);
+              if (loadError === null) {
                 break;
               }
               const translateLoadError = (message: LoadErrorMessage): string => {
@@ -431,7 +421,7 @@ export class GameplayScene extends Phaser.Scene {
                     });
                 }
               };
-              const { message, hasHint } = getLoadErrorText(next.loadError);
+              const { message, hasHint } = getLoadErrorText(loadError);
               addHudText(
                 this,
                 SCREEN_CENTER_X_PX,
@@ -465,7 +455,7 @@ export class GameplayScene extends Phaser.Scene {
               playNotes.render(
                 frame.session,
                 frame.songTimeMs,
-                getNoteTrailMs(previousFrame, frame),
+                getNoteTrailMs(previousFrame?.songTimeMs ?? null, frame.songTimeMs),
               );
               break;
             }
@@ -552,6 +542,8 @@ export class GameplayScene extends Phaser.Scene {
                 case 'accuracy':
                   if (view.modeHud.kind === 'practice') {
                     view.modeHud.stats.renderAccuracy(calculateAccuracy(state.counts));
+                  } else {
+                    view.modeHud.accuracy?.render(formatAccuracy(calculateAccuracy(state.counts)));
                   }
                   break;
                 case 'perfectCount':
@@ -586,7 +578,7 @@ export class GameplayScene extends Phaser.Scene {
           pressLane: (lane) => {
             view.soundEffects.play('lanePress');
             view.laneFx.press(lane);
-            this.flashKeyLabel(requireDefined(view.lanes[lane], 'Unknown lane', lane).keyLabel);
+            view.keyLabels.flash(lane);
           },
           showJudgments: (events) => {
             for (const event of events) {
@@ -717,15 +709,7 @@ export class GameplayScene extends Phaser.Scene {
       playfield,
       playfieldChrome: [laneChrome, laneDividers, ...laneOrnaments, comboLabel],
       soundEffects: new SoundEffects(this, settings),
-      lanes: playfield.laneCenterXPx.map((xPx, lane) => ({
-        keyLabel: addHudText(
-          this,
-          getPlayfieldXAtY(playfield, xPx, KEY_LABEL_Y_PX),
-          KEY_LABEL_Y_PX,
-          formatKeyCode(requireDefined(laneKeys[lane], 'Missing lane key', lane)),
-          textStyle('meta', KEY_LABEL_FILL),
-        ).setTint(COLORS.textMuted),
-      })),
+      keyLabels: new LaneKeyLabels(this, playfield, laneKeys),
       laneFx: new LaneFx(this, this.celestial, playfield),
       comboGlint: addHudEffect(
         this,
@@ -766,12 +750,7 @@ export class GameplayScene extends Phaser.Scene {
       }),
       introChart,
       score,
-      progress: new OrbitTrace(
-        this,
-        progressLeftXPx,
-        progressRightXPx - progressLeftXPx,
-        PROGRESS_Y_PX,
-      ),
+      progress: new OrbitTrace(this, playfield),
       modeHud,
       introTitle: addHudText(
         this,
@@ -805,7 +784,7 @@ export class GameplayScene extends Phaser.Scene {
         accept: pointButton(controller, 'quitAccept'),
       }),
       backButton: new Button(this, 0, ERROR_BUTTON_Y_PX, {
-        variant: 'primary',
+        kind: 'primary',
         label: this.i18n.t(
           data.origin.kind === 'chartEditor'
             ? 'gameplay.backToEditor'
@@ -873,18 +852,18 @@ export class GameplayScene extends Phaser.Scene {
   private addPracticeHud(): PracticeStats {
     addHudText(
       this,
-      SCORE_RIGHT_X_PX,
+      PLAY_HUD.rightXPx,
       STARLIGHT_Y_PX,
       'PRACTICE',
       textStyle('meta', COLORS.textMuted),
     ).setOrigin(1, 0.5);
-    return new PracticeStats(this, SCORE_RIGHT_X_PX, PRACTICE_STATS_Y_PX);
+    return new PracticeStats(this, PLAY_HUD.rightXPx, PRACTICE_STATS_Y_PX);
   }
 
   private clearPlayfield(view: GameplayView, onCleared: () => void): void {
     const targets = [
       ...view.playfieldChrome,
-      ...view.lanes.map(({ keyLabel }) => keyLabel),
+      ...view.keyLabels.texts,
       ...view.combo.layers,
       view.comboGlint,
       view.judgmentShimmer,
@@ -901,18 +880,6 @@ export class GameplayScene extends Phaser.Scene {
     });
     view.laneFx.fadeOut(PLAYFIELD_CLEAR_MS, PLAYFIELD_SINK_PX);
     this.time.delayedCall(PLAYFIELD_CLEAR_MS, onCleared);
-  }
-
-  private flashKeyLabel(keyLabel: Phaser.GameObjects.Text): void {
-    this.tweens.killTweensOf(keyLabel);
-    keyLabel.setTint(COLORS.textPrimary);
-    // 색은 tween 대상이 아니므로 fast 길이의 빈 tween 완료 시점에 되돌린다. 연타 시 이전 tween 은 정리된다.
-    this.tweens.add({
-      targets: keyLabel,
-      alpha: 1,
-      duration: MOTION.fastMs,
-      onComplete: () => keyLabel.setTint(COLORS.textMuted),
-    });
   }
 }
 

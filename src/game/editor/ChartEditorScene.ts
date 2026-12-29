@@ -725,7 +725,7 @@ export class ChartEditorScene extends Phaser.Scene {
       pointButton(editor, 'nextSong'),
     );
     const saveButton = createCenteredEditorButton(this, 0, topCenterYPx, {
-      variant: 'secondary',
+      kind: 'secondary',
       label: 'SAVE',
       pointer: pointButton(editor, 'save'),
       widthPx: SAVE_WIDTH_PX,
@@ -811,7 +811,7 @@ export class ChartEditorScene extends Phaser.Scene {
         LAYOUT.tools.leftPx,
         LAYOUT.timeline.bottomYPx - TEST_PLAY_HEIGHT_PX,
         {
-          variant: 'secondary',
+          kind: 'secondary',
           label: 'TEST PLAY',
           pointer: pointButton(editor, 'testPlay'),
           widthPx: LAYOUT.tools.widthPx,
@@ -1046,7 +1046,7 @@ export class ChartEditorScene extends Phaser.Scene {
       lastValue.y + lastValueHeightPx + TOOLS_SECTION_GAP_PX,
       {
         // 선택 노트에 대한 동작임이 보이도록 정보 열 폭 전체를 SAVE 와 같은 테두리 버튼으로 채운다.
-        variant: 'secondary',
+        kind: 'secondary',
         label: 'DELETE',
         pointer: actions.deletePointer,
         widthPx: TOOLS_CONTENT_RIGHT_PX - TOOLS_CONTENT_LEFT_PX,
@@ -1056,7 +1056,7 @@ export class ChartEditorScene extends Phaser.Scene {
     const countRuleYPx = deleteButton.y + deleteButton.height + TOOLS_SECTION_GAP_PX;
     addHairline(this, TOOLS_CONTENT_LEFT_PX, countRuleYPx, TOOLS_CONTENT_RIGHT_PX);
     const clearButton = createEditorButton(this, 0, countRuleYPx + TOOLS_SECTION_GAP_PX, {
-      variant: 'quiet',
+      kind: 'quiet',
       label: 'CLEAR',
       pointer: actions.clearPointer,
     }).alignX(TOOLS_CONTENT_RIGHT_PX, 1);

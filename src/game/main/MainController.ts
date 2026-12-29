@@ -61,7 +61,7 @@ import {
   isNoticeLinkButton,
 } from './state/noticeBoard.js';
 import type { NoticeLayout, NoticeLinkCopy, NoticeRequest } from './state/noticeBoard.js';
-import type { SoundEffect } from '../ui/view/soundEffects.js';
+import type { SoundEffect } from '../ui/state/soundEffect.js';
 import { DIRECTION_STEPS } from '../../range.js';
 import type { ListDirection } from '../../range.js';
 
@@ -123,8 +123,8 @@ export class MainController {
 
   // 씬의 render 가 생성자 뒤에 만드는 위젯을 그리므로 생성자가 아니라 생성 뒤에 시작한다.
   start(): void {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return;
     }
     this.screen.render(null, state);
@@ -132,8 +132,8 @@ export class MainController {
       this.refresh(state.account);
     }
     void this.notices.published.then((page) => {
-      const current = this.open;
-      if (current === null || page.notices.length === 0) {
+      const current = this.state;
+      if (current.kind === 'closed' || page.notices.length === 0) {
         return;
       }
       const layout = this.screen.layoutNotices(page.notices);
@@ -145,8 +145,8 @@ export class MainController {
       this.apply(receiveNotices(current, page, layout, isAutoOpenDue));
     });
     void this.notices.loadMaintenanceWindow().then((maintenance) => {
-      const current = this.open;
-      if (current === null) {
+      const current = this.state;
+      if (current.kind === 'closed') {
         return;
       }
       this.apply(receiveMaintenanceWindow(current, maintenance));
@@ -154,8 +154,8 @@ export class MainController {
   }
 
   moveFocus(direction: ListDirection): void {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return;
     }
     const next = moveMainFocus(state, direction);
@@ -167,24 +167,24 @@ export class MainController {
   }
 
   pointerOver(button: MainButton): void {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return;
     }
     this.apply(hoverMainButton(state, button));
   }
 
   pointerOut(button: MainButton): void {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return;
     }
     this.apply(unhoverMainButton(state, button));
   }
 
   pointerDown(button: MainButton): void {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return;
     }
     this.apply(pressMainButton(state, button));
@@ -192,8 +192,8 @@ export class MainController {
 
   /** popup 이 사용자 입력에 이어지도록 계정 버튼의 signIn 호출 앞에 await 를 두지 않는다. */
   pointerUp(button: MainButton): void {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return;
     }
     const released = releaseMainButton(state, button);
@@ -281,14 +281,14 @@ export class MainController {
         this.screen.playSound('click');
         void this.feedback.send(started.sending.kind, started.sending.body).then(
           () => {
-            const current = this.open;
-            if (current !== null) {
+            const current = this.state;
+            if (current.kind === 'open') {
               this.apply(completeMainFeedbackSend(current));
             }
           },
           (error: unknown) => {
-            const current = this.open;
-            if (current !== null) {
+            const current = this.state;
+            if (current.kind === 'open') {
               console.warn('Failed to send feedback', error);
               this.apply(failMainFeedbackSend(current));
             }
@@ -310,8 +310,8 @@ export class MainController {
             this.apply(withAccount(released, attempt));
             void signInResult.then(
               (user) => {
-                const current = this.open;
-                if (current === null) {
+                const current = this.state;
+                if (current.kind === 'closed') {
                   return;
                 }
                 this.apply(
@@ -325,8 +325,8 @@ export class MainController {
               },
               (error: unknown) => {
                 console.error('Failed to sign in with Google', error);
-                const current = this.open;
-                if (current === null) {
+                const current = this.state;
+                if (current.kind === 'closed') {
                   return;
                 }
                 this.apply(withAccount(current, failSignIn(current.account, attempt, error)));
@@ -351,20 +351,17 @@ export class MainController {
           return;
         }
         const text = getNoticeLinkText(released, button);
-        if (text === undefined) {
-          return;
-        }
         const copy: NoticeLinkCopy = { link: button };
         this.notices.copyText(text).then(
           () => {
-            const copied = this.open;
-            if (copied === null) {
+            const copied = this.state;
+            if (copied.kind === 'closed') {
               return;
             }
             this.apply(markNoticeLinkCopied(copied, copy));
             void this.notices.wait(NOTICE_LINK_COPIED_MS).then(() => {
-              const current = this.open;
-              if (current !== null) {
+              const current = this.state;
+              if (current.kind === 'open') {
                 this.apply(expireNoticeLinkCopy(current, copy));
               }
             });
@@ -379,8 +376,8 @@ export class MainController {
   }
 
   handleControlsKey(event: Pick<KeyboardEvent, 'code' | 'repeat'>): boolean {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return false;
     }
     switch (readControlsKey(isControlsPanelOpen(state), event)) {
@@ -400,8 +397,8 @@ export class MainController {
   }
 
   captureKey(event: MainKeyEvent): boolean {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return false;
     }
     const key = readMainPopupKey(state, event);
@@ -435,16 +432,16 @@ export class MainController {
   }
 
   scrollNoticeBoard(deltaYPx: number): void {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return;
     }
     this.apply(scrollNoticeBoard(state, deltaYPx));
   }
 
   confirm(): void {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return;
     }
     const confirmed = readMainConfirm(state);
@@ -462,15 +459,15 @@ export class MainController {
   }
 
   changeFeedbackBody(text: string): void {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return;
     }
     this.apply(changeMainFeedbackBody(state, text));
   }
 
   close(): void {
-    if (this.open?.account.kind === 'signingIn') {
+    if (this.state.kind === 'open' && this.state.account.kind === 'signingIn') {
       this.auth.cancelSignIn();
     }
     this.state = { kind: 'closed' };
@@ -480,28 +477,24 @@ export class MainController {
   private refresh(attempt: AccountState): void {
     void this.auth.refresh().then(
       (user) => {
-        const current = this.open;
-        if (current === null) {
+        const current = this.state;
+        if (current.kind === 'closed') {
           return;
         }
         this.apply(withAccount(current, completeRefresh(current.account, attempt, user)));
       },
       (error: unknown) => {
-        const current = this.open;
-        if (current !== null && isCurrentAccountAttempt(current, attempt)) {
+        const current = this.state;
+        if (current.kind === 'open' && isCurrentAccountAttempt(current, attempt)) {
           console.warn('Failed to refresh signed-in user', error);
         }
       },
     );
   }
 
-  private get open(): MainState | null {
-    return 'kind' in this.state ? null : this.state;
-  }
-
   private apply(next: MainState): void {
-    const previous = this.open;
-    if (previous === null || next === previous) {
+    const previous = this.state;
+    if (previous.kind === 'closed' || next === previous) {
       return;
     }
     this.state = next;
@@ -515,8 +508,8 @@ export class MainController {
   private loadMoreNotices(request: NoticeRequest): void {
     void this.notices.loadMore(request.after).then(
       (page) => {
-        const current = this.open;
-        if (current === null) {
+        const current = this.state;
+        if (current.kind === 'closed') {
           return;
         }
         const items = getAppendedNotices(request, page);
@@ -524,8 +517,8 @@ export class MainController {
       },
       (error: unknown) => {
         console.warn('Failed to load more notices', error);
-        const current = this.open;
-        if (current !== null) {
+        const current = this.state;
+        if (current.kind === 'open') {
           this.apply(failNoticeRequest(current, request));
         }
       },

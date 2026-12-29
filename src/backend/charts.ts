@@ -2,7 +2,7 @@ import { createRecords } from 'pb-query/sdk';
 import { ClientResponseError } from 'pocketbase';
 import type PocketBase from 'pocketbase';
 import { parseChart } from '../data/chartSchema.js';
-import { CHART_LEVELS } from '../data/songs.js';
+import { CHART_LEVELS, findChart } from '../data/songs.js';
 import type { ChartLevel, ChartRef, Song } from '../data/songs.js';
 import { HTTP_STATUS } from '../httpStatus.js';
 import { requireDefined } from '../invariant.js';
@@ -32,11 +32,11 @@ function parseLoadedChartRecord(
 ): LoadedChart {
   const data: unknown = record['data'];
   const chart = parseChart(data, song, difficulty, laneCount);
-  const revision = readRecordField(record, 'charts', 'revision', isString);
+  const revision = readRecordField(record, CHARTS.revision, isString);
   return {
     chart,
     revision,
-    level: readRecordField(record, 'charts', 'level', isChartLevel),
+    level: readRecordField(record, CHARTS.level, isChartLevel),
   };
 }
 
@@ -56,7 +56,7 @@ export async function saveChart(
   baseRevision: string | null,
 ): Promise<SaveChartResult> {
   const records = createRecords(pb);
-  const chartId = song.charts[chart.laneCount]?.[chart.difficulty]?.id;
+  const chartId = findChart(song, chart.laneCount, chart.difficulty)?.chartId;
   if (chartId !== undefined) {
     if (baseRevision === null) {
       throw new Error('Updating a saved chart requires the revision it was loaded with.');
@@ -91,7 +91,7 @@ export async function saveChart(
     song.id,
   );
   const created = await records.create(CHARTS, {
-    song: readRecordField(songRecord, 'songs', 'id', isString),
+    song: readRecordField(songRecord, SONGS.id, isString),
     difficulty: chart.difficulty,
     laneCount: chart.laneCount,
     data: chart,
@@ -99,7 +99,7 @@ export async function saveChart(
   });
   return {
     kind: 'saved',
-    chartId: readRecordField(created, 'charts', 'id', isString),
+    chartId: readRecordField(created, CHARTS.id, isString),
     loaded: parseLoadedChartRecord(created, song, chart.difficulty, chart.laneCount),
   };
 }

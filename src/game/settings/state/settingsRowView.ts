@@ -8,11 +8,16 @@ import type { SettingsRow } from './settingsAdjust.js';
 
 export const SCROLL_SPEED_MULTIPLIER_BASE_PX_PER_SECOND = 500;
 
+export function formatSignedOffset(offsetMs: number): string {
+  return `${offsetMs > 0 ? '+' : ''}${offsetMs}ms`;
+}
+
 export function isChoiceRow(row: SettingsRow): boolean {
   return (
     row.kind === 'scrollSpeedUnit' ||
     row.kind === 'laneMode' ||
     row.kind === 'mvMode' ||
+    row.kind === 'accuracyDisplay' ||
     row.kind === 'language'
   );
 }
@@ -26,6 +31,8 @@ export function formatRowValue(
   switch (row.kind) {
     case 'volume':
       throw new Error(`Volume rows have no value text: ${row.field}`);
+    case 'calibrate':
+      throw new Error('The calibrate row has no value text');
     case 'inputOffset':
       return `${settings.inputOffsetMs}ms`;
     case 'scrollSpeedUnit':
@@ -38,6 +45,8 @@ export function formatRowValue(
       return formatLaneCount(settings.laneMode);
     case 'mvMode':
       return settings.mvMode.toUpperCase();
+    case 'accuracyDisplay':
+      return settings.isAccuracyShown ? 'ON' : 'OFF';
     case 'language':
       return LANGUAGE_NAMES[language];
     case 'key':

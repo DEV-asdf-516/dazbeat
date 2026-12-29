@@ -24,9 +24,9 @@ export function saveFeedback(
   );
 }
 
-export function deleteFeedbackBefore(ctx: JsvmContext, cutoffMs: number): void {
+export function deleteFeedbackBefore(ctx: JsvmContext, cutoffAtMs: number): void {
   ctx.db
     .deleteFrom(FEEDBACK)
-    .where(FEEDBACK.created.lte(formatDbDate(cutoffMs)))
+    .where(FEEDBACK.created.lte(formatDbDate(cutoffAtMs)))
     .execute();
 }

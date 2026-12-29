@@ -40,7 +40,7 @@ import { STAYING } from '../app/sceneExit.js';
 import type { SceneExit } from '../app/sceneExit.js';
 import { getAchievementName } from '../ui/state/achievementName.js';
 import { isButtonHovered } from '../ui/state/buttonPointer.js';
-import { formatLaneCount, formatScore } from '../ui/state/format.js';
+import { formatDate, formatLaneCount, formatScore } from '../ui/state/format.js';
 import { getPlainRankValue } from '../ui/state/topRank.js';
 import {
   getAchievementEmblemTexture,
@@ -54,6 +54,7 @@ import {
 } from '../ui/view/widgets/auxiliaryButton.js';
 import { Button, SURFACE_BUTTON_COLORS } from '../ui/view/widgets/Button.js';
 import type { AccountSource } from '../ui/state/accountIdentity.js';
+import { AccountCard } from '../ui/view/widgets/accountCard.js';
 import { MenuSceneChrome, getMenuSceneTextureUses } from '../ui/view/widgets/MenuSceneChrome.js';
 import { readMenuAction } from '../ui/state/menuAction.js';
 import { HOVER_CURSOR } from '../ui/view/input/cursor.js';
@@ -89,6 +90,7 @@ import {
 import { TextTabs } from '../ui/view/widgets/TextTabs.js';
 import {
   ListRowMarker,
+  SELECTED_HALO_ID,
   SelectedRowHalo,
   slideSelectedRowContent,
 } from '../ui/view/widgets/listRowFocus.js';
@@ -116,7 +118,9 @@ import {
   getPenAppearance,
   getProfileButtonView,
   getProfilePage,
+  getFocusedStatus,
   getProgressDisplay,
+  isRankingTabShown,
   getRankingRows,
   getRankingsNotice,
   getRankingsScroll,
@@ -197,8 +201,9 @@ const DELETION_FAILURE_KEYS = {
     body: 'profile.deleteAccount.unknownBody',
   },
 } as const;
-const NOTICE_KEYS = {
-  guest: ['profile.guestRecord', 'profile.guestSignIn'],
+const GUEST_NOTICE_KEYS = {
+  record: 'profile.guestRecord',
+  signIn: 'profile.guestSignIn',
 } as const;
 const PAGE_VISIBILITY: Readonly<
   Record<
@@ -316,7 +321,6 @@ const SET_NODE_SELECTED_ID = 'R17';
 const CHEVRON_CENTER_X_PX = LEFT_X_PX + 884;
 const FOCUS_STAR_ID = 'R49';
 const FOCUS_STAR_GAP_PX = 24;
-const SELECTED_HALO_ID = 'R29';
 const DIVIDER_GLINT_ID = 'R48';
 const TAB_Y_PX = 176;
 const TAB_GAP_PX = 48;
@@ -428,7 +432,7 @@ interface SetGridView {
 interface ProfileView {
   title: Phaser.GameObjects.Text;
   notice: Phaser.GameObjects.Container;
-  noticeLines: readonly Phaser.GameObjects.Text[];
+  guestNotice: Readonly<Record<keyof typeof GUEST_NOTICE_KEYS, Phaser.GameObjects.Text>>;
   loading: NoticeText;
   loadFailure: LoadFailurePanel;
   summary: Phaser.GameObjects.Container;
@@ -443,7 +447,7 @@ interface ProfileView {
   nicknameHint: Phaser.GameObjects.Container;
   summaryTabs: TextTabs<SummaryTab>;
   stats: Phaser.GameObjects.Container;
-  statRows: readonly RowView[];
+  statRows: readonly (RowView & { field: keyof ProfileStats })[];
   earnedRow: RowView;
   sets: Phaser.GameObjects.Container;
   setRows: readonly SetRowView[];
@@ -560,7 +564,7 @@ export class ProfileScene extends Phaser.Scene {
                 view.rankingsFailure.renderRetry(getProfileButtonView(screen, 'retry'));
                 break;
               case 'controlsEntry':
-                chrome.renderControlsEntry(isControlsEntryHovered(screen.hover));
+                controlsEntry.render(isControlsEntryHovered(screen.hover));
                 break;
               case 'controlsClose':
                 chrome.controls.closeButton.render(getControlsCloseView(screen.hover));
@@ -572,9 +576,7 @@ export class ProfileScene extends Phaser.Scene {
                 chrome.controls.renderHelpButton(getControlsHelpButtonView(screen));
                 break;
               case 'accountButton':
-                chrome.accountCard.signOutButton.render(
-                  getProfileButtonView(screen, 'accountSignOut'),
-                );
+                accountCard.signOutButton.render(getProfileButtonView(screen, 'accountSignOut'));
                 break;
               case 'deleteEntry':
                 view.deleteEntry.setVisible(isDeleteEntryShown(screen));
@@ -647,9 +649,7 @@ export class ProfileScene extends Phaser.Scene {
                     view.collection.setVisible(visibility.isCollectionVisible);
                     // 로딩 별은 요약 컨테이너 밖에 있어 요약을 숨길 때 함께 숨긴다.
                     view.rankingsNotice.setVisible(
-                      visibility.isSummaryVisible &&
-                        state.kind === 'loaded' &&
-                        state.summaryTab === 'ranking',
+                      state.kind === 'loaded' && isRankingTabShown(state),
                     );
                     break;
                   }
@@ -666,13 +666,8 @@ export class ProfileScene extends Phaser.Scene {
                         : null,
                     );
                     if (page === 'guest') {
-                      view.noticeLines.forEach((line, index) =>
-                        line.setText(
-                          this.i18n.t(
-                            requireDefined(NOTICE_KEYS.guest[index], 'Missing notice key', index),
-                          ),
-                        ),
-                      );
+                      view.guestNotice.record.setText(this.i18n.t(GUEST_NOTICE_KEYS.record));
+                      view.guestNotice.signIn.setText(this.i18n.t(GUEST_NOTICE_KEYS.signIn));
                     }
                     break;
                   }
@@ -714,10 +709,8 @@ export class ProfileScene extends Phaser.Scene {
           for (const region of regions.summary) {
             switch (region) {
               case 'labels':
-                STAT_FIELDS.forEach((field, index) =>
-                  requireDefined(view.statRows[index], 'Missing stat row', field).label.setText(
-                    this.i18n.t(`profile.stats.${field}`),
-                  ),
+                view.statRows.forEach(({ field, label }) =>
+                  label.setText(this.i18n.t(`profile.stats.${field}`)),
                 );
                 view.earnedRow.label.setText(this.i18n.t('profile.stats.earnedAchievements'));
                 break;
@@ -775,7 +768,7 @@ export class ProfileScene extends Phaser.Scene {
                   setTextColor(view.featuredName, FEATURED_COLOR);
                 }
 
-                chrome.accountCard.render(this.account.getIdentity());
+                accountCard.render(this.account.getIdentity());
                 break;
               }
               case 'pen': {
@@ -796,10 +789,8 @@ export class ProfileScene extends Phaser.Scene {
                 break;
               }
               case 'stats': {
-                STAT_FIELDS.forEach((field, index) =>
-                  requireDefined(view.statRows[index], 'Missing stat row', field).value.setText(
-                    `${profile.stats[field]}`,
-                  ),
+                view.statRows.forEach(({ field, value }) =>
+                  value.setText(`${profile.stats[field]}`),
                 );
                 view.earnedRow.value.setText(formatEarned(state.earned.all));
                 view.setRows.forEach(({ set, count }) =>
@@ -1032,13 +1023,7 @@ export class ProfileScene extends Phaser.Scene {
                 break;
               }
               case 'detail': {
-                const { definition } = requireDefined(
-                  state.profile.achievements.find(
-                    (status) => status.definition.id === state.collection.focusedId,
-                  ),
-                  'Missing achievement status',
-                  state.collection.focusedId,
-                );
+                const { definition } = getFocusedStatus(state);
                 const earning = getFocusedEarning(state);
                 view.detailEmblem
                   .setTexture(
@@ -1099,11 +1084,7 @@ export class ProfileScene extends Phaser.Scene {
                 view.detailEarnedDate.setVisible(isEarned);
                 view.detailRule.forEach((object) => object.setVisible(isEarned));
                 if (isEarned) {
-                  const date = new Date(earning.earnedAtMs);
-                  const pad = (value: number): string => `${value}`.padStart(2, '0');
-                  view.detailEarnedDate.setText(
-                    `${date.getFullYear()}.${pad(date.getMonth() + 1)}.${pad(date.getDate())}`,
-                  );
+                  view.detailEarnedDate.setText(formatDate(earning.earnedAtMs));
                 }
 
                 break;
@@ -1148,11 +1129,6 @@ export class ProfileScene extends Phaser.Scene {
       {
         celestial: this.celestial,
         screen: 'result',
-        account: {
-          kind: 'card',
-          catalog: this.account.catalog,
-          pointer: controller,
-        },
       },
       {
         isLeaving: () => this.exit.kind === 'leaving',
@@ -1187,7 +1163,12 @@ export class ProfileScene extends Phaser.Scene {
       },
       controller,
     );
-    chrome.accountCard.render(this.account.getIdentity());
+    const accountCard = new AccountCard(
+      this,
+      this.account.catalog,
+      pointButton(controller, 'accountSignOut'),
+    );
+    accountCard.render(this.account.getIdentity());
     const soundEffects = new SoundEffects(this, this.save.loadSettings());
     const view = this.createView(controller);
     const backButton = requireDefined(
@@ -1235,7 +1216,7 @@ export class ProfileScene extends Phaser.Scene {
       controller.close();
       view.input.destroy();
     });
-    chrome.start(view.title.getBounds());
+    const controlsEntry = chrome.start(view.title.getBounds());
     controller.start();
   }
 
@@ -1273,10 +1254,10 @@ export class ProfileScene extends Phaser.Scene {
       'heading',
       COLORS.textPrimary,
     );
-    const noticeLines = [
-      text(LEFT_X_PX, NOTICE_Y_PX, 'primary', COLORS.textPrimary),
-      text(LEFT_X_PX, NOTICE_Y_PX + NOTICE_LINE_GAP_PX, 'secondary', COLORS.textSecondary),
-    ];
+    const guestNotice = {
+      record: text(LEFT_X_PX, NOTICE_Y_PX, 'primary', COLORS.textPrimary),
+      signIn: text(LEFT_X_PX, NOTICE_Y_PX + NOTICE_LINE_GAP_PX, 'secondary', COLORS.textSecondary),
+    };
     const loading = new NoticeText(
       this,
       this.celestial,
@@ -1369,7 +1350,10 @@ export class ProfileScene extends Phaser.Scene {
         onUnhover: controller.unhoverSummaryTab.bind(controller),
       },
     );
-    const statRows = STAT_FIELDS.map((_, index) => row(index));
+    const statRows = STAT_FIELDS.map((field, index) => ({
+      field,
+      ...row(index),
+    }));
     const earnedRow = row(STAT_FIELDS.length);
     const statDividers = statRows.flatMap((_, index) => {
       const yPx = ROWS_TOP_Y_PX + ROW_HEIGHT_PX * (index + 1);
@@ -1771,14 +1755,14 @@ export class ProfileScene extends Phaser.Scene {
       ),
     ];
     const equipButton = new Button(this, DETAIL_X_PX, DETAIL_BUTTON_TOP_Y_PX, {
-      variant: 'primary',
+      kind: 'primary',
       label: this.i18n.t('collection.setFeatured'),
       widthPx: DETAIL_WIDTH_PX,
       heightPx: DETAIL_BUTTON_HEIGHT_PX,
       pointer: pointButton(controller, 'equip'),
     });
     const unequipButton = new Button(this, DETAIL_X_PX, DETAIL_BUTTON_TOP_Y_PX, {
-      variant: 'secondary',
+      kind: 'secondary',
       focus: 'glow',
       colors: SURFACE_BUTTON_COLORS,
       label: this.i18n.t('collection.unsetFeatured'),
@@ -1841,8 +1825,8 @@ export class ProfileScene extends Phaser.Scene {
     bindPointer(deleteEntry, pointButton(controller, 'deleteEntry'));
     const view: ProfileView = {
       title,
-      notice: this.add.container(0, 0, noticeLines),
-      noticeLines,
+      notice: this.add.container(0, 0, [guestNotice.record, guestNotice.signIn]),
+      guestNotice,
       loading,
       summary,
       nicknameField,

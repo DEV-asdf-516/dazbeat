@@ -5,7 +5,7 @@ import type { Judgment } from '../../../rhythm/types.js';
 import { formatAccuracy } from '../../ui/state/format.js';
 import { COLORS, GAMEPLAY_DEPTH, JUDGMENT_COLORS, textStyle } from '../../ui/view/theme.js';
 import { GlyphText } from '../../ui/view/widgets/GlyphText.js';
-import { addHudText } from './hudObjects.js';
+import { addHudText } from '../../ui/view/widgets/hudObjects.js';
 
 const ACCURACY_LINE_HEIGHT_PX = 36;
 const COUNT_LINE_HEIGHT_PX = 28;
@@ -13,6 +13,20 @@ const COUNT_LINE_HEIGHT_PX = 28;
 const COUNT_COLUMN_WIDTH_PX = 72;
 const ACCURACY_GLYPH_FONT_KEY = 'glyph:practiceAccuracy';
 const COUNT_GLYPH_FONT_KEY = 'glyph:practiceCount';
+
+export function addAccuracyText(scene: Phaser.Scene, rightXPx: number, topYPx: number): GlyphText {
+  return new GlyphText(scene, {
+    fontKey: ACCURACY_GLYPH_FONT_KEY,
+    style: textStyle('secondary', COLORS.textPrimary),
+    chars: '0123456789.%',
+    xPx: rightXPx,
+    yPx: topYPx,
+    originX: 1,
+    originY: 0,
+    text: formatAccuracy(0),
+    depth: GAMEPLAY_DEPTH.text,
+  });
+}
 
 export class PracticeStats {
   private readonly accuracyText: GlyphText;
@@ -22,17 +36,7 @@ export class PracticeStats {
   }[];
 
   constructor(scene: Phaser.Scene, rightXPx: number, topYPx: number) {
-    this.accuracyText = new GlyphText(scene, {
-      fontKey: ACCURACY_GLYPH_FONT_KEY,
-      style: textStyle('secondary', COLORS.textPrimary),
-      chars: '0123456789.%',
-      xPx: rightXPx,
-      yPx: topYPx,
-      originX: 1,
-      originY: 0,
-      text: formatAccuracy(0),
-      depth: GAMEPLAY_DEPTH.text,
-    });
+    this.accuracyText = addAccuracyText(scene, rightXPx, topYPx);
     const countsTopYPx = topYPx + ACCURACY_LINE_HEIGHT_PX;
     this.countRows = JUDGMENTS.map((judgment, index) => {
       const yPx = countsTopYPx + COUNT_LINE_HEIGHT_PX * index;

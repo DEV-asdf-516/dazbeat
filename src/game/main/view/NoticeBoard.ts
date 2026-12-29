@@ -1,4 +1,5 @@
 import type Phaser from 'phaser';
+import { requireDefined } from '../../../invariant.js';
 import type { ButtonView } from '../../ui/state/buttonPointer.js';
 import { HOVER_CURSOR } from '../../ui/view/input/cursor.js';
 import { bindPointer } from '../../ui/view/input/hoverTarget.js';
@@ -304,7 +305,11 @@ export class NoticeBoard {
 
   renderLinks(appearances: readonly NoticeLinkAppearance[]): void {
     for (const [index, { underline, copyIcon, checkIcon }] of this.links.entries()) {
-      const appearance = appearances[index] ?? 'idle';
+      const appearance = requireDefined(
+        appearances[index],
+        'Missing notice link appearance',
+        index,
+      );
       underline.setAlpha(appearance === 'idle' ? 0 : 1);
       copyIcon.setAlpha(LINK_ICON_APPEARANCE_ALPHA[appearance]);
       checkIcon.setAlpha(appearance === 'copied' ? 1 : 0);

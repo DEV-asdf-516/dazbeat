@@ -16,7 +16,7 @@ import {
 } from '../ui/state/accountIdentity.js';
 import type { MenuAction } from '../ui/state/menuAction.js';
 import { IDLE_WHEEL } from '../ui/state/wheelRows.js';
-import type { SoundEffect } from '../ui/view/soundEffects.js';
+import type { SoundEffect } from '../ui/state/soundEffect.js';
 import {
   applyLeaderboard,
   closeRankingDialog,
@@ -37,7 +37,7 @@ import {
   unhoverRankingButton,
   unhoverRankingDifficulty,
 } from './state/rankingState.js';
-import type { RankingAction, RankingButton, RankingState } from './state/rankingState.js';
+import type { RankingButton, RankingState } from './state/rankingState.js';
 
 export interface RankingPorts {
   loadLeaderboard(chartId: string): Promise<Leaderboard>;
@@ -76,8 +76,8 @@ export class RankingController {
   }
 
   start(): void {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return;
     }
     this.screen.render(null, state);
@@ -85,8 +85,8 @@ export class RankingController {
   }
 
   handleMenuKey(action: MenuAction | null): void {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return;
     }
     const read = readRankingKey(state, action);
@@ -126,15 +126,14 @@ export class RankingController {
       case 'back':
         this.screen.playSound('close');
         this.state = { kind: 'closed' };
-        this.request = null;
         this.screen.back();
         return;
     }
   }
 
   scrollByWheel(deltaYPx: number, atMs: number): void {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return;
     }
     const read = readControlsWheel(isControlsPanelOpen(state), this.wheel, {
@@ -147,8 +146,8 @@ export class RankingController {
   }
 
   selectDifficulty(difficulty: Difficulty): void {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return;
     }
     const next = selectRankingDifficulty(state, difficulty);
@@ -161,48 +160,48 @@ export class RankingController {
   }
 
   hoverDifficulty(difficulty: Difficulty): void {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return;
     }
     this.apply(hoverRankingDifficulty(state, difficulty));
   }
 
   unhoverDifficulty(difficulty: Difficulty): void {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return;
     }
     this.apply(unhoverRankingDifficulty(state, difficulty));
   }
 
   pointerOver(button: RankingButton): void {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return;
     }
     this.apply(hoverRankingButton(state, button));
   }
 
   pointerOut(button: RankingButton): void {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return;
     }
     this.apply(unhoverRankingButton(state, button));
   }
 
   pointerDown(button: RankingButton): void {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return;
     }
     this.apply(pressRankingButton(state, button));
   }
 
   pointerUp(button: RankingButton): void {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return;
     }
     const released = releaseRankingButton(state, button);
@@ -213,25 +212,17 @@ export class RankingController {
       case 'back':
       case 'dialogCancel':
       case 'dialogAccept': {
-        const read: RankingAction | { readonly kind: 'none' } =
-          button === 'back' ? { kind: 'back' } : readRankingDialogButton(released, button);
+        const read =
+          button === 'back'
+            ? ({ kind: 'back' } as const)
+            : readRankingDialogButton(released, button);
         switch (read.kind) {
           case 'none':
             this.apply(released);
             return;
-          case 'scroll':
-            this.apply(scrollRanking(released, read.rows));
-            return;
-          case 'difficulty':
           case 'retry': {
-            const next =
-              read.kind === 'retry'
-                ? retryLeaderboard(released)
-                : stepRankingDifficulty(released, read.direction);
+            const next = retryLeaderboard(released);
             this.apply(next);
-            if (next === released) {
-              return;
-            }
             this.screen.playSound('click');
             this.load(next);
             return;
@@ -256,7 +247,6 @@ export class RankingController {
             this.apply(released);
             this.screen.playSound('close');
             this.state = { kind: 'closed' };
-            this.request = null;
             this.screen.back();
             return;
         }
@@ -302,8 +292,8 @@ export class RankingController {
     this.signInToken = token;
     void this.ports.signIn().then(
       (user) => {
-        const state = this.open;
-        if (user === null || state === null) {
+        const { state } = this;
+        if (user === null || state.kind === 'closed') {
           return;
         }
         this.screen.renderAccount();
@@ -313,8 +303,8 @@ export class RankingController {
       },
       (error: unknown) => {
         console.error('Failed to sign in with Google', error);
-        const state = this.open;
-        if (state === null || token !== this.signInToken) {
+        const { state } = this;
+        if (state.kind === 'closed' || token !== this.signInToken) {
           return;
         }
         this.apply(failAccountSignIn(state, error));
@@ -323,8 +313,8 @@ export class RankingController {
   }
 
   captureKey(event: Pick<KeyboardEvent, 'code' | 'repeat'>): boolean {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return false;
     }
     switch (readSignInFailureKey(state.signInFailure, event)) {
@@ -340,8 +330,8 @@ export class RankingController {
   }
 
   handleControlsKey(event: Pick<KeyboardEvent, 'code' | 'repeat'>): boolean {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return false;
     }
     switch (readControlsKey(isControlsPanelOpen(state), event)) {
@@ -366,7 +356,6 @@ export class RankingController {
 
   close(): void {
     this.state = { kind: 'closed' };
-    this.request = null;
   }
 
   private load(state: RankingState): void {
@@ -375,15 +364,15 @@ export class RankingController {
     const { chartId } = state.chart;
     void this.ports.loadLeaderboard(chartId).then(
       (board) => {
-        const current = this.open;
-        if (request !== this.request || current === null) {
+        const current = this.state;
+        if (request !== this.request || current.kind === 'closed') {
           return;
         }
         this.apply(applyLeaderboard(current, board));
       },
       (error: unknown) => {
-        const current = this.open;
-        if (request !== this.request || current === null) {
+        const current = this.state;
+        if (request !== this.request || current.kind === 'closed') {
           return;
         }
         this.apply(failLeaderboard(current, error));
@@ -391,13 +380,9 @@ export class RankingController {
     );
   }
 
-  private get open(): RankingState | null {
-    return 'kind' in this.state ? null : this.state;
-  }
-
   private apply(next: RankingState): void {
-    const previous = this.open;
-    if (previous === null || next === previous) {
+    const previous = this.state;
+    if (previous.kind === 'closed' || next === previous) {
       return;
     }
     this.state = next;

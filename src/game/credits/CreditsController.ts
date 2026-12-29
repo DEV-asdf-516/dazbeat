@@ -5,6 +5,8 @@ import {
   readControlsWheel,
   withControlsOpen,
 } from '../app/controlsGuide.js';
+import { DIRECTION_STEPS } from '../../range.js';
+import type { ListDirection } from '../../range.js';
 import type { AuthUser } from '../../data/account.js';
 import type { SongFeed } from '../app/SongFeed.js';
 import {
@@ -30,7 +32,7 @@ import type {
   CreditsLink,
   CreditsState,
 } from './state/creditsState.js';
-import type { SoundEffect } from '../ui/view/soundEffects.js';
+import type { SoundEffect } from '../ui/state/soundEffect.js';
 
 export interface CreditsScreen {
   openProfile(): void;
@@ -66,8 +68,8 @@ export class CreditsController {
   ) {
     this.state = withCreditSongs(INITIAL_CREDITS_STATE, catalog.songs);
     this.unsubscribe = catalog.subscribe(() => {
-      const state = this.open;
-      if (state === null) {
+      const { state } = this;
+      if (state.kind === 'closed') {
         return;
       }
       this.apply(withCreditSongs(state, this.catalog.songs));
@@ -76,8 +78,8 @@ export class CreditsController {
 
   // 씬의 render 가 생성자 뒤에 만드는 위젯을 그리므로 생성자가 아니라 생성 뒤에 시작한다.
   start(): void {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return;
     }
     // 곡이 없어 state 가 그대로여도 스크롤 트랙은 보여야 하므로 처음 한 번은 전이와 무관하게 그린다.
@@ -86,8 +88,8 @@ export class CreditsController {
   }
 
   scrollByWheel(deltaYPx: number, atMs: number): void {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return;
     }
     const read = readControlsWheel(isCreditsWheelBlocked(state), this.wheel, {
@@ -99,41 +101,41 @@ export class CreditsController {
     this.apply(scrollCredits(state, this.grid, read.rows));
   }
 
-  scroll(rows: 1 | -1): void {
-    const state = this.open;
-    if (state === null) {
+  scroll(direction: ListDirection): void {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return;
     }
-    this.apply(scrollCredits(state, this.grid, rows));
+    this.apply(scrollCredits(state, this.grid, DIRECTION_STEPS[direction]));
   }
 
   pointerOver(button: CreditsButton): void {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return;
     }
     this.apply(hoverCreditsButton(state, button));
   }
 
   pointerOut(button: CreditsButton): void {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return;
     }
     this.apply(unhoverCreditsButton(state, button));
   }
 
   pointerDown(button: CreditsButton): void {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return;
     }
     this.apply(pressCreditsButton(state, button));
   }
 
   pointerUp(button: CreditsButton): void {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return;
     }
     const released = releaseCreditsButton(state, button);
@@ -189,8 +191,8 @@ export class CreditsController {
     this.signInToken = token;
     void this.ports.signIn().then(
       (user) => {
-        const state = this.open;
-        if (user === null || state === null) {
+        const { state } = this;
+        if (user === null || state.kind === 'closed') {
           return;
         }
         this.screen.renderAccount();
@@ -198,8 +200,8 @@ export class CreditsController {
       },
       (error: unknown) => {
         console.error('Failed to sign in with Google', error);
-        const state = this.open;
-        if (state === null || token !== this.signInToken) {
+        const { state } = this;
+        if (state.kind === 'closed' || token !== this.signInToken) {
           return;
         }
         this.apply(failAccountSignIn(state, error));
@@ -208,8 +210,8 @@ export class CreditsController {
   }
 
   captureKey(event: Pick<KeyboardEvent, 'code' | 'repeat'>): boolean {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return false;
     }
     switch (readSignInFailureKey(state.signInFailure, event)) {
@@ -225,8 +227,8 @@ export class CreditsController {
   }
 
   handleControlsKey(event: Pick<KeyboardEvent, 'code' | 'repeat'>): boolean {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return false;
     }
     switch (readControlsKey(isControlsPanelOpen(state), event)) {
@@ -255,13 +257,9 @@ export class CreditsController {
     this.state = { kind: 'closed' };
   }
 
-  private get open(): CreditsState | null {
-    return 'kind' in this.state ? null : this.state;
-  }
-
   private apply(next: CreditsState): void {
-    const previous = this.open;
-    if (previous === null || next === previous) {
+    const previous = this.state;
+    if (previous.kind === 'closed' || next === previous) {
       return;
     }
     this.state = next;

@@ -25,7 +25,7 @@ import type {
   ProfileState,
 } from '../../../src/game/profile/state/profileState.js';
 import { requireDefined } from '../../../src/invariant.js';
-import type { SoundEffect } from '../../../src/game/ui/view/soundEffects.js';
+import type { SoundEffect } from '../../../src/game/ui/state/soundEffect.js';
 
 function nickname(input: string): Nickname {
   return requireDefined(parseNickname(input), 'Invalid test nickname', input);
@@ -355,7 +355,7 @@ async function loadedHarness(profile: Profile = createProfile()): Promise<Harnes
 
 async function editingHarness(): Promise<Harness> {
   const harness = await loadedHarness();
-  harness.controller.select();
+  harness.controller.confirm();
   return harness;
 }
 
@@ -501,7 +501,7 @@ describe('ProfileController focus and views', () => {
     harness.controller.moveFocus('down');
     harness.controller.moveFocus('down');
 
-    harness.controller.select();
+    harness.controller.confirm();
 
     expect(harness.loaded().view).toBe('collection');
     expect(harness.loaded().collection).toEqual({
@@ -535,7 +535,7 @@ describe('ProfileController focus and views', () => {
     const harness = await loadedHarness();
     harness.controller.selectTab('collection');
     harness.controller.moveFocus('down');
-    harness.controller.select();
+    harness.controller.confirm();
 
     harness.controller.moveFocus('right');
     expect(harness.loaded().collection.focusedId).toBe('CLEAR_5_SONGS');
@@ -576,7 +576,7 @@ describe('ProfileController focus and views', () => {
     const harness = await loadedHarness();
     harness.controller.selectTab('collection');
     harness.controller.moveFocus('down');
-    harness.controller.select();
+    harness.controller.confirm();
     const before = harness.focusSoundCount();
 
     harness.controller.moveFocus('left');
@@ -599,7 +599,7 @@ describe('ProfileController focus and views', () => {
     const harness = await loadedHarness();
     harness.controller.selectTab('collection');
     harness.controller.moveFocus('down');
-    harness.controller.select();
+    harness.controller.confirm();
 
     harness.controller.switchTab('previous');
 
@@ -618,7 +618,7 @@ describe('ProfileController focus and views', () => {
     const harness = await loadedHarness();
     harness.controller.selectTab('collection');
     harness.controller.moveFocus('down');
-    harness.controller.select();
+    harness.controller.confirm();
 
     harness.controller.selectSet('zodiac');
     expect(harness.loaded().collection.set).toBe('zodiac');
@@ -633,7 +633,7 @@ describe('ProfileController focus and views', () => {
     const harness = await loadedHarness();
     harness.controller.selectTab('collection');
     harness.controller.moveFocus('down');
-    harness.controller.select();
+    harness.controller.confirm();
 
     const sounds = harness.focusSoundCount();
     harness.controller.focusAchievement('PLAY_10');
@@ -759,7 +759,7 @@ describe('ProfileController nickname', () => {
     harness.controller.captureNicknameKey('confirm', '별빛');
     const count = harness.rendered.length;
 
-    harness.controller.select();
+    harness.controller.select('zodiac');
 
     expect(harness.rendered).toHaveLength(count);
   });
@@ -928,14 +928,14 @@ describe('ProfileController featured achievement', () => {
     const harness = await loadedHarness(profile);
     harness.controller.selectTab('collection');
     harness.controller.moveFocus('down');
-    harness.controller.select();
+    harness.controller.confirm();
     return harness;
   }
 
   it('features an earned achievement and shows it on the profile', async () => {
     const harness = await collectionHarness();
 
-    harness.controller.select();
+    harness.controller.confirm();
     expect(harness.loaded().featuredSave).toBe('saving');
     expect(harness.featured.map(({ id }) => id)).toEqual(['FIRST_CLEAR']);
     expect(harness.featuredSounds()).toEqual([]);
@@ -951,7 +951,7 @@ describe('ProfileController featured achievement', () => {
   it('unequips the featured achievement when it is selected again', async () => {
     const harness = await collectionHarness(createProfile({ featuredAchievement: FIRST_CLEAR }));
 
-    harness.controller.select();
+    harness.controller.confirm();
     expect(harness.featured.map(({ id }) => id)).toEqual([null]);
 
     harness.featured[0]?.response.resolve(null);
@@ -965,14 +965,14 @@ describe('ProfileController featured achievement', () => {
     const harness = await collectionHarness();
 
     harness.controller.moveFocus('right');
-    harness.controller.select();
+    harness.controller.confirm();
 
     expect(harness.featured).toHaveLength(0);
   });
 
   it('shows the failure and keeps the previous featured achievement', async () => {
     const harness = await collectionHarness();
-    harness.controller.select();
+    harness.controller.confirm();
 
     harness.featured[0]?.response.reject(requestError('notEarned'));
     await flush();
@@ -984,16 +984,16 @@ describe('ProfileController featured achievement', () => {
 
   it('ignores selections while a featured save is pending', async () => {
     const harness = await collectionHarness();
-    harness.controller.select();
+    harness.controller.confirm();
     harness.controller.moveFocus('down');
-    harness.controller.select();
+    harness.controller.confirm();
 
     expect(harness.featured.map(({ id }) => id)).toEqual(['FIRST_CLEAR']);
   });
 
   it('ignores a featured response that arrives after close', async () => {
     const harness = await collectionHarness();
-    harness.controller.select();
+    harness.controller.confirm();
     const count = harness.rendered.length;
     harness.controller.close();
 
@@ -1262,7 +1262,7 @@ describe('ProfileController button pointer', () => {
     const harness = await loadedHarness();
     harness.controller.selectTab('collection');
     harness.controller.moveFocus('down');
-    harness.controller.select();
+    harness.controller.confirm();
     return harness;
   }
 

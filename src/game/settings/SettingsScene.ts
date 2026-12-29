@@ -25,6 +25,7 @@ import {
   getChangedRegions,
   getKeyBoxButton,
   getKeyBoxView,
+  getLanePreviewView,
   getMuteButton,
   getMuteToggleView,
   getResetDialogButtonViews,
@@ -46,7 +47,7 @@ import { ConfirmDialog } from '../ui/view/widgets/ConfirmDialog.js';
 import {
   addSignInFailureDialog,
   getSignInFailureDialog,
-} from '../ui/view/widgets/SignInFailureDialog.js';
+} from '../ui/view/widgets/signInFailure.js';
 import { DRAG_CURSOR, HOVER_CURSOR } from '../ui/view/input/cursor.js';
 import { bindHoverTarget, bindPointer, pointButton } from '../ui/view/input/hoverTarget.js';
 import {
@@ -59,10 +60,12 @@ import type { KeyCap } from '../ui/view/widgets/keyHintView.js';
 import {
   CHEVRON_SIZE_PX,
   ensureChevronTexture,
+  ensureMetronomeTexture,
   ensureSpeakerTexture,
   ensureVolumeMeterTexture,
 } from './view/settingsTextures.js';
 import { SpeedSlider } from './view/SpeedSlider.js';
+import { LanePreview } from './view/LanePreview.js';
 import {
   AUXILIARY_LABEL_TYPE,
   FOOTER_AUXILIARY_ENTRY_GAP_PX,
@@ -72,6 +75,7 @@ import {
 import { queueCelestialTextures } from '../celestial/view/celestialSprites.js';
 import {
   ListRowMarker,
+  SELECTED_HALO_ID,
   SelectedRowHalo,
   slideSelectedRowContent,
 } from '../ui/view/widgets/listRowFocus.js';
@@ -81,6 +85,7 @@ import {
   getSignInFailureButtonView,
 } from '../ui/state/accountIdentity.js';
 import type { AccountSource } from '../ui/state/accountIdentity.js';
+import { AccountCorner } from '../ui/view/widgets/accountCard.js';
 import { MenuSceneChrome, getMenuSceneTextureUses } from '../ui/view/widgets/MenuSceneChrome.js';
 import { SoundEffects, queueSoundEffects } from '../ui/view/soundEffects.js';
 import { renderTextEntry } from '../ui/view/widgets/textEntry.js';
@@ -98,6 +103,10 @@ import {
   typeStyle,
 } from '../ui/view/theme.js';
 import { requireDefined } from '../../invariant.js';
+import { publicAssetUrl } from '../../publicAsset.js';
+import { MV_MODES } from '../../storage/settings.js';
+import type { MvMode } from '../../storage/settings.js';
+import { queueImageLoads } from '../ui/view/textures/imageLoad.js';
 import { getProgress } from '../../range.js';
 import type { ListDirection } from '../../range.js';
 
@@ -145,9 +154,19 @@ const ROWS: readonly (SettingsRow & RowLayout)[] = [
     yPx: 680,
   },
   {
-    kind: 'language',
+    kind: 'accuracyDisplay',
     column: 'left',
     yPx: 752,
+  },
+  {
+    kind: 'language',
+    column: 'left',
+    yPx: 824,
+  },
+  {
+    kind: 'calibrate',
+    column: 'right',
+    yPx: 184,
   },
   {
     kind: 'inputOffset',
@@ -227,6 +246,10 @@ const ROW_HELP_GAP_PX = 12;
 const ROW_HELP_OFFSET_X_PX = ROW_HELP_GAP_PX + HELP_BUTTON.radiusPx + HELP_BUTTON.ringWidthPx;
 // 도움말 판 위끝을 줄 이름 아래끝에서 이만큼 띄운다(시안 ⑦).
 const ROW_HELP_PANEL_GAP_PX = 18;
+
+function getMvModeHelpTextureKey(mode: MvMode): string {
+  return `settings:mvMode:${mode}`;
+}
 const RECOMMENDED_CPU_SCORE = 800;
 const RECOMMENDED_RAM_GB = 8;
 const RECOMMENDED_REFRESH_RATE_HZ = 60;
@@ -269,7 +292,10 @@ const ROW_NODE_IDS = {
   emphasized: 'R16',
   normal: 'R15',
 } as const;
-const SELECTED_HALO_ID = 'R29';
+const CALIBRATE_LABEL = 'CALIBRATE';
+const CALIBRATE_ICON_SIZE_PX = 20;
+const CALIBRATE_ICON_GAP_PX = 8;
+const CALIBRATE_HIT_PADDING_PX = 8;
 
 interface StepControl {
   button: Button;
@@ -286,6 +312,7 @@ type RowControl =
       slider: SpeedSlider;
       sliderZone: Phaser.GameObjects.Zone;
     }
+  | { kind: 'none' }
   | {
       kind: 'volume';
       meter: Phaser.GameObjects.Image;
@@ -293,11 +320,14 @@ type RowControl =
       steps: readonly StepControl[];
     };
 
+type RowFocus =
+  { kind: 'list'; marker: ListRowMarker } | { kind: 'entry'; icon: Phaser.GameObjects.Image };
+
 interface RowView {
   row: SettingsRow & RowLayout;
   index: number;
   hitArea: Phaser.GameObjects.Rectangle;
-  marker: ListRowMarker;
+  focus: RowFocus;
   label: Phaser.GameObjects.Text;
   help: HelpTip | null;
   control: RowControl;
@@ -317,8 +347,8 @@ interface SettingsView {
     escCap: KeyCap;
     cancel: Phaser.GameObjects.Text;
   };
-  controlsEntry: Phaser.GameObjects.Container;
   selectedHalo: SelectedRowHalo;
+  lanePreview: LanePreview;
   resetDialog: ConfirmDialog;
   signInFailure: ConfirmDialog;
 }
@@ -347,11 +377,25 @@ export class SettingsScene extends Phaser.Scene {
       ...Object.values(ROW_NODE_IDS).map((id) => this.celestial.atlasPresentations[id]),
       this.celestial.atlasPresentations[SELECTED_HALO_ID],
     ]);
+    queueImageLoads(
+      this,
+      MV_MODES.map((mode) => ({
+        key: getMvModeHelpTextureKey(mode),
+        url: publicAssetUrl(`/assets/ui/settings/mv-mode-${mode}.webp`),
+      })),
+      'MV mode help',
+    );
   }
 
   create(data: SettingsSceneData): void {
     this.exit = STAYING;
     this.returnTo = data.returnTo;
+    const getRowHelp = (kind: 'inputOffset' | 'mvMode'): HelpTip =>
+      requireDefined(
+        view.rows.find(({ row }) => row.kind === kind)?.help ?? undefined,
+        'Missing settings row help',
+        kind,
+      );
     const screen: SettingsScreen = {
       render: (previous, next) => {
         for (const region of getChangedRegions(previous, next)) {
@@ -365,7 +409,15 @@ export class SettingsScene extends Phaser.Scene {
               );
               break;
             case 'rowLabels':
-              for (const { row, index, hitArea, marker, label, help } of view.rows) {
+              for (const { row, index, hitArea, focus, label, help } of view.rows) {
+                const appearance = getRowAppearance(next, index);
+                if (focus.kind === 'entry') {
+                  const color = appearance === 'normal' ? COLORS.textSecondary : COLORS.textPrimary;
+                  setTextColor(label, color);
+                  focus.icon.setTint(color);
+                  continue;
+                }
+                const { marker } = focus;
                 const isShown = isRowShownAt(next, index);
                 hitArea.setVisible(isShown);
                 label.setVisible(isShown);
@@ -374,7 +426,6 @@ export class SettingsScene extends Phaser.Scene {
                   marker.render(null);
                   continue;
                 }
-                const appearance = getRowAppearance(next, index);
                 const isSelected = appearance === 'selected';
                 marker.render({
                   node: this.celestial.atlasPresentations[ROW_NODE_IDS[appearance]],
@@ -441,18 +492,20 @@ export class SettingsScene extends Phaser.Scene {
                       ensureVolumeMeterTexture(this, getVolumeMeterView(next, index)),
                     );
                     break;
+                  case 'none':
+                    break;
                 }
               }
               break;
-            case 'selectedHalo':
-              view.selectedHalo.render(
-                requireDefined(
-                  view.rows[next.rowIndex],
-                  'Invalid settings row index',
-                  next.rowIndex,
-                ).marker,
+            case 'selectedHalo': {
+              const { focus } = requireDefined(
+                view.rows[next.rowIndex],
+                'Invalid settings row index',
+                next.rowIndex,
               );
+              view.selectedHalo.render(focus.kind === 'list' ? focus.marker : null);
               break;
+            }
             case 'waitingText': {
               const waitingLane = getWaitingLane(next);
               const { container, text, escCap, cancel } = view.waiting;
@@ -468,8 +521,8 @@ export class SettingsScene extends Phaser.Scene {
               break;
             }
             case 'controlsEntry':
-              view.controlsEntry.setVisible(getWaitingLane(next) === null);
-              view.chrome.renderControlsEntry(isControlsEntryHovered(next.hover));
+              controlsEntry.container.setVisible(getWaitingLane(next) === null);
+              controlsEntry.render(isControlsEntryHovered(next.hover));
               break;
             case 'controlsClose':
               view.chrome.controls.closeButton.render(getControlsCloseView(next.hover));
@@ -481,20 +534,55 @@ export class SettingsScene extends Phaser.Scene {
               view.chrome.controls.renderHelpButton(getControlsHelpButtonView(next));
               break;
             case 'inputOffsetHelp':
-              view.rows.forEach(({ help }) =>
-                help?.render(
-                  {
-                    kind: 'lines',
-                    title: this.i18n.t('settings.rows.inputOffset'),
-                    lines: [
-                      this.i18n.t('settings.rowHelp.inputOffset.meaning'),
-                      this.i18n.t('settings.rowHelp.inputOffset.direction'),
-                    ],
-                  },
-                  isButtonHovered(next.hover, 'inputOffsetHelp'),
-                ),
+              getRowHelp('inputOffset').render(
+                {
+                  kind: 'lines',
+                  title: this.i18n.t('settings.rows.inputOffset'),
+                  lines: [
+                    this.i18n.t('settings.rowHelp.inputOffset.meaning'),
+                    this.i18n.t('settings.rowHelp.inputOffset.direction'),
+                  ],
+                },
+                isButtonHovered(next.hover, 'inputOffsetHelp'),
               );
               break;
+            case 'mvModeHelp':
+              getRowHelp('mvMode').render(
+                {
+                  kind: 'images',
+                  title: this.i18n.t('settings.rows.mvMode'),
+                  images: MV_MODES.map((mode) => ({
+                    textureKey: getMvModeHelpTextureKey(mode),
+                    label: mode.toUpperCase(),
+                  })),
+                },
+                isButtonHovered(next.hover, 'mvModeHelp'),
+              );
+              break;
+            case 'lanePreview': {
+              const preview = getLanePreviewView(next);
+              view.lanePreview.render(preview);
+              if (preview.kind === 'closed') {
+                previewRowHitArea = null;
+                break;
+              }
+              const { row, label, hitArea } = requireDefined(
+                view.rows[next.rowIndex],
+                'Invalid settings row index',
+                next.rowIndex,
+              );
+              previewRowHitArea = hitArea;
+              const previewXPx =
+                preview.kind === 'speed'
+                  ? COLUMN_LEFT_X_PX[row.column] + SPEED_RAIL_LEFT_OFFSET_X_PX
+                  : SCREEN_LAYOUT.rightXPx - view.lanePreview.widthPx;
+              const labelBottomYPx = row.yPx + ROW_HEIGHT_PX / 2 + label.height / 2;
+              view.lanePreview.container.setPosition(
+                previewXPx,
+                labelBottomYPx + ROW_HELP_PANEL_GAP_PX,
+              );
+              break;
+            }
             case 'systemHelp':
               view.systemHelp.render(
                 {
@@ -533,8 +621,8 @@ export class SettingsScene extends Phaser.Scene {
               break;
             case 'accountButton': {
               const views = getAccountPanelButtonView(next.hover);
-              view.chrome.accountCorner.nameplate.renderButton(views.accountProfile);
-              view.chrome.accountCorner.signInButton.render(views.accountSignIn);
+              accountCorner.nameplate.renderButton(views.accountProfile);
+              accountCorner.signInButton.render(views.accountSignIn);
               break;
             }
             case 'backButton':
@@ -578,6 +666,8 @@ export class SettingsScene extends Phaser.Scene {
                       .setTint(MUTE_TONE_COLORS[tone]);
                     continue;
                   }
+                  case 'none':
+                    continue;
                 }
               }
               break;
@@ -626,8 +716,14 @@ export class SettingsScene extends Phaser.Scene {
       setBackgroundVolume: (settings) => this.menuMusic.setVolume(settings),
       renderAccount: () => {
         const identity = this.account.getIdentity();
-        view.chrome.accountCorner.nameplate.render(identity);
-        view.chrome.accountCorner.renderSignIn(identity);
+        accountCorner.nameplate.render(identity);
+        accountCorner.renderSignIn(identity);
+      },
+      openCalibration: () => {
+        this.exit = exitScene(this, this.exit, {
+          key: 'calibration',
+          data: { returnTo: this.returnTo },
+        });
       },
       openProfile: () => {
         this.exit = exitScene(this, this.exit, {
@@ -643,7 +739,9 @@ export class SettingsScene extends Phaser.Scene {
       leave: () => {
         this.exit = exitScene(this, this.exit, this.returnTo);
       },
+      animatePreview: (preview, nowMs) => view.lanePreview.update(preview, nowMs),
     };
+    let previewRowHitArea: Phaser.GameObjects.Rectangle | null = null;
     const controller = new SettingsController(
       {
         save: this.save,
@@ -654,17 +752,13 @@ export class SettingsScene extends Phaser.Scene {
       ROWS,
       this.save.loadSettings(),
       getLanguage(this.i18n),
+      data.focusedRow ?? null,
     );
     const chrome = new MenuSceneChrome(
       this,
       {
         celestial: this.celestial,
         screen: 'secondary',
-        account: {
-          kind: 'corner',
-          catalog: this.account.catalog,
-          pointer: controller,
-        },
       },
       {
         isLeaving: () => this.exit.kind === 'leaving',
@@ -674,31 +768,43 @@ export class SettingsScene extends Phaser.Scene {
       },
       controller,
     );
+    const accountCorner = new AccountCorner(this, this.account.catalog, controller);
     const identity = this.account.getIdentity();
-    chrome.accountCorner.nameplate.render(identity);
-    chrome.accountCorner.renderSignIn(identity);
+    accountCorner.nameplate.render(identity);
+    accountCorner.renderSignIn(identity);
     const keyboard = requireKeyboard(this);
 
-    const widgets: Omit<SettingsView, 'controlsEntry' | 'backButton' | 'systemHelp'> = {
-      chrome,
-      title: this.add.text(
-        SCREEN_LAYOUT.leftXPx,
-        SCREEN_LAYOUT.headerYPx,
-        this.i18n.t('settings.title'),
-        textStyle('heading', COLORS.textPrimary),
+    const title = this.add.text(
+      SCREEN_LAYOUT.leftXPx,
+      SCREEN_LAYOUT.headerYPx,
+      this.i18n.t('settings.title'),
+      textStyle('heading', COLORS.textPrimary),
+    );
+    const groups = GROUPS.map(({ group, column, yPx }) => ({
+      group,
+      text: this.add.text(
+        COLUMN_LEFT_X_PX[column],
+        yPx,
+        '',
+        textStyle('primary', COLORS.textSecondary, GROUP_TITLE_WEIGHT),
       ),
-      groups: GROUPS.map(({ group, column, yPx }) => ({
-        group,
-        text: this.add.text(
-          COLUMN_LEFT_X_PX[column],
-          yPx,
-          '',
-          textStyle('primary', COLORS.textSecondary, GROUP_TITLE_WEIGHT),
-        ),
-      })),
-      rows: ROWS.map((row, index) => this.createRow(row, index, controller)),
+    }));
+    const controlsHeader = requireDefined(
+      groups.find(({ group }) => group === 'input'),
+      'Missing settings group',
+      'input',
+    ).text;
+    const controlsHeaderCenterYPx = controlsHeader.y + controlsHeader.height / 2;
+    const widgets: Omit<SettingsView, 'backButton' | 'systemHelp'> = {
+      chrome,
+      title,
+      groups,
+      rows: ROWS.map((row, index) =>
+        this.createRow(row, index, controller, controlsHeaderCenterYPx),
+      ),
       waiting: this.addWaitingHint(),
       selectedHalo: new SelectedRowHalo(this, this.celestial.atlasPresentations[SELECTED_HALO_ID]),
+      lanePreview: new LanePreview(this),
       resetDialog: new ConfirmDialog(this, {
         cancel: pointButton(controller, 'resetCancel'),
         accept: pointButton(controller, 'resetAccept'),
@@ -726,13 +832,42 @@ export class SettingsScene extends Phaser.Scene {
       widgets.title.x + widgets.title.width + ROW_HELP_OFFSET_X_PX,
       widgets.title.y + widgets.title.height / 2,
     );
+    const controlsEntry = chrome.start(widgets.title.getBounds());
     const view: SettingsView = {
       ...widgets,
       systemHelp,
       backButton: requireDefined(backButton, 'Missing settings header button', 'BACK'),
-      controlsEntry: chrome.start(widgets.title.getBounds()),
     };
-    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => controller.close());
+    const isOutsidePreview = ({ x: xPx, y: yPx }: Phaser.Input.Pointer): boolean => {
+      const { container, widthPx, heightPx } = view.lanePreview;
+      return (
+        container.visible &&
+        !Phaser.Geom.Rectangle.Contains(
+          new Phaser.Geom.Rectangle(container.x, container.y, widthPx, heightPx),
+          xPx,
+          yPx,
+        ) &&
+        previewRowHitArea?.getBounds().contains(xPx, yPx) !== true
+      );
+    };
+    const onPointerDown = (pointer: Phaser.Input.Pointer): void => {
+      controller.pressAroundPreview(isOutsidePreview(pointer));
+    };
+    const onPointerUp = (pointer: Phaser.Input.Pointer): void => {
+      controller.releaseAroundPreview(isOutsidePreview(pointer));
+    };
+    const onUpdate = (): void => {
+      controller.animatePreview(this.time.now);
+    };
+    this.input.on(Phaser.Input.Events.POINTER_DOWN, onPointerDown);
+    this.input.on(Phaser.Input.Events.POINTER_UP, onPointerUp);
+    this.events.on(Phaser.Scenes.Events.UPDATE, onUpdate);
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      this.input.off(Phaser.Input.Events.POINTER_DOWN, onPointerDown);
+      this.input.off(Phaser.Input.Events.POINTER_UP, onPointerUp);
+      this.events.off(Phaser.Scenes.Events.UPDATE, onUpdate);
+      controller.close();
+    });
     controller.start();
   }
 
@@ -773,7 +908,54 @@ export class SettingsScene extends Phaser.Scene {
     row: SettingsRow & RowLayout,
     index: number,
     controller: SettingsController,
+    controlsHeaderCenterYPx: number,
   ): RowView {
+    const hoverActions = {
+      onOver: () => controller.hoverRow(index),
+      onOut: () => controller.unhoverRow(index),
+      onActivate: () => controller.pointRow(index),
+    };
+    if (row.kind === 'calibrate') {
+      const label = this.add
+        .text(
+          SCREEN_LAYOUT.rightXPx,
+          controlsHeaderCenterYPx,
+          CALIBRATE_LABEL,
+          typeStyle(AUXILIARY_LABEL_TYPE, COLORS.textSecondary),
+        )
+        .setOrigin(1, 0.5);
+      const icon = this.add
+        .image(
+          label.x - label.width - CALIBRATE_ICON_GAP_PX,
+          controlsHeaderCenterYPx,
+          ensureMetronomeTexture(this, CALIBRATE_ICON_SIZE_PX),
+        )
+        .setOrigin(1, 0.5)
+        .setDisplaySize(CALIBRATE_ICON_SIZE_PX, CALIBRATE_ICON_SIZE_PX);
+      const entryWidthPx = label.width + CALIBRATE_ICON_GAP_PX + CALIBRATE_ICON_SIZE_PX;
+      const entryHeightPx = Math.max(label.height, CALIBRATE_ICON_SIZE_PX);
+      const hitArea = this.add
+        .rectangle(
+          SCREEN_LAYOUT.rightXPx + CALIBRATE_HIT_PADDING_PX,
+          controlsHeaderCenterYPx,
+          entryWidthPx + CALIBRATE_HIT_PADDING_PX * 2,
+          entryHeightPx + CALIBRATE_HIT_PADDING_PX * 2,
+        )
+        .setOrigin(1, 0.5);
+      bindHoverTarget(hitArea, hoverActions);
+      return {
+        row,
+        index,
+        hitArea,
+        focus: {
+          kind: 'entry',
+          icon,
+        },
+        label,
+        help: null,
+        control: { kind: 'none' },
+      };
+    }
     const leftXPx = COLUMN_LEFT_X_PX[row.column];
     const centerYPx = row.yPx + ROW_HEIGHT_PX / 2;
     const marker = new ListRowMarker(
@@ -790,11 +972,7 @@ export class SettingsScene extends Phaser.Scene {
     const hitArea = this.add
       .rectangle(leftXPx, row.yPx, COLUMN_WIDTH_PX, ROW_HEIGHT_PX)
       .setOrigin(0, 0);
-    bindHoverTarget(hitArea, {
-      onOver: () => controller.hoverRow(index),
-      onOut: () => controller.unhoverRow(index),
-      onActivate: () => controller.pointRow(index),
-    });
+    bindHoverTarget(hitArea, hoverActions);
     const label = this.add
       .text(
         leftXPx + LABEL_OFFSET_X_PX,
@@ -804,8 +982,8 @@ export class SettingsScene extends Phaser.Scene {
       )
       .setOrigin(0, 0.5);
     const help =
-      row.kind === 'inputOffset'
-        ? new HelpTip(this, pointButton(controller, 'inputOffsetHelp'), {
+      row.kind === 'inputOffset' || row.kind === 'mvMode'
+        ? new HelpTip(this, pointButton(controller, `${row.kind}Help`), {
             panelTopOffsetPx: label.height / 2 + ROW_HELP_PANEL_GAP_PX,
           })
         : null;
@@ -817,7 +995,7 @@ export class SettingsScene extends Phaser.Scene {
         leftXPx + KEY_BOX_OFFSET_X_PX,
         centerYPx - KEY_BOX_HEIGHT_PX / 2,
         {
-          variant: 'secondary',
+          kind: 'secondary',
           focus: 'frame',
           colors: SURFACE_BUTTON_COLORS,
           labelType: CONTROL_LABEL_TYPE,
@@ -831,7 +1009,10 @@ export class SettingsScene extends Phaser.Scene {
         row,
         index,
         hitArea,
-        marker,
+        focus: {
+          kind: 'list',
+          marker,
+        },
         label,
         help,
         control: {
@@ -847,7 +1028,7 @@ export class SettingsScene extends Phaser.Scene {
       direction: ListDirection,
     ): StepControl => {
       const button = new Button(this, xPx, centerYPx - STEP_SIZE_PX / 2, {
-        variant: 'secondary',
+        kind: 'secondary',
         focus: 'frame',
         colors: STEP_BUTTON_COLORS,
         labelType: CONTROL_LABEL_TYPE,
@@ -886,7 +1067,10 @@ export class SettingsScene extends Phaser.Scene {
         row,
         index,
         hitArea,
-        marker,
+        focus: {
+          kind: 'list',
+          marker,
+        },
         label,
         help,
         control: {
@@ -941,7 +1125,10 @@ export class SettingsScene extends Phaser.Scene {
         row,
         index,
         hitArea,
-        marker,
+        focus: {
+          kind: 'list',
+          marker,
+        },
         label,
         help,
         control: {
@@ -957,7 +1144,10 @@ export class SettingsScene extends Phaser.Scene {
       row,
       index,
       hitArea,
-      marker,
+      focus: {
+        kind: 'list',
+        marker,
+      },
       label,
       help,
       control: {
@@ -975,6 +1165,7 @@ export class SettingsScene extends Phaser.Scene {
       case 'inputOffset':
       case 'laneMode':
       case 'mvMode':
+      case 'accuracyDisplay':
       case 'language':
         return this.i18n.t(`settings.rows.${row.kind}`);
       case 'scrollSpeedUnit':
@@ -983,6 +1174,8 @@ export class SettingsScene extends Phaser.Scene {
         return this.i18n.t('settings.rows.noteSpeed');
       case 'key':
         return this.i18n.t('settings.rows.laneKey', { lane: row.lane + 1 });
+      case 'calibrate':
+        return CALIBRATE_LABEL;
     }
   }
 }

@@ -30,7 +30,7 @@ export class LoadFailurePanel {
       .text(leftXPx, centerYPx + BODY_OFFSET_Y_PX, '', textStyle('secondary', COLORS.textSecondary))
       .setOrigin(0, 0.5);
     this.retry = new Button(scene, leftXPx, centerYPx + RETRY_TOP_OFFSET_Y_PX, {
-      variant: 'primary',
+      kind: 'primary',
       label: 'RETRY',
       widthPx: RETRY_WIDTH_PX,
       heightPx: RETRY_HEIGHT_PX,

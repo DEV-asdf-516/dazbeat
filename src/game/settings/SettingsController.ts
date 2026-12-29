@@ -20,16 +20,19 @@ import {
   adjustRow,
   applyPointer,
   cancelPrompt,
+  pressAroundPreview,
+  releaseAroundPreview,
   confirmReset,
-  confirmRow,
   createSettingsEditorState,
-  focusRow,
+  getLanePreviewView,
   getSettingsEffects,
   hoverRow,
   hoverSettingsButton,
   moveFocus,
+  pointRow,
   pointRowButton,
   dragSpeedSlider,
+  enterRow,
   pressBack,
   pressSettingsButton,
   pressSpeedSlider,
@@ -42,19 +45,22 @@ import {
   withDisplayedLanguage,
 } from './state/settingsEditorState.js';
 import type {
+  OpenLanePreviewView,
+  RowOutcome,
   SettingsButton,
   SettingsEditorState,
-  SettingsEffect,
 } from './state/settingsEditorState.js';
-import type { SoundEffect } from '../ui/view/soundEffects.js';
+import type { SoundEffect } from '../ui/state/soundEffect.js';
 
 export interface SettingsScreen {
   render(previous: SettingsEditorState | null, next: SettingsEditorState): void;
   playSound(sound: SoundEffect, settings: Settings): void;
   setBackgroundVolume(settings: Settings): void;
   leave(): void;
+  openCalibration(): void;
   openProfile(): void;
   renderAccount(): void;
+  animatePreview(view: OpenLanePreviewView, nowMs: number): void;
 }
 
 export interface SettingsPorts {
@@ -77,77 +83,73 @@ export class SettingsController {
     rows: readonly SettingsRow[],
     settings: Settings,
     displayedLanguage: Language,
+    focusedRow: SettingsRow['kind'] | null,
   ) {
-    this.state = createSettingsEditorState(rows, settings, displayedLanguage);
-  }
-
-  get settings(): Settings {
-    if ('kind' in this.state) {
-      throw new Error('Settings controller is closed');
-    }
-    return this.state.settings;
+    this.state = createSettingsEditorState(rows, settings, displayedLanguage, focusedRow);
   }
 
   // 씬의 render 가 생성자 뒤에 만드는 위젯을 그리므로 생성자가 아니라 생성 뒤에 시작한다.
   start(): void {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return;
     }
     this.screen.render(null, state);
   }
 
   hoverRow(index: number): void {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return;
     }
     this.apply(hoverRow(state, index));
   }
 
   unhoverRow(index: number): void {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return;
     }
     this.apply(unhoverRow(state, index));
   }
 
   pointRow(index: number): void {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return;
     }
-    this.apply(applyPointer(state, (current) => focusRow(current, index)));
+    const outcome = pointRow(state, index);
+    this.apply(outcome.state);
+    this.runRowOutcome(outcome);
   }
 
   pressSpeedSlider(index: number, progress: number): void {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return;
     }
     this.apply(applyPointer(state, (current) => pressSpeedSlider(current, index, progress)));
   }
 
   dragSpeedSlider(progress: number): void {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return;
     }
     this.apply(applyPointer(state, (current) => dragSpeedSlider(current, progress)));
   }
 
   releaseSpeedSlider(): void {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return;
     }
     this.apply(releaseSpeedSlider(state));
   }
 
   captureKey(event: Pick<KeyboardEvent, 'code' | 'repeat'>): boolean {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return false;
     }
     switch (readSignInFailureKey(state.signInFailure, event)) {
@@ -169,32 +171,32 @@ export class SettingsController {
   }
 
   pointerOver(button: SettingsButton): void {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return;
     }
     this.apply(hoverSettingsButton(state, button));
   }
 
   pointerOut(button: SettingsButton): void {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return;
     }
     this.apply(unhoverSettingsButton(state, button));
   }
 
   pointerDown(button: SettingsButton): void {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return;
     }
     this.apply(pressSettingsButton(state, button));
   }
 
   pointerUp(button: SettingsButton): void {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return;
     }
     const released = releaseSettingsButton(state, button);
@@ -244,6 +246,7 @@ export class SettingsController {
         this.apply(clickControlsHelp(released));
         return;
       case 'inputOffsetHelp':
+      case 'mvModeHelp':
       case 'systemHelp':
         this.apply(released);
         return;
@@ -258,8 +261,8 @@ export class SettingsController {
   }
 
   handleControlsKey(event: Pick<KeyboardEvent, 'code' | 'repeat'>): boolean {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return false;
     }
     switch (readControlsKey(isControlsPanelOpen(state), event)) {
@@ -277,8 +280,8 @@ export class SettingsController {
   }
 
   handleMenuKey(action: MenuAction | null): void {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return;
     }
     switch (action) {
@@ -292,9 +295,12 @@ export class SettingsController {
       case 'right':
         this.apply(adjustRow(state, state.rowIndex, 'next'));
         return;
-      case 'confirm':
-        this.apply(confirmRow(state, state.rowIndex));
+      case 'confirm': {
+        const outcome = enterRow(state, state.rowIndex);
+        this.apply(outcome.state);
+        this.runRowOutcome(outcome);
         return;
+      }
       case 'back': {
         const outcome = pressBack(state);
         if (outcome.kind === 'stay') {
@@ -310,6 +316,33 @@ export class SettingsController {
     }
   }
 
+  pressAroundPreview(isOutside: boolean): void {
+    const { state } = this;
+    if (state.kind === 'closed') {
+      return;
+    }
+    this.apply(pressAroundPreview(state, isOutside));
+  }
+
+  releaseAroundPreview(isOutside: boolean): void {
+    const { state } = this;
+    if (state.kind === 'closed') {
+      return;
+    }
+    this.apply(releaseAroundPreview(state, isOutside));
+  }
+
+  animatePreview(nowMs: number): void {
+    const { state } = this;
+    if (state.kind === 'closed') {
+      return;
+    }
+    const view = getLanePreviewView(state);
+    if (view.kind !== 'closed') {
+      this.screen.animatePreview(view, nowMs);
+    }
+  }
+
   close(): void {
     this.state = { kind: 'closed' };
   }
@@ -320,8 +353,8 @@ export class SettingsController {
     this.signInToken = token;
     void this.ports.signIn().then(
       (user) => {
-        const state = this.open;
-        if (user === null || state === null) {
+        const { state } = this;
+        if (user === null || state.kind === 'closed') {
           return;
         }
         this.screen.renderAccount();
@@ -329,8 +362,8 @@ export class SettingsController {
       },
       (error: unknown) => {
         console.error('Failed to sign in with Google', error);
-        const state = this.open;
-        if (state === null || token !== this.signInToken) {
+        const { state } = this;
+        if (state.kind === 'closed' || token !== this.signInToken) {
           return;
         }
         this.apply(failAccountSignIn(state, error));
@@ -338,49 +371,50 @@ export class SettingsController {
     );
   }
 
-  private get open(): SettingsEditorState | null {
-    return 'kind' in this.state ? null : this.state;
+  private runRowOutcome(outcome: RowOutcome): void {
+    if (outcome.kind === 'calibrate') {
+      this.screen.playSound('click', outcome.state.settings);
+      this.screen.openCalibration();
+    }
   }
 
   private apply(next: SettingsEditorState): void {
-    const previous = this.open;
-    if (previous === null || next === previous) {
+    const previous = this.state;
+    if (previous.kind === 'closed' || next === previous) {
       return;
     }
     this.state = next;
-    getSettingsEffects(previous, next).forEach((effect) => this.runEffect(effect));
-    this.screen.render(previous, next);
-  }
-
-  private runEffect(effect: SettingsEffect): void {
-    switch (effect.kind) {
-      case 'save':
-        try {
-          this.ports.save.saveSettings(effect.settings);
-        } catch (error) {
-          console.error('Failed to save settings', error);
+    for (const effect of getSettingsEffects(previous, next)) {
+      switch (effect.kind) {
+        case 'save':
+          try {
+            this.ports.save.saveSettings(effect.settings);
+          } catch (error) {
+            console.error('Failed to save settings', error);
+          }
+          break;
+        case 'backgroundVolume':
+          this.screen.setBackgroundVolume(effect.settings);
+          break;
+        case 'changeLanguage': {
+          const { language } = effect;
+          this.ports.changeLanguage(language).then(
+            () => {
+              const { state } = this;
+              if (state.kind === 'closed') {
+                return;
+              }
+              this.apply(withDisplayedLanguage(state, language));
+            },
+            (error: unknown) => console.error('Failed to change language', error),
+          );
+          break;
         }
-        return;
-      case 'backgroundVolume':
-        this.screen.setBackgroundVolume(effect.settings);
-        return;
-      case 'changeLanguage': {
-        const { language } = effect;
-        this.ports.changeLanguage(language).then(
-          () => {
-            const state = this.open;
-            if (state === null) {
-              return;
-            }
-            this.apply(withDisplayedLanguage(state, language));
-          },
-          (error: unknown) => console.error('Failed to change language', error),
-        );
-        return;
+        case 'sound':
+          this.screen.playSound(effect.sound, effect.settings);
+          break;
       }
-      case 'sound':
-        this.screen.playSound(effect.sound, effect.settings);
-        return;
     }
+    this.screen.render(previous, next);
   }
 }

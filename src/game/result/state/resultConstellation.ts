@@ -174,11 +174,15 @@ export function planSongConstellation(
   const random = mulberry32(fnv1a(songId));
   const rotationRad = lerp(-MAX_ROTATION_RAD, MAX_ROTATION_RAD, random());
   const sizeScale = lerp(MIN_SIZE_SCALE, MAX_SIZE_SCALE, random());
-  const jittered = figure.nodes.map(([x, y]) => ({
+  const jittered = figure.nodes.map(({ x, y }) => ({
     x: x + lerp(-MAX_JITTER, MAX_JITTER, random()),
     y: y + lerp(-MAX_JITTER, MAX_JITTER, random()),
   }));
-  const accentIndex = pickAccent(figure, random());
+  const accentCandidates = figure.accentNodeIndices;
+  const accentIndex = requireDefined(
+    accentCandidates[Math.floor(random() * accentCandidates.length)],
+    'Zodiac figure has no accent candidate',
+  );
   const slackFraction = {
     x: random(),
     y: random(),
@@ -243,14 +247,6 @@ function getConnectedEdgeCount(tier: ConstellationTier, edgeCount: number): numb
     case 'faint':
       return Math.max(1, Math.min(clearCount - 1, Math.floor(FAINT_EDGE_FRACTION * edgeCount)));
   }
-}
-
-function pickAccent(figure: ZodiacFigure, unit: number): number {
-  const candidates = figure.accentNodeIndices;
-  return requireDefined(
-    candidates[Math.floor(unit * candidates.length)],
-    'Zodiac figure has no accent candidate',
-  );
 }
 
 function getDrawOrder(

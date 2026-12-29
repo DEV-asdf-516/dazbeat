@@ -21,7 +21,8 @@ const VALUE_TYPE = {
 } as const;
 const VALUE_GAP_PX = 14;
 const DOT_MULTIPLIER_STEP = 0.5;
-const MAX_DOT_MULTIPLIER = 4;
+const MAX_DOT_MULTIPLIER =
+  SETTINGS_LIMITS.scrollSpeedPxPerSecond.max / SCROLL_SPEED_MULTIPLIER_BASE_PX_PER_SECOND;
 const RAIL_TEXTURE_KEYS = {
   dim: 'speedSlider:dimRail',
   bright: 'speedSlider:brightRail',

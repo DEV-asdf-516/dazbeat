@@ -108,7 +108,7 @@ export class SongListPanel {
     rowIndex: number,
     content: { readonly title: string; readonly category: SongCategory } | null,
   ): void {
-    const row = this.getRow(rowIndex);
+    const row = requireDefined(this.rows[rowIndex], 'Invalid song list row', rowIndex);
     const isShown = content !== null;
     row.hitZone.setVisible(isShown);
     row.tag.setVisible(isShown);
@@ -233,9 +233,5 @@ export class SongListPanel {
       tagText,
       title,
     };
-  }
-
-  private getRow(rowIndex: number): RowView {
-    return requireDefined(this.rows[rowIndex], 'Invalid song list row', rowIndex);
   }
 }

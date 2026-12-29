@@ -8,6 +8,7 @@ onRecordUpdateRequest((e) => {
   const { fillReviewUpdate, applyPlayDecision } = require(
     `${__hooks}/lib/review/service/moderate.cjs`,
   );
+  const { createContext } = require(`${__hooks}/lib/context.cjs`);
   const { parseReviewerRecord } = require(`${__hooks}/lib/review/repository.cjs`);
   const toApiError = (code) => {
     const { status, field, message } = MODERATION_REJECTIONS[code];
@@ -30,7 +31,7 @@ onRecordUpdateRequest((e) => {
   // 결정과 감사 이력, 점수와 업적 반영, 상태 저장을 한 트랜잭션에 묶는다.
   let decided;
   e.app.runInTransaction((txApp) => {
-    decided = applyPlayDecision(txApp, {
+    decided = applyPlayDecision(createContext(txApp), {
       playId: e.record.id,
       decision: update.decision,
       note: update.note,

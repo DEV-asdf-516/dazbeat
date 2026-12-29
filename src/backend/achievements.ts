@@ -55,24 +55,22 @@ export async function loadAchievementCatalog(pb: PocketBase): Promise<Achievemen
   const definitions: NamedAchievementDefinition[] = [];
   const albums = new Map<string, AchievementAlbum>();
   for (const record of records) {
-    const field = <T>(name: string, guard: (value: unknown) => value is T): T =>
-      readRecordField(record, ACHIEVEMENTS_COLLECTION, name, guard);
     const fields = {
-      key: field('key', isString),
-      achievementSet: field('achievementSet', isString),
-      category: field('category', isString),
-      kind: field('kind', isString),
-      target: field('target', isFiniteNumber),
-      mark: field('mark', isString),
-      difficulty: field('difficulty', isString),
-      zodiac: field('zodiac', isString),
-      album: field('album', isString),
-      retired: field('retired', isBoolean),
+      key: readRecordField(record, ACHIEVEMENTS.key, isString),
+      achievementSet: readRecordField(record, ACHIEVEMENTS.achievementSet, isString),
+      category: readRecordField(record, ACHIEVEMENTS.category, isString),
+      kind: readRecordField(record, ACHIEVEMENTS.kind, isString),
+      target: readRecordField(record, ACHIEVEMENTS.target, isFiniteNumber),
+      mark: readRecordField(record, ACHIEVEMENTS.mark, isString),
+      difficulty: readRecordField(record, ACHIEVEMENTS.difficulty, isString),
+      zodiac: readRecordField(record, ACHIEVEMENTS.zodiac, isString),
+      album: readRecordField(record, ACHIEVEMENTS.album, isString),
+      retired: readRecordField(record, ACHIEVEMENTS.retired, isBoolean),
     };
     const names = {
-      ko: field('nameKo', isString),
-      ja: field('nameJa', isString),
-      en: field('nameEn', isString),
+      ko: readRecordField(record, ACHIEVEMENTS.nameKo, isString),
+      ja: readRecordField(record, ACHIEVEMENTS.nameJa, isString),
+      en: readRecordField(record, ACHIEVEMENTS.nameEn, isString),
     };
     let definition;
     try {

@@ -65,7 +65,9 @@ export const en: Messages = {
     },
     menu: {
       title: 'Menu',
-      move: 'Move',
+      move: 'Move, hold to speed up',
+      movePage: 'Move a page',
+      moveEnds: 'Jump to first or last',
       select: 'Select',
       back: 'Back',
       adjust: 'Adjust',
@@ -113,6 +115,7 @@ export const en: Messages = {
       speedUnit: 'Speed Unit',
       noteSpeed: 'Note Speed',
       mvMode: 'MV Mode',
+      accuracyDisplay: 'Show Accuracy',
       language: 'Language',
     },
     speedUnits: {
@@ -131,6 +134,12 @@ export const en: Messages = {
       cpuBenchmark: 'Geekbench 6 single-core',
       refreshRate: 'Refresh rate',
       input: 'Input',
+    },
+    calibration: {
+      tooFew: 'Not enough presses. Please try again',
+      failed: 'Playback was interrupted, so nothing was measured',
+      cancel: 'Cancel',
+      apply: 'Apply',
     },
   },
   credits: {

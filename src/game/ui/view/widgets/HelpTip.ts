@@ -27,8 +27,12 @@ export const HELP_BUTTON_ALPHAS: Readonly<Record<ButtonAppearance, number>> = {
 };
 
 const HELP_BUTTON_HALF_PX = HELP_BUTTON.radiusPx + HELP_BUTTON.ringWidthPx;
-const PADDING_PX = 24;
+export const HELP_TIP_PADDING_PX = 24;
 const TEXT_SIZE_PX = 18;
+const HELP_TIP_TITLE_TYPE = {
+  sizePx: TEXT_SIZE_PX,
+  weight: 600,
+} as const;
 const BODY_LINE_GAP_PX = 10;
 const TITLE_BODY_GAP_PX = 14;
 const ROW_GAP_PX = 14;
@@ -36,6 +40,12 @@ const ROW_LABEL_VALUE_GAP_PX = 36;
 const ROW_NOTE_SIZE_PX = 14;
 const ROW_NOTE_GAP_PX = 4;
 const ROW_NOTE_ALPHA = 0.7;
+const IMAGE_WIDTH_PX = 150;
+const IMAGE_HEIGHT_PX = 84;
+const IMAGE_GAP_PX = 14;
+const IMAGE_CAPTION_GAP_PX = 8;
+const IMAGE_LABEL_SIZE_PX = 16;
+const IMAGE_LABEL_WEIGHT = 700;
 // 막 없이 화면 내용 위에 뜨되, 조작 안내 창과 확인 창은 판을 덮는다.
 const HELP_TIP_DEPTH = MODAL.depth - 1;
 
@@ -50,14 +60,29 @@ export interface HelpTipRow {
   readonly note: string | null;
 }
 
+export interface HelpTipImage {
+  readonly textureKey: string;
+  readonly label: string;
+}
+
 export type HelpTipContent =
   | { readonly kind: 'lines'; readonly title: string | null; readonly lines: readonly string[] }
-  | { readonly kind: 'rows'; readonly title: string | null; readonly rows: readonly HelpTipRow[] };
+  | { readonly kind: 'rows'; readonly title: string | null; readonly rows: readonly HelpTipRow[] }
+  | {
+      readonly kind: 'images';
+      readonly title: string | null;
+      readonly images: readonly HelpTipImage[];
+    };
 
 interface HelpTipRowTexts {
   readonly label: Phaser.GameObjects.Text;
   readonly value: Phaser.GameObjects.Text;
   readonly note: Phaser.GameObjects.Text;
+}
+
+interface HelpTipImageViews {
+  readonly image: Phaser.GameObjects.Image;
+  readonly label: Phaser.GameObjects.Text;
 }
 
 export class HelpTip {
@@ -69,6 +94,7 @@ export class HelpTip {
   private readonly title: Phaser.GameObjects.Text;
   private readonly body: Phaser.GameObjects.Text;
   private readonly rowTexts: HelpTipRowTexts[] = [];
+  private readonly imageViews: HelpTipImageViews[] = [];
 
   constructor(scene: Phaser.Scene, pointer: PointerActions, placement: HelpTipPlacement) {
     this.button = scene.add
@@ -79,18 +105,12 @@ export class HelpTip {
     // ModalPanel 은 모달 안에서 막으로 클릭이 새지 않게 판이 입력을 받는다. 도움말 판은 막이 없어 뒤쪽 줄과 버튼이 입력을 받아야 한다.
     this.panel.objects.forEach((object) => object.disableInteractive());
     this.title = scene.add.text(
-      PADDING_PX,
-      PADDING_PX,
+      HELP_TIP_PADDING_PX,
+      HELP_TIP_PADDING_PX,
       '',
-      typeStyle(
-        {
-          sizePx: TEXT_SIZE_PX,
-          weight: 600,
-        },
-        CELESTIAL_COLORS.textPrimary,
-      ),
+      typeStyle(HELP_TIP_TITLE_TYPE, CELESTIAL_COLORS.textPrimary),
     );
-    this.body = scene.add.text(PADDING_PX, PADDING_PX, '', {
+    this.body = scene.add.text(HELP_TIP_PADDING_PX, HELP_TIP_PADDING_PX, '', {
       ...typeStyle(
         {
           sizePx: TEXT_SIZE_PX,
@@ -116,9 +136,12 @@ export class HelpTip {
     }
     this.title.setText(content.title ?? '').setVisible(content.title !== null);
     const bodyTopPx =
-      content.title === null ? PADDING_PX : this.title.y + this.title.height + TITLE_BODY_GAP_PX;
+      content.title === null
+        ? HELP_TIP_PADDING_PX
+        : this.title.y + this.title.height + TITLE_BODY_GAP_PX;
     const titleWidthPx = content.title === null ? 0 : this.title.width;
     const rows = content.kind === 'rows' ? content.rows : [];
+    const images = content.kind === 'images' ? content.images : [];
     this.body
       .setText(content.kind === 'lines' ? content.lines.join('\n') : '')
       .setY(bodyTopPx)
@@ -129,13 +152,19 @@ export class HelpTip {
     this.rowTexts.forEach(({ label, value, note }, index) =>
       [label, value, note].forEach((text) => text.setVisible(index < rows.length)),
     );
+    while (this.imageViews.length < images.length) {
+      this.imageViews.push(this.addImageViews());
+    }
+    this.imageViews.forEach(({ image, label }, index) =>
+      [image, label].forEach((object) => object.setVisible(index < images.length)),
+    );
     const shownRows = rows.map((row, index) => ({
       row,
       texts: requireDefined(this.rowTexts[index], 'Missing help tip row texts', index),
     }));
     shownRows.forEach(({ row, texts }) => texts.label.setText(row.label));
     const valueXPx =
-      PADDING_PX +
+      HELP_TIP_PADDING_PX +
       Math.max(0, ...shownRows.map(({ texts }) => texts.label.width)) +
       ROW_LABEL_VALUE_GAP_PX;
     let contentWidthPx = Math.max(titleWidthPx, content.kind === 'lines' ? this.body.width : 0);
@@ -153,10 +182,26 @@ export class HelpTip {
       bottomPx = Math.max(label.y + label.height, valueBottomPx);
       contentWidthPx = Math.max(
         contentWidthPx,
-        valueXPx - PADDING_PX + Math.max(value.width, row.note === null ? 0 : note.width),
+        valueXPx - HELP_TIP_PADDING_PX + Math.max(value.width, row.note === null ? 0 : note.width),
       );
     }
-    this.panel.setSize(contentWidthPx + PADDING_PX * 2, bottomPx + PADDING_PX);
+    for (const [index, shown] of images.entries()) {
+      const views = requireDefined(this.imageViews[index], 'Missing help tip image', index);
+      const leftPx = HELP_TIP_PADDING_PX + index * (IMAGE_WIDTH_PX + IMAGE_GAP_PX);
+      views.image
+        .setTexture(shown.textureKey)
+        .setDisplaySize(IMAGE_WIDTH_PX, IMAGE_HEIGHT_PX)
+        .setPosition(leftPx, bodyTopPx);
+      views.label
+        .setText(shown.label)
+        .setPosition(
+          leftPx + IMAGE_WIDTH_PX / 2,
+          bodyTopPx + IMAGE_HEIGHT_PX + IMAGE_CAPTION_GAP_PX,
+        );
+      bottomPx = Math.max(bottomPx, views.label.y + views.label.height);
+      contentWidthPx = Math.max(contentWidthPx, leftPx - HELP_TIP_PADDING_PX + IMAGE_WIDTH_PX);
+    }
+    this.panel.setSize(contentWidthPx + HELP_TIP_PADDING_PX * 2, bottomPx + HELP_TIP_PADDING_PX);
     this.panelContainer.setX(-HELP_BUTTON_HALF_PX);
   }
 
@@ -164,7 +209,7 @@ export class HelpTip {
     const scene = this.panelContainer.scene;
     const texts = {
       label: scene.add.text(
-        PADDING_PX,
+        HELP_TIP_PADDING_PX,
         0,
         '',
         typeStyle(
@@ -204,6 +249,29 @@ export class HelpTip {
     };
     this.panelContainer.add([texts.label, texts.value, texts.note]);
     return texts;
+  }
+
+  private addImageViews(): HelpTipImageViews {
+    const scene = this.panelContainer.scene;
+    const views = {
+      image: scene.add.image(0, 0, '__DEFAULT').setOrigin(0, 0),
+      label: scene.add
+        .text(
+          0,
+          0,
+          '',
+          typeStyle(
+            {
+              sizePx: IMAGE_LABEL_SIZE_PX,
+              weight: IMAGE_LABEL_WEIGHT,
+            },
+            CELESTIAL_COLORS.textPrimary,
+          ),
+        )
+        .setOrigin(0.5, 0),
+    };
+    this.panelContainer.add([views.image, views.label]);
+    return views;
   }
 }
 

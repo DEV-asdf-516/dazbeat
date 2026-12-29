@@ -2,7 +2,7 @@ import { InvalidChartError, parseChart } from '../../../src/data/chartSchema.js'
 import { parseJson } from '../../../src/json.js';
 import { getField, setField } from 'pb-query/jsvm';
 import type { JsvmContext, NativeRecord, UnsafeRecords } from 'pb-query/jsvm';
-import { CHARTS, SONGS } from '../../../src/pbSchema.js';
+import { CHARTS, SONGS, USERS } from '../../../src/pbSchema.js';
 import type { JsvmSecurity } from '../jsvm.js';
 import { InvalidChartSaveError } from './dto.js';
 import type { ChartRecord } from './dto.js';
@@ -62,4 +62,12 @@ export function fillChartRevision(
 
 export function fillNormalizedSongTitle(record: NativeRecord<typeof SONGS>): void {
   setField(record, SONGS.title, getField(record, SONGS.title).normalize('NFC'));
+}
+
+// superuser 의 e.auth 는 users 레코드가 아니라 isEditor 가 없다.
+export function checkUnpublishedSongAccess(
+  isSuperuser: boolean,
+  auth: NativeRecord<typeof USERS> | null,
+): boolean {
+  return isSuperuser || (auth !== null && getField(auth, USERS.isEditor));
 }

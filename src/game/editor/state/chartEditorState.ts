@@ -1,6 +1,8 @@
 import { filterChangedRegions } from '../../../changedRegions.js';
 import type { StateReader } from '../../../changedRegions.js';
-import type { YouTubeErrorKind } from '../../../audio/YouTubePlayer.js';
+import type { RhythmClock } from '../../../audio/RhythmClock.js';
+import type { InvalidChartError } from '../../../data/chartSchema.js';
+import type { YouTubeErrorKind, YouTubePlayerState } from '../../../audio/YouTubePlayer.js';
 import { CHART_LEVELS, findChart, getAvailableDifficulties } from '../../../data/songs.js';
 import type { ChartLevel, ChartRef, Song } from '../../../data/songs.js';
 import { stepItem } from '../../../range.js';
@@ -22,15 +24,31 @@ import {
   clearNotes,
   createEmptyDraft,
   deleteSelectedNote,
+  findInvalidNote,
   isDraftDirty,
   restoreNotes,
+  selectNote,
   setDraftLevel,
 } from './chartDraft.js';
 import type { ChartDraft } from './chartDraft.js';
-import { cancelGesture, NO_GESTURE } from './chartGesture.js';
-import type { EditTool, PointerGesture } from './chartGesture.js';
-import { createPlayhead, pausePlayback, seekPlayback } from './chartPlayback.js';
-import type { Playhead, Transport } from './chartPlayback.js';
+import {
+  cancelGesture,
+  continueGesture,
+  endGesture,
+  NO_GESTURE,
+  startGesture,
+} from './chartGesture.js';
+import type { EditTool, GestureLimits, PointerGesture, TimelinePointer } from './chartGesture.js';
+import {
+  advancePlayback,
+  createPlayhead,
+  followPlayerState,
+  pausePlayback,
+  seekPlayback,
+  startPlayback,
+  togglePlayback,
+} from './chartPlayback.js';
+import type { Playhead } from './chartPlayback.js';
 
 export interface Selection {
   readonly song: Song;
@@ -53,7 +71,7 @@ export type SaveNotice =
   | { readonly kind: 'saveConflict' }
   | { readonly kind: 'invalidChart'; readonly reason: string };
 
-export const SAVE_FAILURE_NOTICES: Readonly<Record<'failed' | 'conflict', SaveNotice>> = {
+const SAVE_FAILURE_NOTICES: Readonly<Record<'failed' | 'conflict', SaveNotice>> = {
   failed: { kind: 'saveFailed' },
   conflict: { kind: 'saveConflict' },
 };
@@ -126,6 +144,7 @@ export type EditorButton =
 export type ChartEditorHover = SegmentHover | ButtonHover<EditorButton>;
 
 export interface ChartEditorState {
+  readonly kind: 'open';
   readonly phase: EditPhase;
   readonly tool: EditTool;
   readonly playhead: Playhead;
@@ -148,7 +167,7 @@ export type NavigationDecision =
   | { readonly kind: 'confirm'; readonly session: EditorSession };
 
 /** 내비게이션 전이 뒤 Controller 가 이어서 할 일. */
-export type NavigationFollow =
+export type NavigationEffect =
   | { readonly kind: 'none' }
   | { readonly kind: 'leave'; readonly songId: string }
   | {
@@ -161,10 +180,10 @@ export type NavigationFollow =
 
 export interface NavigationStep {
   readonly state: ChartEditorState;
-  readonly follow: NavigationFollow;
+  readonly effect: NavigationEffect;
 }
 
-const NO_FOLLOW: NavigationFollow = { kind: 'none' };
+const NO_EFFECT: NavigationEffect = { kind: 'none' };
 
 export interface EditorDecorations {
   readonly isDividerGlintVisible: boolean;
@@ -259,7 +278,7 @@ const DISABLEABLE_BUTTONS: readonly EditorButton[] = [
 ];
 const NO_NOTES: readonly Note[] = [];
 
-export function withDraft(session: EditorSession, draft: ChartDraft): EditorSession {
+function withDraft(session: EditorSession, draft: ChartDraft): EditorSession {
   if (session.draft === draft) {
     return session;
   }
@@ -272,7 +291,7 @@ export function withDraft(session: EditorSession, draft: ChartDraft): EditorSess
 const UNDO_LIMIT = 20;
 
 /** 드래그 도중의 중간 상태가 아니라 제스처 하나·삭제 하나를 한 번의 편집으로 기록한다. */
-export function recordEdit(session: EditorSession, before: ChartDraft): EditorSession {
+function recordEdit(session: EditorSession, before: ChartDraft): EditorSession {
   if (session.draft.notes === before.notes) {
     return session;
   }
@@ -282,7 +301,7 @@ export function recordEdit(session: EditorSession, before: ChartDraft): EditorSe
   };
 }
 
-export function undoEdit(session: EditorSession): EditorSession {
+function undoEdit(session: EditorSession): EditorSession {
   const before = session.undoStack.at(-1);
   if (before === undefined) {
     return session;
@@ -293,17 +312,20 @@ export function undoEdit(session: EditorSession): EditorSession {
   };
 }
 
+function settleGestureTo(session: EditorSession, draft: ChartDraft): EditorSession {
+  return session.gesture.kind === 'none'
+    ? session
+    : recordEdit(
+        {
+          ...withDraft(session, draft),
+          gesture: NO_GESTURE,
+        },
+        session.gesture.before,
+      );
+}
+
 export function settleGesture(session: EditorSession): EditorSession {
-  if (session.gesture.kind === 'none') {
-    return session;
-  }
-  return recordEdit(
-    {
-      ...withDraft(session, cancelGesture(session.draft, session.gesture)),
-      gesture: NO_GESTURE,
-    },
-    session.gesture.before,
-  );
+  return settleGestureTo(session, cancelGesture(session.draft, session.gesture));
 }
 
 function decideNavigation(state: ChartEditorState, navigation: Navigation): NavigationDecision {
@@ -344,26 +366,26 @@ export function requestNavigation(state: ChartEditorState, navigation: Navigatio
     case 'ignore':
       return {
         state,
-        follow: NO_FOLLOW,
+        effect: NO_EFFECT,
       };
     case 'cancelPending':
       return {
         state: withEditing(state, decision.session),
-        follow: NO_FOLLOW,
+        effect: NO_EFFECT,
       };
     case 'proceed':
       return proceed(state, navigation);
     case 'settle':
       return {
         state: withSession(state, decision.session),
-        follow: NO_FOLLOW,
+        effect: NO_EFFECT,
       };
     case 'settleAndProceed':
       return proceed(withSession(state, decision.session), navigation);
     case 'confirm':
       return {
         state: withPending(state, decision.session, navigation),
-        follow: NO_FOLLOW,
+        effect: NO_EFFECT,
       };
   }
 }
@@ -373,7 +395,7 @@ export function acceptPending(state: ChartEditorState): NavigationStep {
   if (phase.kind !== 'confirming') {
     return {
       state,
-      follow: NO_FOLLOW,
+      effect: NO_EFFECT,
     };
   }
   const { session, pending } = phase;
@@ -384,7 +406,7 @@ export function acceptPending(state: ChartEditorState): NavigationStep {
           state,
           recordEdit(withDraft(session, clearNotes(session.draft)), session.draft),
         ),
-        follow: NO_FOLLOW,
+        effect: NO_EFFECT,
       };
     case 'select':
     case 'leave':
@@ -396,7 +418,7 @@ export function acceptPending(state: ChartEditorState): NavigationStep {
     case 'testPlayNoChart':
       return {
         state: withEditing(state, session),
-        follow: NO_FOLLOW,
+        effect: NO_EFFECT,
       };
   }
 }
@@ -406,7 +428,7 @@ function proceed(state: ChartEditorState, navigation: Navigation): NavigationSte
   if (navigation.kind === 'leave') {
     return {
       state,
-      follow: {
+      effect: {
         kind: 'leave',
         songId: song.id,
       },
@@ -438,15 +460,15 @@ export function openSelection(
   const { song, laneCount, difficulty } = selection;
   const playhead = createPlayhead(keptTimeMs ?? song.gameStartMs);
   // 에디터는 채보가 없는 레인 수·난이도도 고를 수 있으므로 여기서 chart id 유무로 새 draft 와 로드를 가른다.
-  const listed = song.charts[laneCount]?.[difficulty];
-  if (listed === undefined) {
+  const chart = findChart(song, laneCount, difficulty);
+  if (chart === undefined) {
     return {
       state: {
         ...state,
         phase: startEditing(createEmptyDraft(song, laneCount, difficulty)),
         playhead,
       },
-      follow: NO_FOLLOW,
+      effect: NO_EFFECT,
     };
   }
   const loading = {
@@ -459,22 +481,16 @@ export function openSelection(
       phase: loading,
       playhead,
     },
-    follow: {
+    effect: {
       kind: 'loadChart',
-      chart: {
-        song,
-        laneCount,
-        difficulty,
-        chartId: listed.id,
-        level: listed.level,
-      },
+      chart,
       loading,
       keptTimeMs,
     },
   };
 }
 
-export function startEditing(draft: ChartDraft): EditPhase {
+function startEditing(draft: ChartDraft): EditPhase {
   return {
     kind: 'editing',
     session: {
@@ -531,6 +547,229 @@ export function withPending(
   };
 }
 
+export function cancelPending(state: ChartEditorState): ChartEditorState {
+  return state.phase.kind === 'confirming' ? withEditing(state, state.phase.session) : state;
+}
+
+export function withInvalidChart(
+  state: ChartEditorState,
+  session: EditorSession,
+  error: InvalidChartError,
+): ChartEditorState {
+  const { draft } = session;
+  const note = findInvalidNote(draft, error);
+  const pending: SaveNotice = {
+    kind: 'invalidChart',
+    reason: error.message,
+  };
+  return note === null
+    ? withPending(state, session, pending)
+    : {
+        ...withPending(state, withDraft(session, selectNote(draft, note)), pending),
+        playhead: seekPlayback(state.playhead, draft.song, note.timeMs),
+      };
+}
+
+export function startSaving(state: ChartEditorState, session: EditorSession): ChartEditorState {
+  return withSession(state, {
+    ...session,
+    saveProgress: { kind: 'saving' },
+  });
+}
+
+// 다른 확인 팝업이 떠 있어도 실패를 놓치지 않게 알림으로 바꾼다.
+// 충돌이면 초안과 기준 revision 은 그대로 두고, 다시 열 때만 서버 최신으로 바꾼다.
+export function failSaving(
+  state: ChartEditorState,
+  session: EditorSession,
+  reason: 'failed' | 'conflict',
+): ChartEditorState {
+  return withPending(
+    state,
+    {
+      ...session,
+      saveProgress: { kind: 'idle' },
+    },
+    SAVE_FAILURE_NOTICES[reason],
+  );
+}
+
+export function finishSaving(
+  state: ChartEditorState,
+  session: EditorSession,
+  draft: ChartDraft,
+): ChartEditorState {
+  return withSession(state, {
+    ...session,
+    draft,
+    saveProgress: { kind: 'idle' },
+  });
+}
+
+export function failChartLoad(state: ChartEditorState, selection: Selection): ChartEditorState {
+  return {
+    ...state,
+    phase: {
+      kind: 'loadFailed',
+      selection,
+    },
+    playhead: createPlayhead(state.playhead.currentTimeMs),
+  };
+}
+
+export function openLoadedDraft(
+  state: ChartEditorState,
+  draft: ChartDraft,
+  openingTimeMs: number,
+): ChartEditorState {
+  return {
+    ...state,
+    phase: startEditing(draft),
+    playhead: createPlayhead(openingTimeMs),
+  };
+}
+
+export function selectTool(state: ChartEditorState, tool: EditTool): ChartEditorState {
+  return state.tool === tool
+    ? state
+    : {
+        ...state,
+        tool,
+      };
+}
+
+export function readyPlayer(state: ChartEditorState): ChartEditorState {
+  return {
+    ...state,
+    player: { kind: 'ready' },
+  };
+}
+
+export function failPlayer(
+  state: ChartEditorState,
+  failure: Extract<EditorPlayerStatus, { kind: 'failed' }>['failure'],
+): ChartEditorState {
+  return {
+    ...state,
+    player: {
+      kind: 'failed',
+      failure,
+    },
+    playhead: pausePlayback(state.playhead),
+  };
+}
+
+function withPlayhead(state: ChartEditorState, playhead: Playhead): ChartEditorState {
+  return playhead === state.playhead
+    ? state
+    : {
+        ...state,
+        playhead,
+      };
+}
+
+export type EditorPlaybackToggle =
+  | { readonly kind: 'none' | 'pause'; readonly state: ChartEditorState }
+  | {
+      readonly kind: 'play';
+      readonly startMs: number;
+      readonly fromSec: number;
+      readonly offsetMs: number;
+    };
+
+export function toggleEditorPlayback(state: ChartEditorState): EditorPlaybackToggle {
+  const session = getEditableSession(state);
+  if (session === null) {
+    return {
+      kind: 'none',
+      state,
+    };
+  }
+  const { song, offsetMs } = session.draft;
+  const toggle = togglePlayback(state.playhead, song, offsetMs);
+  return toggle.kind === 'pause'
+    ? {
+        kind: 'pause',
+        state: withPlayhead(state, toggle.playhead),
+      }
+    : {
+        ...toggle,
+        offsetMs,
+      };
+}
+
+export function startEditorPlayback(
+  state: ChartEditorState,
+  startMs: number,
+  clock: RhythmClock,
+): ChartEditorState {
+  return withPlayhead(state, startPlayback(startMs, clock));
+}
+
+export function advanceEditorPlayback(
+  state: ChartEditorState,
+  playbackMs: number,
+): ChartEditorState {
+  return withPlayhead(state, advancePlayback(state.playhead, getSelection(state).song, playbackMs));
+}
+
+export function followPlayer(
+  state: ChartEditorState,
+  playerState: YouTubePlayerState,
+): ChartEditorState {
+  return withPlayhead(state, followPlayerState(state.playhead, playerState));
+}
+
+export function pressTimeline(
+  state: ChartEditorState,
+  pointer: TimelinePointer,
+  limits: GestureLimits,
+): ChartEditorState {
+  const session = getEditableSession(state);
+  if (session === null) {
+    return state;
+  }
+  const { draft, gesture } = startGesture(session.draft, state.tool, pointer, limits);
+  return withSession(state, {
+    ...withDraft(session, draft),
+    gesture,
+  });
+}
+
+type ActiveGesture = Exclude<PointerGesture, { kind: 'none' }>;
+
+function withActiveGesture(
+  state: ChartEditorState,
+  change: (session: EditorSession, gesture: ActiveGesture) => EditorSession,
+): ChartEditorState {
+  const session = getEditableSession(state);
+  if (session === null || session.gesture.kind === 'none') {
+    return state;
+  }
+  return withSession(state, change(session, session.gesture));
+}
+
+export function dragTimeline(
+  state: ChartEditorState,
+  pointer: TimelinePointer,
+  limits: GestureLimits,
+): ChartEditorState {
+  return withActiveGesture(state, (session, gesture) =>
+    withDraft(session, continueGesture(session.draft, gesture, pointer, limits)),
+  );
+}
+
+export function releaseTimeline(state: ChartEditorState, pointerTimeMs: number): ChartEditorState {
+  return withActiveGesture(state, (session, gesture) =>
+    settleGestureTo(session, endGesture(session.draft, gesture, pointerTimeMs)),
+  );
+}
+
+export function undoLastEdit(state: ChartEditorState): ChartEditorState {
+  const session = getEditableSession(state);
+  return session?.gesture.kind === 'none' ? withSession(state, undoEdit(session)) : state;
+}
+
 /** 레벨 변경은 Ctrl+Z 되돌리기 기록에 넣지 않는다. 되돌리기는 노트 편집만 되돌린다. */
 export function withLevel(state: ChartEditorState, level: ChartLevel): ChartEditorState {
   const session = getEditableSession(state);
@@ -550,17 +789,10 @@ export function removeSelectedNote(state: ChartEditorState): ChartEditorState {
 }
 
 export function seekTo(state: ChartEditorState, targetMs: number): ChartEditorState {
-  const selection = getActiveSelection(state);
-  if (selection === null) {
+  if (getPending(state) !== null) {
     return state;
   }
-  const playhead = seekPlayback(state.playhead, selection.song, targetMs);
-  return playhead === state.playhead
-    ? state
-    : {
-        ...state,
-        playhead,
-      };
+  return withPlayhead(state, seekPlayback(state.playhead, getSelection(state).song, targetMs));
 }
 
 function isSelected(selection: Selection, navigation: Navigation): boolean {
@@ -598,10 +830,6 @@ export function getSelection(state: ChartEditorState): Selection {
   }
 }
 
-export function getActiveSelection(state: ChartEditorState): Selection | null {
-  return getPending(state) === null ? getSelection(state) : null;
-}
-
 export function getPending(state: ChartEditorState): PendingAction | null {
   return state.phase.kind === 'confirming' ? state.phase.pending : null;
 }
@@ -611,27 +839,23 @@ export function getNotes(state: ChartEditorState): readonly Note[] {
   return getSession(state)?.draft.notes ?? NO_NOTES;
 }
 
-export function getTransport(state: ChartEditorState): Transport {
-  return state.playhead.transport;
-}
-
 export function hasUnsavedChanges(state: ChartEditorState): boolean {
   const session = getSession(state);
   return session !== null && isDraftDirty(session.draft);
 }
 
 /** 열린 확인 팝업이 입력을 막으므로, 팝업 뒤에서 다시 그려도 버튼 모양이 바뀌지 않게 팝업 여부는 보지 않는다. */
-export function canDeleteSelected(state: ChartEditorState): boolean {
+function canDeleteSelected(state: ChartEditorState): boolean {
   const session = getSession(state);
   return session !== null && session.draft.selected !== null;
 }
 
-export function canClearNotes(state: ChartEditorState): boolean {
+function canClearNotes(state: ChartEditorState): boolean {
   const session = getSession(state);
   return session !== null && session.draft.notes.length > 0;
 }
 
-export function canTestPlay(state: ChartEditorState): boolean {
+function canTestPlay(state: ChartEditorState): boolean {
   const { phase } = state;
   return phase.kind === 'editing' && phase.session.saveProgress.kind !== 'saving';
 }
@@ -655,7 +879,7 @@ export function decideTestPlay({ draft }: EditorSession): TestPlayDecision {
       };
 }
 
-export function canSave(state: ChartEditorState): boolean {
+function canSave(state: ChartEditorState): boolean {
   const { phase } = state;
   return (
     phase.kind === 'editing' &&
@@ -791,7 +1015,7 @@ export function readEditorKey(
 }
 
 export function getPlayButtonIcon(state: ChartEditorState): 'play' | 'pause' {
-  return getTransport(state).kind === 'paused' ? 'play' : 'pause';
+  return state.playhead.transport.kind === 'paused' ? 'play' : 'pause';
 }
 
 export function hoverSegment(state: ChartEditorState, target: SegmentHover): ChartEditorState {

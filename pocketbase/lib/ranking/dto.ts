@@ -35,15 +35,15 @@ export const RANKING_REJECTIONS: Record<RankingRejectionCode, { status: number; 
     },
     invalid_sort: {
       status: HTTP_STATUS.badRequest,
-      message: 'sort must be score or achieved.',
+      message: `sort must be one of ${RANKED_CHART_SORTS.join(', ')}.`,
     },
     invalid_lane_count: {
       status: HTTP_STATUS.badRequest,
-      message: 'laneCount must be 4, 5 or 6.',
+      message: `laneCount must be one of ${LANE_COUNTS.join(', ')}.`,
     },
     invalid_difficulty: {
       status: HTTP_STATUS.badRequest,
-      message: 'difficulty must be easy, normal, hard or expert.',
+      message: `difficulty must be one of ${DIFFICULTIES.join(', ')}.`,
     },
     invalid_chart_revision: {
       status: HTTP_STATUS.badRequest,

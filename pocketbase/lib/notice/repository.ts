@@ -8,7 +8,7 @@ const NOTICE_PAGE_SIZE = 10;
 const NOTICE_ORDER = [NOTICES.created.desc(), NOTICES.id.desc()] as const;
 
 export function readNoticePage(ctx: JsvmContext, cursor: NoticeCursor | null): NoticePage {
-  const notices = ctx.db
+  const fetched = ctx.db
     .select(
       NOTICES.id,
       NOTICES.created,
@@ -26,8 +26,16 @@ export function readNoticePage(ctx: JsvmContext, cursor: NoticeCursor | null): N
     .orderBy(...NOTICE_ORDER)
     .limit(NOTICE_PAGE_SIZE + 1)
     .fetch();
+  const notices = fetched.slice(0, NOTICE_PAGE_SIZE);
+  const last = notices.at(-1);
   return {
-    notices: notices.slice(0, NOTICE_PAGE_SIZE),
-    hasMore: notices.length > NOTICE_PAGE_SIZE,
+    notices,
+    next:
+      fetched.length > NOTICE_PAGE_SIZE && last !== undefined
+        ? {
+            created: last.created,
+            recordId: last.id,
+          }
+        : null,
   };
 }

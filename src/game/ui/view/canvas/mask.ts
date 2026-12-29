@@ -1,15 +1,6 @@
 import Phaser from 'phaser';
+import { requireSourceImage } from './sourceImage.js';
 import { getTintedFrameImage } from './tint.js';
-
-function requireSourceImage(
-  frame: Phaser.Textures.Frame,
-): Phaser.Types.Textures.TextureSourceElement {
-  const { image } = frame.source;
-  if (image === null) {
-    throw new Error('Mask texture source has no image');
-  }
-  return image;
-}
 
 // WebGL 렌더러는 renderCanvas 를 부르지 않고 Canvas 렌더러에서는 enableFilters 가 아무것도 하지 않으므로 렌더러를 묻지 않고 둘 다 건다.
 // 마스크는 이미지의 텍스처 픽셀 좌표에 놓이고 원점은 가운데다(WebGL 내부 필터 마스크와 같은 의미).
@@ -35,7 +26,9 @@ export function maskImage(
     }
     renderCamera.addToRenderList(src);
     const { frame } = src;
-    const source = src.isTinted ? getTintedFrameImage(frame, src) : requireSourceImage(frame);
+    const source = src.isTinted
+      ? getTintedFrameImage(frame, src)
+      : requireSourceImage(frame.source);
     const maskWidthPx = Math.ceil(mask.displayWidth);
     const maskHeightPx = Math.ceil(mask.displayHeight);
     if (buffer === null) {
@@ -57,7 +50,7 @@ export function maskImage(
     context.setTransform(1, 0, 0, 1, 0, 0);
     context.globalCompositeOperation = 'copy';
     context.drawImage(
-      requireSourceImage(mask.frame),
+      requireSourceImage(mask.frame.source),
       mask.frame.cutX,
       mask.frame.cutY,
       mask.frame.cutWidth,

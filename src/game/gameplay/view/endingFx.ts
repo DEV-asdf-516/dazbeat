@@ -7,7 +7,7 @@ import { addLight } from '../../ui/view/textures/lightTextures.js';
 import { COLORS, GAMEPLAY_DEPTH, JUDGMENT_COLORS, textStyle } from '../../ui/view/theme.js';
 import { MOTION } from '../../ui/state/motion.js';
 import { GAMEPLAY_FAILURE_STARS } from '../state/failureStars.js';
-import { addHudEffect, addHudText } from './hudObjects.js';
+import { addHudEffect, addHudText } from '../../ui/view/widgets/hudObjects.js';
 import type { StarlightGauge } from './StarlightGauge.js';
 
 const SCREEN_CENTER_X_PX = GAME_WIDTH / 2;
@@ -247,7 +247,9 @@ export function playFailureFx(
     FAILED_Y_PX,
     'FAILED',
     textStyle('title', JUDGMENT_COLORS.miss),
-  ).setAlpha(0);
+  )
+    .setDepth(GAMEPLAY_DEPTH.failedTitle)
+    .setAlpha(0);
   scene.tweens.add({
     targets: failed,
     alpha: 1,

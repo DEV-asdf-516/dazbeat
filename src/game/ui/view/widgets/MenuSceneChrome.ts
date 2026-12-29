@@ -9,10 +9,7 @@ import type { CelestialCatalog } from '../../../celestial/state/celestialCatalog
 import type { CelestialScreen } from '../../../celestial/state/celestialPlacements.js';
 import type { CelestialTextureUse } from '../../../celestial/view/celestialSprites.js';
 import type { ControlsButton } from '../../../app/controlsGuide.js';
-import { AccountCard, AccountCorner } from './accountCard.js';
-import type { AccountPanelOptions } from './accountCard.js';
 import { ControlsOverlay, addControlsEntry } from './ControlsOverlay.js';
-import { pointButton } from '../input/hoverTarget.js';
 import type { ButtonPointer } from '../input/hoverTarget.js';
 import { handleEachEventOnce, requireKeyboard } from '../input/menuInput.js';
 import { readMenuAction } from '../../state/menuAction.js';
@@ -33,8 +30,6 @@ export function getMenuSceneTextureUses(
 export interface MenuSceneChromeOptions {
   readonly celestial: CelestialCatalog;
   readonly screen: CelestialScreen;
-  /** 메인은 로그인 전 화면까지 함께 그리는 자기 패널을 쓴다. */
-  readonly account: AccountPanelOptions | null;
 }
 
 export interface MenuSceneKeys {
@@ -46,12 +41,14 @@ export interface MenuSceneKeys {
   readonly handleMenuKey: (action: MenuAction | null, event: KeyboardEvent) => void;
 }
 
+export interface ControlsEntry {
+  readonly container: Phaser.GameObjects.Container;
+  readonly render: (isHovered: boolean) => void;
+}
+
 /** 메뉴 씬이 함께 쓰는 배경 분위기, 조작 안내 팝업과 진입 버튼, 진입 연출, 키 처리 앞부분. */
 export class MenuSceneChrome {
   readonly controls: ControlsOverlay;
-  private readonly corner: AccountCorner | null = null;
-  private readonly card: AccountCard | null = null;
-  private entryLabel: Phaser.GameObjects.Text | null = null;
 
   // 닫기 버튼과 막 포인터는 팝업을 만들 때 묶어야 해서 키·포인터 처리를 생성자에서 받는다.
   constructor(
@@ -61,46 +58,10 @@ export class MenuSceneChrome {
     private readonly pointer: ButtonPointer<ControlsButton>,
   ) {
     addCelestialAtmosphere(scene, options.celestial, options.screen);
-    const { account } = options;
-    switch (account?.kind) {
-      case 'corner':
-        this.corner = new AccountCorner(scene, account.catalog, account.pointer);
-        break;
-      case 'card':
-        this.card = new AccountCard(
-          scene,
-          account.catalog,
-          pointButton(account.pointer, 'accountSignOut'),
-        );
-        break;
-      case undefined:
-        break;
-    }
     this.controls = new ControlsOverlay(scene, pointer);
   }
 
-  get accountCorner(): AccountCorner {
-    if (this.corner === null) {
-      throw new Error('Account corner read without the corner panel option');
-    }
-    return this.corner;
-  }
-
-  get accountCard(): AccountCard {
-    if (this.card === null) {
-      throw new Error('Account card read without the card panel option');
-    }
-    return this.card;
-  }
-
-  renderControlsEntry(isHovered: boolean): void {
-    if (this.entryLabel === null) {
-      throw new Error('Controls entry rendered before start');
-    }
-    renderTextEntry(this.entryLabel, isHovered);
-  }
-
-  start(focal: Phaser.Geom.Rectangle): Phaser.GameObjects.Container {
+  start(focal: Phaser.Geom.Rectangle): ControlsEntry {
     const { keys } = this;
     const entry = addControlsEntry(
       this.scene,
@@ -108,7 +69,6 @@ export class MenuSceneChrome {
       SCREEN_LAYOUT.hintYPx,
       this.pointer,
     );
-    this.entryLabel = entry.label;
     playCelestialEntryTransition(this.scene, this.options.celestial, focal);
     requireKeyboard(this.scene).on(
       'keydown',
@@ -125,6 +85,9 @@ export class MenuSceneChrome {
         keys.handleMenuKey(readMenuAction(event), event);
       }),
     );
-    return entry.container;
+    return {
+      container: entry.container,
+      render: (isHovered) => renderTextEntry(entry.label, isHovered),
+    };
   }
 }

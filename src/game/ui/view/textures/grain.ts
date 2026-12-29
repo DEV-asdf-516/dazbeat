@@ -21,7 +21,7 @@ export function applyGrain(
     throw new Error('Failed to create grain tile context');
   }
   const noise = tileContext.createImageData(GRAIN_TILE_PX, GRAIN_TILE_PX);
-  for (let pixel = 0; pixel < GRAIN_TILE_PX * GRAIN_TILE_PX; pixel++) {
+  for (let pixel = 0; pixel < GRAIN_TILE_PX ** 2; pixel++) {
     noise.data.set(
       [255, 255, 255, Math.round(random.realInRange(look.minAlpha, 1) * 255)],
       pixel * PIXEL_BYTES,

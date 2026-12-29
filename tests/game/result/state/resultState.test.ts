@@ -16,13 +16,12 @@ import {
   hoverToastClose,
   moveResultFocus,
   pressResultButton,
-  queueToasts,
   removeToast,
   selectRetryDifficulty,
   stepRetryChart,
   unhoverDifficulty,
 } from '../../../../src/game/result/state/resultState.js';
-import type { ToastContent } from '../../../../src/game/result/state/resultState.js';
+import type { ResultState } from '../../../../src/game/result/state/resultState.js';
 
 const SONG: Song = {
   id: 'easy-hard',
@@ -153,11 +152,23 @@ function achievementOf(id: AchievementId): NamedAchievementDefinition {
 const FIRST_FINISH = achievementOf('FIRST_FINISH');
 const FIRST_CLEAR = achievementOf('FIRST_CLEAR');
 
-function achievementToast(achievement: NamedAchievementDefinition): ToastContent {
-  return {
-    kind: 'achievement',
-    achievement,
-  };
+function receiveAchievements(
+  state: ResultState,
+  newAchievements: readonly NamedAchievementDefinition[],
+): ResultState {
+  return applyRankingSubmission(state, {
+    kind: 'saved',
+    play: {
+      score: 0,
+      accuracy: 0,
+      maxCombo: 0,
+      review: {
+        kind: 'approved',
+        ranking: null,
+      },
+      newAchievements,
+    },
+  });
 }
 
 describe('getChangedRegions', () => {
@@ -249,7 +260,7 @@ describe('getChangedRegions', () => {
   });
 
   it('redraws the toasts when the queue changes', () => {
-    expect(getChangedRegions(state, queueToasts(state, [achievementToast(FIRST_FINISH)]))).toEqual([
+    expect(getChangedRegions(state, receiveAchievements(state, [FIRST_FINISH]))).toEqual([
       'toasts',
       'toastClose',
     ]);
@@ -259,24 +270,30 @@ describe('getChangedRegions', () => {
 describe('getToastChanges', () => {
   const state = createResultState(chartOf('easy', 'easy.json'), { kind: 'none' }, true);
 
-  it('reports entered toasts and moved older toasts', () => {
-    const one = queueToasts(state, [achievementToast(FIRST_FINISH)]);
-    const two = queueToasts(one, [achievementToast(FIRST_CLEAR)]);
+  it('reports entered toasts and the toasts moved by a removal', () => {
+    const received = receiveAchievements(state, [
+      FIRST_FINISH,
+      FIRST_CLEAR,
+      achievementOf('PLAY_3'),
+      achievementOf('PLAY_10'),
+    ]);
+    const leaving = dismissToast(received, 0);
+    const removed = removeToast(leaving, 0);
 
-    expect(getToastChanges(state, one)).toEqual({
-      entered: one.toasts.shown,
+    expect(getToastChanges(state, received)).toEqual({
+      entered: received.toasts.shown,
       moved: [],
       leaving: [],
     });
-    expect(getToastChanges(one, two)).toEqual({
-      entered: [two.toasts.shown[1]],
-      moved: [two.toasts.shown[0]],
+    expect(getToastChanges(leaving, removed)).toEqual({
+      entered: [removed.toasts.shown[2]],
+      moved: [removed.toasts.shown[0], removed.toasts.shown[1]],
       leaving: [],
     });
   });
 
   it('reports leaving toasts once', () => {
-    const shown = queueToasts(state, [achievementToast(FIRST_FINISH)]);
+    const shown = receiveAchievements(state, [FIRST_FINISH]);
     const leaving = dismissToast(shown, 0);
 
     expect(getToastChanges(shown, leaving)).toEqual({
@@ -288,7 +305,7 @@ describe('getToastChanges', () => {
   });
 
   it('releases the close hover of a removed toast', () => {
-    const hovered = hoverToastClose(queueToasts(state, [achievementToast(FIRST_FINISH)]), 0);
+    const hovered = hoverToastClose(receiveAchievements(state, [FIRST_FINISH]), 0);
 
     expect(removeToast(dismissToast(hovered, 0), 0).hover).toBeNull();
   });

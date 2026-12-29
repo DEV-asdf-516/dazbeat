@@ -18,6 +18,7 @@ export type BootFailure =
   { readonly kind: 'loadFailed' } | { readonly kind: 'maintenance'; readonly endsAtMs: number };
 
 export interface BootErrorState {
+  readonly kind: 'open';
   readonly failure: BootFailure;
   readonly hover: ButtonHover<BootErrorButton> | null;
 }
@@ -33,6 +34,7 @@ export function getBootFailure(maintenance: MaintenanceWindow | null, nowMs: num
 
 export function createBootErrorState(failure: BootFailure): BootErrorState {
   return {
+    kind: 'open',
     failure,
     hover: null,
   };

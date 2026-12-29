@@ -111,7 +111,11 @@ export class SegmentedControl<T extends string | number> {
   }
 
   renderIndicator(value: T, motion: 'snap' | 'slide'): void {
-    const targetXPx = this.requireSegment(value).centerXPx;
+    const { centerXPx: targetXPx } = requireDefined(
+      this.segments.find((candidate) => candidate.option.value === value),
+      'Missing segment',
+      value,
+    );
     this.scene.tweens.killTweensOf(this.indicator);
     if (motion === 'snap') {
       this.indicator.setX(targetXPx);
@@ -131,14 +135,6 @@ export class SegmentedControl<T extends string | number> {
       setTextColor(label, color);
       glyph?.setTint(color);
     }
-  }
-
-  private requireSegment(value: T): Segment<T> {
-    return requireDefined(
-      this.segments.find((candidate) => candidate.option.value === value),
-      'Missing segment',
-      value,
-    );
   }
 }
 

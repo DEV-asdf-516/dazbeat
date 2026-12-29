@@ -116,7 +116,13 @@ export class SongFeed {
       if (batch.songs.length > 0) {
         this.loaded = [...this.loaded, ...batch.songs];
       }
-      this.progress = toProgress(batch.next);
+      this.progress =
+        batch.next === null
+          ? { kind: 'complete' }
+          : {
+              kind: 'hasMore',
+              after: batch.next,
+            };
     } catch (error) {
       console.warn('Failed to load song batch', error);
       this.progress = {
@@ -130,15 +136,6 @@ export class SongFeed {
   private notify(): void {
     this.listeners.forEach((listener) => listener());
   }
-}
-
-function toProgress(next: SongBatchCursor | null): FeedProgress {
-  return next === null
-    ? { kind: 'complete' }
-    : {
-        kind: 'hasMore',
-        after: next,
-      };
 }
 
 export interface SongFeeds {

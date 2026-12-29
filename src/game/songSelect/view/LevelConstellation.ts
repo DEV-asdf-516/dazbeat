@@ -88,10 +88,6 @@ export function getLevelColor(level: ChartLevel): number {
       );
 }
 
-function getStarOffsetY(index: number): number {
-  return requireDefined(STAR_OFFSETS_Y[index], 'Level star outside the figure', index);
-}
-
 function ensureLevelTexture(
   scene: Phaser.Scene,
   level: ChartLevel,
@@ -126,7 +122,9 @@ function ensureLevelTexture(
       const color = getLevelColor(level);
       const getX = (index: number): number =>
         paddingPx + (FIRST_STAR_X + STAR_STEP_X * index) * scale;
-      const getY = (index: number): number => heightPx / 2 + getStarOffsetY(index) * scale;
+      const getY = (index: number): number =>
+        heightPx / 2 +
+        requireDefined(STAR_OFFSETS_Y[index], 'Level star outside the figure', index) * scale;
       context.lineCap = 'round';
       // 한 캔버스에 칠한 순서가 곧 겹침 순서라, 선을 모두 그은 뒤 별을 칠해야 다음 선이 앞 별의 빛 위를 덮지 않는다.
       for (let index = 0; index < STAR_COUNT - 1; index += 1) {

@@ -32,7 +32,7 @@ import { requireDefined } from '../../../invariant.js';
 import { clamp, cycleItem, stepItem } from '../../../range.js';
 import type { ListDirection } from '../../../range.js';
 import { isShallowEqual } from '../../../shallowEqual.js';
-import type { SoundEffect } from '../../ui/view/soundEffects.js';
+import type { SoundEffect } from '../../ui/state/soundEffect.js';
 import {
   getButtonView,
   hoverButton,
@@ -155,7 +155,10 @@ export type AccountDeletionKey =
 
 export type ProfileHover = ProfileTarget | ButtonHover<ProfileButton>;
 
-export type EarnedProgress = { readonly earned: number; readonly total: number };
+export interface EarnedProgress {
+  readonly earned: number;
+  readonly total: number;
+}
 
 // 업적 목록은 불러온 뒤 바뀌지 않으므로 불러올 때 한 번 센다.
 export interface EarnedCounts {
@@ -211,10 +214,21 @@ const FOCUS_MOVES: Readonly<
   },
 };
 
-export type ProfileSelection =
-  | { readonly kind: 'none' }
-  | { readonly kind: 'state'; readonly state: LoadedProfileState; readonly hasMovedFocus: boolean }
-  | { readonly kind: 'saveFeatured'; readonly id: AchievementId | null };
+export const LOADING_PAGE: ProfileState = { kind: 'loading' };
+
+export type ProfileStep =
+  | { readonly kind: 'none' | 'retryLoad'; readonly page: ProfileState }
+  | { readonly kind: 'retryRankings'; readonly page: LoadedProfileState }
+  | {
+      readonly kind: 'select';
+      readonly page: LoadedProfileState;
+      readonly hasMovedFocus: boolean;
+    }
+  | {
+      readonly kind: 'saveFeatured';
+      readonly page: LoadedProfileState;
+      readonly id: AchievementId | null;
+    };
 
 export type NicknameInputChange =
   | { readonly kind: 'none' }
@@ -255,6 +269,7 @@ export type ProfileRegion = 'pages' | 'title' | 'notice' | 'nicknameInput' | Scr
 
 // 조작 안내와 포인터는 페이지와 상관없이 있으므로 페이지 union 을 감싼다.
 export interface ProfileScreenState {
+  readonly kind: 'open';
   readonly page: ProfileState;
   readonly controls: ControlsPanel;
   readonly hover: ProfileHover | null;
@@ -597,7 +612,7 @@ export function selectSummaryTab(state: LoadedProfileState, tab: SummaryTab): Lo
   };
 }
 
-function isRankingTabShown(state: LoadedProfileState): boolean {
+export function isRankingTabShown(state: LoadedProfileState): boolean {
   return state.view === 'summary' && state.summaryTab === 'ranking';
 }
 
@@ -720,13 +735,6 @@ export function failRankings(state: LoadedProfileState, error: unknown): Profile
   };
 }
 
-export function retryRankings(state: LoadedProfileState): LoadedProfileState {
-  return {
-    ...state,
-    rankings: FIRST_RANKINGS_LOADING,
-  };
-}
-
 export function markRankingsSlow(state: LoadedProfileState): LoadedProfileState {
   const { rankings } = state;
   if (rankings.kind !== 'loading' || rankings.isSlow) {
@@ -753,24 +761,31 @@ function getShownRankings(rankings: RankingsLoad): LoadedRankings | null {
   }
 }
 
-export type ProfileConfirm =
-  | { readonly kind: 'none' | 'retryLoad' | 'select' }
-  | { readonly kind: 'retryRankings'; readonly state: LoadedProfileState };
-
 // 실패 안내가 보이는 동안 Enter 는 다시 시도라 닉네임 편집을 열지 않는다.
-export function readProfileConfirm(page: ProfileState): ProfileConfirm {
+export function readProfileConfirm(page: ProfileState): ProfileStep {
   switch (page.kind) {
     case 'failed':
-      return { kind: 'retryLoad' };
-    case 'loaded':
-      return isRankingsFailureShown(page)
-        ? {
-            kind: 'retryRankings',
-            state: page,
-          }
-        : { kind: 'select' };
+      return {
+        kind: 'retryLoad',
+        page: LOADING_PAGE,
+      };
+    case 'loaded': {
+      if (isRankingsFailureShown(page)) {
+        return {
+          kind: 'retryRankings',
+          page: {
+            ...page,
+            rankings: FIRST_RANKINGS_LOADING,
+          },
+        };
+      }
+      return selectFocused(page);
+    }
     default:
-      return { kind: 'none' };
+      return {
+        kind: 'none',
+        page,
+      };
   }
 }
 
@@ -883,23 +898,28 @@ function openCollection(state: LoadedProfileState, set: AchievementSet): LoadedP
   };
 }
 
-const NO_SELECTION: ProfileSelection = { kind: 'none' };
-
 // 포인터는 가리킨 요약 항목을 넘겨 포커스 이동과 선택을 한 번에 한다.
-export function selectFocused(state: LoadedProfileState, target?: SummaryFocus): ProfileSelection {
+export function selectFocused(state: LoadedProfileState, target?: SummaryFocus): ProfileStep {
   if (state.nickname.kind !== 'idle' || state.featuredSave === 'saving') {
-    return NO_SELECTION;
+    return {
+      kind: 'none',
+      page: state,
+    };
   }
   if (state.view === 'summary') {
     const focus = target ?? state.summaryFocus;
     return {
-      kind: 'state',
-      state:
+      kind: 'select',
+      page:
         focus === 'nickname'
-          ? startNicknameEdit({
-              ...state,
-              summaryFocus: focus,
-            })
+          ? editNickname(
+              {
+                ...state,
+                summaryFocus: focus,
+              },
+              state.profile.nickname,
+              null,
+            )
           : openCollection(state, focus),
       // 클릭으로 다른 항목에 포커스가 옮겨질 때만 효과음을 낸다.
       hasMovedFocus: focus !== state.summaryFocus,
@@ -907,15 +927,20 @@ export function selectFocused(state: LoadedProfileState, target?: SummaryFocus):
   }
   switch (getFeaturedAction(state)) {
     case 'none':
-      return NO_SELECTION;
+      return {
+        kind: 'none',
+        page: state,
+      };
     case 'equip':
       return {
         kind: 'saveFeatured',
+        page: startFeaturedSave(state),
         id: state.collection.focusedId,
       };
     case 'unequip':
       return {
         kind: 'saveFeatured',
+        page: startFeaturedSave(state),
         id: null,
       };
   }
@@ -974,7 +999,7 @@ export function isFocusedFeatured(state: LoadedProfileState): boolean {
   return state.profile.featuredAchievement?.id === state.collection.focusedId;
 }
 
-export function closeCollection(state: LoadedProfileState): LoadedProfileState {
+function closeCollection(state: LoadedProfileState): LoadedProfileState {
   return state.view === 'summary'
     ? state
     : {
@@ -985,6 +1010,7 @@ export function closeCollection(state: LoadedProfileState): LoadedProfileState {
 
 export function createProfileScreen(page: ProfileState): ProfileScreenState {
   return {
+    kind: 'open',
     page,
     controls: 'closed',
     hover: null,
@@ -1245,10 +1271,6 @@ export function getDeletionButtonViews(screen: ProfileScreenState): {
   };
 }
 
-function startNicknameEdit(state: LoadedProfileState): LoadedProfileState {
-  return editNickname(state, state.profile.nickname, null);
-}
-
 function editNickname(
   state: LoadedProfileState,
   input: string,
@@ -1268,11 +1290,7 @@ function editNickname(
   };
 }
 
-function getNicknameInput(state: LoadedProfileState): string {
-  return state.nickname.kind === 'idle' ? state.profile.nickname : state.nickname.input;
-}
-
-export function cancelNicknameEdit(state: LoadedProfileState): LoadedProfileState {
+function cancelNicknameEdit(state: LoadedProfileState): LoadedProfileState {
   return state.nickname.kind === 'idle'
     ? state
     : {
@@ -1305,7 +1323,8 @@ export function failNicknameEdit(
   state: LoadedProfileState,
   error: NicknameChangeFailure,
 ): LoadedProfileState {
-  return editNickname(state, getNicknameInput(state), error);
+  const input = state.nickname.kind === 'idle' ? state.profile.nickname : state.nickname.input;
+  return editNickname(state, input, error);
 }
 
 export function saveNickname(state: LoadedProfileState, nickname: Nickname): LoadedProfileState {
@@ -1319,7 +1338,7 @@ export function saveNickname(state: LoadedProfileState, nickname: Nickname): Loa
   };
 }
 
-export function startFeaturedSave(state: LoadedProfileState): LoadedProfileState {
+function startFeaturedSave(state: LoadedProfileState): LoadedProfileState {
   return {
     ...state,
     featuredSave: 'saving',
@@ -1335,7 +1354,13 @@ export function saveFeatured(
     profile: {
       ...state.profile,
       featuredAchievement:
-        featuredId === null ? null : (findAchievement(state.profile.catalog, featuredId) ?? null),
+        featuredId === null
+          ? null
+          : requireDefined(
+              findAchievement(state.profile.catalog, featuredId),
+              'Unknown featured achievement',
+              featuredId,
+            ),
     },
     featuredSave: 'idle',
   };
@@ -1685,15 +1710,17 @@ export function getNicknameCountInput(state: LoadedProfileState): string | null 
   return state.nickname.kind === 'idle' ? null : state.nickname.input;
 }
 
+export function getFocusedStatus({ profile, collection }: LoadedProfileState): AchievementStatus {
+  return requireDefined(
+    profile.achievements.find(({ definition }) => definition.id === collection.focusedId),
+    'Missing achievement status',
+    collection.focusedId,
+  );
+}
+
 /** 황도 완성과 앨범은 지금 배정된 곡 수가 목표라, 곡이 하나도 없으면 진행도 대신 그 사실을 보인다. */
 export function getProgressDisplay(state: LoadedProfileState): AchievementProgress {
-  const { definition, current, target } = requireDefined(
-    state.profile.achievements.find(
-      ({ definition }) => definition.id === state.collection.focusedId,
-    ),
-    'Missing achievement status',
-    state.collection.focusedId,
-  );
+  const { definition, current, target } = getFocusedStatus(state);
   const { kind } = definition.rule;
   if ((kind === 'zodiacComplete' || kind === 'album') && target === 0) {
     return { kind: 'noAssignedSongs' };

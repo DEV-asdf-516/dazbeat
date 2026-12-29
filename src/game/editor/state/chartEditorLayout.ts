@@ -55,7 +55,6 @@ export interface EditorLayout {
     readonly playheadYPx: number;
   };
   readonly lanes: { readonly leftPx: number; readonly widthPx: number };
-  readonly gridLabelColumnPx: number;
   readonly tools: {
     readonly leftPx: number;
     readonly widthPx: number;
@@ -121,7 +120,6 @@ export function createEditorLayout(screenWidthPx: number, screenHeightPx: number
       leftPx: lanesLeftPx,
       widthPx: lanesWidthPx,
     },
-    gridLabelColumnPx: GRID_LABEL_COLUMN_PX,
     tools: {
       leftPx: laneColumnRightPx + COLUMN_GAP_PX,
       widthPx: TOOLS_WIDTH_PX,

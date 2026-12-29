@@ -18,7 +18,7 @@ const DEFAULT_NICKNAME_MAX_DIGITS = NICKNAME_MAX_LENGTH - DEFAULT_NICKNAME_PREFI
 const DEFAULT_NICKNAME_RANDOM_ATTEMPTS = 8;
 
 /** 빈 값은 대표 업적 해제라 null 이다. */
-export function loadFeaturedAchievement(
+function loadFeaturedAchievement(
   ctx: JsvmContext,
   userId: string,
   value: string,
@@ -39,7 +39,7 @@ export function loadFeaturedAchievement(
 }
 
 // 무작위 충돌 횟수가 아니라 자릿수 공간이 다 찼을 때만 자릿수를 늘린다(사용자 결정).
-export function pickDefaultNickname(
+function pickDefaultNickname(
   ctx: JsvmContext,
   randomInt: (maxExclusive: number) => number,
 ): string {

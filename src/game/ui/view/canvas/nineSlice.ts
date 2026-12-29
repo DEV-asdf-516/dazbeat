@@ -1,4 +1,5 @@
 import Phaser from 'phaser';
+import { requireSourceImage } from './sourceImage.js';
 
 interface AxisSlice {
   readonly sourcePx: number;
@@ -46,10 +47,7 @@ export function renderNineSliceCanvas(
   }
   camera.addToRenderList(src);
   const { frame, leftWidth, rightWidth, width, height } = src;
-  const image = frame.source.image;
-  if (image === null) {
-    throw new Error('NineSlice texture source has no image');
-  }
+  const image = requireSourceImage(frame.source);
   const topHeight = src.is3Slice ? 0 : src.topHeight;
   const bottomHeight = src.is3Slice ? 0 : src.bottomHeight;
   const { cutX, cutY, cutWidth, cutHeight } = frame;

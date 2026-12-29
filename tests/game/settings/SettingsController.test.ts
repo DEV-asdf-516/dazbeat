@@ -3,22 +3,27 @@ import { AccountRejoinBlockedError } from '../../../src/data/account.js';
 import type { AuthUser } from '../../../src/data/account.js';
 import { parseNickname } from '../../../src/data/nickname.js';
 import type { Language } from '../../../src/i18n/language.js';
+import { ko } from '../../../src/i18n/messages/ko.js';
+import { getControlsGuide } from '../../../src/game/app/controlsGuide.js';
 import { SettingsController } from '../../../src/game/settings/SettingsController.js';
 import type { SettingsRow } from '../../../src/game/settings/state/settingsAdjust.js';
 import {
   getKeyBoxButton,
   getMuteButton,
+  getRowValue,
   getShownSettings,
   getStepButton,
 } from '../../../src/game/settings/state/settingsEditorState.js';
 import type {
+  OpenLanePreviewView,
   SettingsButton,
   SettingsEditorState,
 } from '../../../src/game/settings/state/settingsEditorState.js';
 import { requireDefined } from '../../../src/invariant.js';
+import { readMenuAction } from '../../../src/game/ui/state/menuAction.js';
 import { DEFAULT_SETTINGS } from '../../../src/storage/settings.js';
 import type { Settings } from '../../../src/storage/settings.js';
-import type { SoundEffect } from '../../../src/game/ui/view/soundEffects.js';
+import type { SoundEffect } from '../../../src/game/ui/state/soundEffect.js';
 
 // 0: 배경음 볼륨, 1~2: 키 lane 0~1, 3: 언어, 4: 효과음 볼륨
 const ROWS: readonly SettingsRow[] = [
@@ -96,8 +101,10 @@ interface Harness {
   readonly events: Event[];
   readonly languageChanges: { readonly language: Language; readonly response: Pending<void> }[];
   readonly backgroundVolumes: Settings[];
+  readonly previewFrames: OpenLanePreviewView[];
   failSave(): void;
   leaveCount(): number;
+  calibrationOpenCount(): number;
   profileOpenCount(): number;
   signInCount(): number;
   accountRenderCount(): number;
@@ -109,7 +116,11 @@ interface Harness {
 
 function createHarness(
   signIn: () => Promise<AuthUser | null> = () => Promise.resolve(null),
+  rows: readonly SettingsRow[] = ROWS,
+  settings: Settings = DEFAULT_SETTINGS,
+  focusedRow: SettingsRow['kind'] | null = null,
 ): Harness {
+  const previewFrames: OpenLanePreviewView[] = [];
   let profileOpenCount = 0;
   let signInCount = 0;
   let accountRenderCount = 0;
@@ -118,6 +129,7 @@ function createHarness(
   const backgroundVolumes: Settings[] = [];
   let isSaveFailing = false;
   let leaveCount = 0;
+  let calibrationOpenCount = 0;
   const controller = new SettingsController(
     {
       save: {
@@ -161,16 +173,21 @@ function createHarness(
       leave: () => {
         leaveCount += 1;
       },
+      openCalibration: () => {
+        calibrationOpenCount += 1;
+      },
       openProfile: () => {
         profileOpenCount += 1;
       },
       renderAccount: () => {
         accountRenderCount += 1;
       },
+      animatePreview: (view) => previewFrames.push(view),
     },
-    ROWS,
-    DEFAULT_SETTINGS,
+    rows,
+    settings,
     'ko',
+    focusedRow,
   );
   controller.start();
   const renders = () =>
@@ -180,10 +197,12 @@ function createHarness(
     events,
     languageChanges,
     backgroundVolumes,
+    previewFrames,
     failSave: () => {
       isSaveFailing = true;
     },
     leaveCount: () => leaveCount,
+    calibrationOpenCount: () => calibrationOpenCount,
     profileOpenCount: () => profileOpenCount,
     signInCount: () => signInCount,
     accountRenderCount: () => accountRenderCount,
@@ -525,6 +544,52 @@ describe('SettingsController controls', () => {
     expect(harness.controller.handleControlsKey(ESCAPE_KEY)).toBe(true);
     expect(isOpen()).toBe(false);
   });
+
+  it('ignores a repeated H and blocks repeated keys while open', () => {
+    const harness = createHarness();
+    const isOpen = (): boolean => harness.lastRender().next.controls !== 'closed';
+
+    expect(
+      harness.controller.handleControlsKey({
+        ...H_KEY,
+        repeat: true,
+      }),
+    ).toBe(false);
+    expect(isOpen()).toBe(false);
+    harness.controller.handleControlsKey(H_KEY);
+    for (const key of [H_KEY, ESCAPE_KEY]) {
+      expect(
+        harness.controller.handleControlsKey({
+          ...key,
+          repeat: true,
+        }),
+      ).toBe(true);
+      expect(isOpen()).toBe(true);
+    }
+  });
+
+  it('lists the lane keys of the changed lane mode and key binding in lane order', () => {
+    const harness = createHarness(undefined, [
+      { kind: 'laneMode' },
+      {
+        kind: 'key',
+        lane: 0,
+      },
+    ]);
+    const getLaneKeys = () =>
+      getControlsGuide(ko.controls, harness.lastRender().next.settings).groups[0]?.rows[0]?.keys;
+    expect(getLaneKeys()).toEqual(['D', 'F', 'J', 'K']);
+
+    harness.controller.handleMenuKey('right');
+    harness.controller.handleMenuKey('down');
+    harness.controller.handleMenuKey('confirm');
+    harness.controller.captureKey({
+      code: 'Semicolon',
+      repeat: false,
+    });
+
+    expect(getLaneKeys()).toEqual(['Semicolon', 'F', 'SPACE', 'J', 'K']);
+  });
 });
 
 describe('SettingsController button pointer', () => {
@@ -545,6 +610,44 @@ describe('SettingsController button pointer', () => {
     harness.controller.pointerOver('inputOffsetHelp');
     harness.controller.pointerDown('inputOffsetHelp');
     harness.controller.pointerUp('inputOffsetHelp');
+
+    expect(harness.lastRender().next.settings).toBe(DEFAULT_SETTINGS);
+    expect(harness.lastRender().next.mode).toEqual({ kind: 'browsing' });
+    expect(harness.events.some((event) => event.kind === 'sound' || event.kind === 'save')).toBe(
+      false,
+    );
+    expect(harness.leaveCount()).toBe(0);
+  });
+
+  it('moves focus one row for each up or down key, repeated or not, and ignores page and end keys', () => {
+    const harness = createHarness();
+    const press = (code: string, isRepeat: boolean): void =>
+      harness.controller.handleMenuKey(
+        readMenuAction({
+          code,
+          repeat: isRepeat,
+        }),
+      );
+
+    press('ArrowDown', false);
+    press('KeyS', false);
+    press('ArrowDown', true);
+    press('KeyS', true);
+    expect(harness.lastRender().next.rowIndex).toBe(4);
+    press('ArrowUp', false);
+    press('KeyW', true);
+    expect(harness.lastRender().next.rowIndex).toBe(2);
+    harness.events.length = 0;
+    ['PageUp', 'PageDown', 'Home', 'End'].forEach((code) => press(code, false));
+    expect(harness.events).toEqual([]);
+  });
+
+  it('neither changes the settings nor plays a sound for the MV mode help', () => {
+    const harness = createHarness();
+
+    harness.controller.pointerOver('mvModeHelp');
+    harness.controller.pointerDown('mvModeHelp');
+    harness.controller.pointerUp('mvModeHelp');
 
     expect(harness.lastRender().next.settings).toBe(DEFAULT_SETTINGS);
     expect(harness.lastRender().next.mode).toEqual({ kind: 'browsing' });
@@ -808,7 +911,7 @@ describe('SettingsController sign-in failure', () => {
       harness.controller.pointRow(SPEED_UNIT_INDEX);
       harness.events.length = 0;
 
-      harness.controller.handleMenuKey('left');
+      harness.controller.handleMenuKey('right');
 
       expect(lastSettings(harness).scrollSpeedUnit).toBe('pixel');
       expect(harness.events).toContainEqual({
@@ -817,11 +920,11 @@ describe('SettingsController sign-in failure', () => {
       });
       harness.events.length = 0;
 
-      harness.controller.handleMenuKey('left');
+      harness.controller.handleMenuKey('right');
 
       expect(harness.events).toEqual([]);
 
-      harness.controller.handleMenuKey('right');
+      harness.controller.handleMenuKey('left');
 
       expect(lastSettings(harness).scrollSpeedUnit).toBe('multiplier');
       expect(lastSettings(harness).scrollSpeedPxPerSecond).toBe(
@@ -934,12 +1037,275 @@ describe('SettingsController sign-in failure', () => {
     it('returns to the multiplier unit on reset', () => {
       const harness = createHarness();
       harness.controller.pointRow(SPEED_UNIT_INDEX);
-      harness.controller.handleMenuKey('left');
+      harness.controller.handleMenuKey('right');
       click(harness, 'resetEntry');
 
       click(harness, 'resetAccept');
 
       expect(lastSettings(harness).scrollSpeedUnit).toBe('multiplier');
     });
+  });
+});
+
+describe('SettingsController lane preview', () => {
+  const previewRows: readonly SettingsRow[] = [
+    { kind: 'scrollSpeed' },
+    { kind: 'inputOffset' },
+    { kind: 'scrollSpeedUnit' },
+    {
+      kind: 'volume',
+      field: 'backgroundVolume',
+    },
+  ];
+  const speedRow = 0;
+  const offsetRow = 1;
+  const pixelSettings: Settings = {
+    ...DEFAULT_SETTINGS,
+    scrollSpeedUnit: 'pixel',
+  };
+
+  function previewOf(harness: Harness): SettingsEditorState['preview'] {
+    return harness.lastRender().next.preview;
+  }
+
+  function openSpeedPreview(): Harness {
+    const harness = createHarness(undefined, previewRows);
+    harness.controller.handleMenuKey('right');
+    expect(previewOf(harness)).toMatchObject({
+      kind: 'open',
+      row: 'scrollSpeed',
+    });
+    return harness;
+  }
+
+  it.each([
+    ['multiplier', DEFAULT_SETTINGS, 'x1.7'],
+    ['pixel', pixelSettings, '850px/s'],
+  ])('opens the speed preview on a key adjust in the %s unit', (_unit, settings, value) => {
+    const harness = createHarness(undefined, previewRows, settings);
+
+    harness.controller.handleMenuKey('right');
+
+    expect(previewOf(harness)).toMatchObject({
+      kind: 'open',
+      row: 'scrollSpeed',
+    });
+    expect(getRowValue(harness.lastRender().next, speedRow)).toBe(value);
+  });
+
+  it('opens the offset preview for the offset row and replaces the speed preview', () => {
+    const harness = openSpeedPreview();
+
+    click(harness, getStepButton(offsetRow, 'next'));
+
+    expect(previewOf(harness)).toMatchObject({
+      kind: 'open',
+      row: 'inputOffset',
+    });
+  });
+
+  it('neither opens nor closes the preview on a clamped key adjust', () => {
+    const harness = createHarness(undefined, previewRows);
+    harness.controller.pressSpeedSlider(speedRow, 1);
+    harness.controller.releaseSpeedSlider();
+    harness.controller.pressAroundPreview(true);
+    harness.controller.releaseAroundPreview(true);
+
+    harness.controller.handleMenuKey('right');
+    expect(previewOf(harness)).toEqual({ kind: 'closed' });
+
+    harness.controller.handleMenuKey('left');
+    harness.controller.handleMenuKey('right');
+    harness.controller.handleMenuKey('right');
+    expect(previewOf(harness).kind).toBe('open');
+  });
+
+  it('opens on a slider press at the saved speed and reopens after an outside click', () => {
+    const harness = createHarness(undefined, previewRows);
+
+    for (let press = 0; press < 2; press += 1) {
+      harness.controller.pressSpeedSlider(speedRow, DEFAULT_SPEED_PROGRESS);
+      harness.controller.releaseSpeedSlider();
+      expect(previewOf(harness)).toMatchObject({
+        kind: 'open',
+        row: 'scrollSpeed',
+      });
+      expect(harness.lastRender().next.settings).toEqual(DEFAULT_SETTINGS);
+
+      harness.controller.pressAroundPreview(true);
+      harness.controller.releaseAroundPreview(true);
+      expect(previewOf(harness)).toEqual({ kind: 'closed' });
+    }
+  });
+
+  it.each([
+    ['scrollSpeed', speedRow],
+    ['inputOffset', offsetRow],
+  ] as const)('opens and reopens the %s preview on a row click at the same value', (row, index) => {
+    const harness = createHarness(undefined, previewRows);
+
+    for (let press = 0; press < 2; press += 1) {
+      harness.controller.pointRow(index);
+      expect(previewOf(harness)).toMatchObject({
+        kind: 'open',
+        row,
+      });
+
+      harness.controller.pressAroundPreview(true);
+      harness.controller.releaseAroundPreview(true);
+      expect(previewOf(harness)).toEqual({ kind: 'closed' });
+    }
+  });
+
+  it('closes the preview on a click on a row without one', () => {
+    const harness = openSpeedPreview();
+
+    harness.controller.pointRow(2);
+
+    expect(previewOf(harness)).toEqual({ kind: 'closed' });
+  });
+
+  it('opens on a drag, shows the dragged speed before release and stays open after an off-row release', () => {
+    const harness = createHarness(undefined, previewRows);
+    harness.controller.pressSpeedSlider(speedRow, DEFAULT_SPEED_PROGRESS);
+
+    harness.controller.dragSpeedSlider(1);
+
+    const dragged = harness.lastRender().next;
+    expect(dragged.preview).toMatchObject({
+      kind: 'open',
+      row: 'scrollSpeed',
+    });
+    expect(dragged.settings.scrollSpeedPxPerSecond).toBe(DEFAULT_SETTINGS.scrollSpeedPxPerSecond);
+    expect(getRowValue(dragged, speedRow)).toBe('x4.0');
+    harness.controller.animatePreview(1000);
+    expect(harness.previewFrames.at(-1)).toEqual({
+      kind: 'speed',
+      pxPerSecond: 2000,
+    });
+
+    harness.controller.releaseSpeedSlider();
+
+    expect(previewOf(harness).kind).toBe('open');
+  });
+
+  it('opens on a slider press at another value', () => {
+    const harness = createHarness(undefined, previewRows);
+
+    harness.controller.pressSpeedSlider(speedRow, 1);
+
+    expect(previewOf(harness).kind).toBe('open');
+  });
+
+  it('closes on an outside click', () => {
+    const harness = openSpeedPreview();
+
+    harness.controller.pressAroundPreview(true);
+    harness.controller.releaseAroundPreview(true);
+
+    expect(previewOf(harness)).toEqual({ kind: 'closed' });
+  });
+
+  it.each(['down', 'up'] as const)('closes when %s moves the selection', (action) => {
+    const harness = openSpeedPreview();
+
+    harness.controller.handleMenuKey(action);
+
+    expect(previewOf(harness)).toEqual({ kind: 'closed' });
+  });
+
+  it('stays open for a click on its row and with no time limit', () => {
+    const harness = openSpeedPreview();
+
+    harness.controller.pointRow(speedRow);
+    for (let nowMs = 0; nowMs <= 60000; nowMs += 1000) {
+      harness.controller.animatePreview(nowMs);
+    }
+
+    expect(previewOf(harness).kind).toBe('open');
+    expect(harness.previewFrames).toHaveLength(61);
+  });
+
+  it.each(['inputOffsetHelp', 'mvModeHelp', 'systemHelp'] as const)(
+    'stays open while the %s tip is hovered and after it ends',
+    (button) => {
+      const harness = openSpeedPreview();
+
+      harness.controller.pointerOver(button);
+      expect(previewOf(harness).kind).toBe('open');
+      harness.controller.pointerOut(button);
+
+      expect(previewOf(harness)).toMatchObject({
+        kind: 'open',
+        row: 'scrollSpeed',
+      });
+    },
+  );
+
+  it('stays open on the same row after the controls panel opens and closes by its key', () => {
+    const harness = openSpeedPreview();
+
+    harness.controller.handleControlsKey(H_KEY);
+    harness.controller.handleControlsKey(H_KEY);
+
+    expect(previewOf(harness)).toMatchObject({
+      kind: 'open',
+      row: 'scrollSpeed',
+    });
+    expect(harness.lastRender().next.rowIndex).toBe(speedRow);
+  });
+
+  it('closes when the controls panel close button is clicked, reported as an outside click', () => {
+    const harness = openSpeedPreview();
+    harness.controller.handleControlsKey(H_KEY);
+
+    click(harness, 'controlsClose');
+    harness.controller.pressAroundPreview(true);
+    harness.controller.releaseAroundPreview(true);
+
+    expect(previewOf(harness)).toEqual({ kind: 'closed' });
+  });
+
+  it('animates nothing while closed', () => {
+    const harness = createHarness(undefined, previewRows);
+
+    harness.controller.animatePreview(1000);
+
+    expect(harness.previewFrames).toEqual([]);
+  });
+});
+
+const CALIBRATION_ROWS: readonly SettingsRow[] = [{ kind: 'language' }, { kind: 'calibrate' }];
+const CALIBRATE_INDEX = 1;
+
+describe('SettingsController calibration entry', () => {
+  it('opens the calibration from Enter on CALIBRATE and from its click', () => {
+    const byKey = createHarness(undefined, CALIBRATION_ROWS);
+    byKey.controller.handleMenuKey('down');
+    expect(byKey.calibrationOpenCount()).toBe(0);
+    byKey.controller.handleMenuKey('confirm');
+    expect(byKey.calibrationOpenCount()).toBe(1);
+
+    const byClick = createHarness(undefined, CALIBRATION_ROWS);
+    byClick.controller.pointRow(CALIBRATE_INDEX);
+    expect(byClick.calibrationOpenCount()).toBe(1);
+    expect(byClick.clickSoundCount()).toBe(1);
+  });
+
+  it('changes nothing on left or right while CALIBRATE is focused', () => {
+    const harness = createHarness(undefined, CALIBRATION_ROWS);
+    harness.controller.handleMenuKey('down');
+    const renderCount = harness.renders().length;
+
+    harness.controller.handleMenuKey('left');
+    harness.controller.handleMenuKey('right');
+
+    expect(harness.renders()).toHaveLength(renderCount);
+  });
+
+  it('starts on CALIBRATE when coming back from the calibration', () => {
+    const harness = createHarness(undefined, CALIBRATION_ROWS, DEFAULT_SETTINGS, 'calibrate');
+
+    expect(harness.lastRender().next.rowIndex).toBe(CALIBRATE_INDEX);
   });
 });

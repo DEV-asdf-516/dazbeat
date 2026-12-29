@@ -31,8 +31,8 @@ export function parseOneOf<T>(values: readonly T[], message: string, value: unkn
 }
 
 // PocketBase 는 날짜를 공백으로 가른 UTC 문자열로 저장한다.
-export function formatDbDate(timeMs: number): string {
-  return new Date(timeMs).toISOString().replace('T', ' ');
+export function formatDbDate(atMs: number): string {
+  return new Date(atMs).toISOString().replace('T', ' ');
 }
 
 export function parseDbDate(value: string): number {

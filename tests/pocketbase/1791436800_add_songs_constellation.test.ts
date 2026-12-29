@@ -134,7 +134,7 @@ async function loadMigration(): Promise<{ up: MigrationStep; down: MigrationStep
     migrate(up: MigrationStep, down: MigrationStep) {
       steps.push(up, down);
     },
-    SelectField: function SelectField(this: FakeField, options: Record<string, unknown>) {
+    SelectField: function (this: FakeField, options: Record<string, unknown>) {
       this.name = String(options.name);
       this.options = options;
     },

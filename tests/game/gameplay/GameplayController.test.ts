@@ -6,17 +6,21 @@ import type {
   RankingSession,
   RankingSubmission,
 } from '../../../src/data/playSession.js';
+import { parsePlaySubmission } from '../../../src/data/playSubmission.js';
 import type { PlaySubmission } from '../../../src/data/playSubmission.js';
 import { ALL_SONGS_QUERY } from '../../../src/data/songs.js';
 import type { ChartRef, Song } from '../../../src/data/songs.js';
 import { SongFeed } from '../../../src/game/app/SongFeed.js';
 import { GameplayController } from '../../../src/game/gameplay/GameplayController.js';
 import type { GameplayFrame } from '../../../src/game/gameplay/state/gameplayHud.js';
-import { getFrame } from '../../../src/game/gameplay/state/gameplayScreen.js';
 import {
-  ACTIVATION_FALL_PER_MS,
-  ACTIVATION_RISE_PER_MS,
-} from '../../../src/game/gameplay/state/worldActivation.js';
+  getChangedGameplayRegions,
+  getFrame,
+  getLoadError,
+} from '../../../src/game/gameplay/state/gameplayScreen.js';
+import type { GameplayScreenState } from '../../../src/game/gameplay/state/gameplayScreen.js';
+import { getEnteredNoteRange } from '../../../src/game/gameplay/state/gameplayHud.js';
+import { getLoadErrorText } from '../../../src/game/gameplay/state/gameplayStatus.js';
 import type {
   GameplayButtons,
   GameplayLoadError,
@@ -30,11 +34,13 @@ import type {
   SceneRequest,
 } from '../../../src/game/app/sceneRoutes.js';
 import { requireDefined } from '../../../src/invariant.js';
+import { calculateAccuracy } from '../../../src/rhythm/accuracy.js';
+import { replayGameplay } from '../../../src/rhythm/replay.js';
 import type { Chart, Difficulty, GameplayResult, LaneCount } from '../../../src/rhythm/types.js';
 import { DEFAULT_SETTINGS } from '../../../src/storage/settings.js';
 import type { Settings } from '../../../src/storage/settings.js';
 import { msToSec, secToMs } from '../../../src/time.js';
-import type { SoundEffect } from '../../../src/game/ui/view/soundEffects.js';
+import type { SoundEffect } from '../../../src/game/ui/state/soundEffect.js';
 
 const song: Song = {
   id: 'test-song',
@@ -237,6 +243,10 @@ interface Harness {
     readonly previous: GameplayStatus | null;
     readonly next: GameplayStatus;
   }[];
+  readonly renders: {
+    readonly previous: GameplayScreenState | null;
+    readonly next: GameplayScreenState;
+  }[];
   readonly buttonRenders: {
     readonly previous: GameplayButtons | null;
     readonly next: GameplayButtons;
@@ -290,6 +300,7 @@ function createHarness(
     songTimes: [],
     frames: [],
     statuses: [],
+    renders: [],
     buttonRenders: [],
     enteredUntilMs: Number.NEGATIVE_INFINITY,
     ranking: {
@@ -396,22 +407,24 @@ function createHarness(
     {
       // 그린 state 에서 바뀐 부분을 화면 동작 이름으로 남긴다. 오류는 안내·확인 창 정리를 함께 그린다.
       render: (previous, next) => {
+        harness.renders.push({
+          previous,
+          next,
+        });
         if (previous?.buttons !== next.buttons) {
           harness.buttonRenders.push({
             previous: previous?.buttons ?? null,
             next: next.buttons,
           });
         }
-        if (next.loadError !== null && previous?.loadError !== next.loadError) {
-          record('showLoadError', next.loadError);
+        const loadError = getLoadError(next);
+        if (loadError !== null && (previous === null || getLoadError(previous) !== loadError)) {
+          record('showLoadError', loadError);
           return;
         }
         const isQuitConfirmChanged =
-          previous !== null &&
-          (previous.buttons.isQuitConfirmOpen !== next.buttons.isQuitConfirmOpen ||
-            (next.buttons.isQuitConfirmOpen &&
-              previous.quitConfirmReason !== next.quitConfirmReason));
-        if (isQuitConfirmChanged && !next.buttons.isQuitConfirmOpen) {
+          previous !== null && previous.buttons.quitConfirm !== next.buttons.quitConfirm;
+        if (isQuitConfirmChanged && next.buttons.quitConfirm.kind === 'closed') {
           record('closeQuitConfirm');
         }
         if (previous?.status !== next.status) {
@@ -427,8 +440,8 @@ function createHarness(
         if (previous !== null && previous.mvMode !== next.mvMode) {
           record('showMvMode', next.mvMode);
         }
-        if (isQuitConfirmChanged && next.buttons.isQuitConfirmOpen) {
-          record('openQuitConfirm', next.quitConfirmReason);
+        if (isQuitConfirmChanged && next.buttons.quitConfirm.kind === 'open') {
+          record('openQuitConfirm', next.buttons.quitConfirm.reason);
         }
         const nextFrame = getFrame(next);
         const previousFrame = previous === null ? null : getFrame(previous);
@@ -912,6 +925,22 @@ describe('GameplayController player errors', () => {
       code: 150,
     };
     expect(harness.screenCalls).toEqual([['showLoadError', error]]);
+  });
+
+  it.each([
+    ['embeddingNotAllowed', 150, true],
+    ['videoNotFound', 100, false],
+  ] as const)('shows a hint for %s (%i): %s', async (errorKind, code, hasHint) => {
+    const harness = createHarness();
+    await startRequested(harness);
+
+    getHandlers(harness).onError(errorKind, code);
+
+    const error = requireDefined(
+      getLoadError(requireDefined(harness.renders.at(-1), 'nothing rendered').next) ?? undefined,
+      'no load error',
+    );
+    expect(getLoadErrorText(error).hasHint).toBe(hasHint);
   });
 
   it('ignores player errors in the error phase', async () => {
@@ -2171,6 +2200,22 @@ describe('GameplayController frames', () => {
     harness.controller.tick();
 
     expect(counts().slice(-4)).toEqual([0, 3, 6, 6]);
+    expect(
+      harness.frames.slice(-3).map(({ previous, next }) => getEnteredNoteRange(previous, next)),
+    ).toEqual([
+      {
+        fromIndex: 0,
+        toIndex: 3,
+      },
+      {
+        fromIndex: 3,
+        toIndex: 6,
+      },
+      {
+        fromIndex: 6,
+        toIndex: 6,
+      },
+    ]);
   });
 });
 
@@ -2216,7 +2261,7 @@ describe('GameplayController button pointer', () => {
         previous: null,
         next: {
           hover: null,
-          isQuitConfirmOpen: false,
+          quitConfirm: { kind: 'closed' },
         },
       },
     ]);
@@ -2271,7 +2316,7 @@ describe('GameplayController button pointer', () => {
     harness.controller.pointerDown('quitCancel');
     harness.controller.pointerUp('quitCancel');
     expect(harness.screenCalls[0]).toEqual(['closeQuitConfirm']);
-    expect(lastButtons(harness).isQuitConfirmOpen).toBe(false);
+    expect(lastButtons(harness).quitConfirm.kind).toBe('closed');
 
     harness.controller.keyDown('Escape', false, harness.nowMs);
     resetCalls(harness);
@@ -2290,7 +2335,7 @@ describe('GameplayController button pointer', () => {
 
     expect(lastButtons(harness)).toEqual({
       hover: null,
-      isQuitConfirmOpen: false,
+      quitConfirm: { kind: 'closed' },
     });
   });
 });
@@ -2340,7 +2385,7 @@ describe('GameplayController world activation', () => {
       const frame = tickEvery(harness, 4000, 200, intervalMs);
 
       expect(frame.songTimeMs).toBeCloseTo(4200);
-      expect(frame.activation.level).toBeCloseTo(before + ACTIVATION_RISE_PER_MS * 200);
+      expect(frame.activation.level).toBeCloseTo(before + 0.1);
     },
   );
 
@@ -2355,9 +2400,7 @@ describe('GameplayController world activation', () => {
       const frame = tickEvery(harness, 7200, 200, intervalMs);
 
       expect(frame.activation.level).toBeGreaterThan(0);
-      expect(frame.activation.level).toBeCloseTo(
-        missed.activation.level - ACTIVATION_FALL_PER_MS * 200,
-      );
+      expect(frame.activation.level).toBeCloseTo(missed.activation.level - 0.04);
     },
   );
 
@@ -2367,10 +2410,8 @@ describe('GameplayController world activation', () => {
     const afterExactGap = tickAt(harness, 4250);
     const afterLongGap = tickAt(harness, 5250);
 
-    expect(afterExactGap.activation.level).toBeCloseTo(ACTIVATION_RISE_PER_MS * 250);
-    expect(afterLongGap.activation.level).toBeCloseTo(
-      afterExactGap.activation.level + ACTIVATION_RISE_PER_MS * 100,
-    );
+    expect(afterExactGap.activation.level).toBeCloseTo(0.125);
+    expect(afterLongGap.activation.level).toBeCloseTo(afterExactGap.activation.level + 0.05);
   });
 
   it('keeps the level when the song time goes back', async () => {
@@ -2399,5 +2440,353 @@ describe('GameplayController world activation', () => {
     const reached = harness.frames.map(({ next }) => next.activation.hasReachedFull);
     expect(reached.slice(reachedAt)).toEqual([true, false, false]);
     expect(reached.slice(0, reachedAt)).not.toContain(true);
+  });
+});
+
+describe('GameplayController input offset', () => {
+  const offsetChart: Chart = {
+    ...chart,
+    notes: [
+      {
+        type: 'tap',
+        timeMs: 4000,
+        lane: 0,
+      },
+      {
+        type: 'tap',
+        timeMs: 5000,
+        lane: 1,
+      },
+    ],
+  };
+  const pressPlaybackMs = 4062.5;
+  const releasePlaybackMs = 4125;
+  const missedNoteMissMs = 5000 + 130;
+  const offsetCases = [
+    {
+      inputOffsetMs: 40,
+      judgment: 'bad',
+      maxCombo: 0,
+    },
+    {
+      inputOffsetMs: 0,
+      judgment: 'great',
+      maxCombo: 1,
+    },
+    {
+      inputOffsetMs: -40,
+      judgment: 'perfect',
+      maxCombo: 1,
+    },
+  ] as const;
+
+  function moveToPlayback(harness: Harness, playbackMs: number): void {
+    harness.nowMs = harness.clockOriginMs + playbackMs;
+  }
+
+  it.each(offsetCases)(
+    'starts the pre-roll where the first note enters with input offset $inputOffsetMs',
+    async ({ inputOffsetMs }) => {
+      const harness = createHarness(STANDARD_ORIGIN, offsetChart, {
+        ...SETTINGS,
+        inputOffsetMs,
+      });
+      harness.approachMs = 6500;
+      await startCountdown(harness, 4000 - 6500 - inputOffsetMs);
+      resetCalls(harness);
+
+      harness.controller.tick();
+
+      expect(harness.songTimes).toEqual([4000 - 6500]);
+    },
+  );
+
+  it.each(offsetCases)(
+    'judges, draws and leaves at playback + input offset $inputOffsetMs',
+    async ({ inputOffsetMs, judgment }) => {
+      const harness = createHarness(EDITOR_ORIGIN, offsetChart, {
+        ...SETTINGS,
+        inputOffsetMs,
+      });
+      await startVideo(harness);
+      moveToPlayback(harness, song.gameStartMs);
+      harness.controller.tick();
+      moveToPlayback(harness, pressPlaybackMs);
+      resetCalls(harness);
+      harness.songTimes.length = 0;
+
+      harness.controller.tick();
+      harness.controller.keyDown('KeyD', false, harness.nowMs);
+      harness.controller.keyDown('Escape', false, harness.nowMs);
+
+      expect(harness.songTimes).toEqual([pressPlaybackMs + inputOffsetMs]);
+      expect(harness.screenCalls).toMatchObject([
+        ['drawFrame'],
+        ['pressLane', 0],
+        [
+          'showJudgments',
+          [
+            {
+              noteIndex: 0,
+              judgment,
+            },
+          ],
+        ],
+        [
+          'leave',
+          {
+            key: 'chartEditor',
+            data: { resumeTimeMs: pressPlaybackMs + inputOffsetMs },
+          },
+        ],
+      ]);
+    },
+  );
+
+  it.each(offsetCases)(
+    'misses, scores and submits a full run on the judgment clock with input offset $inputOffsetMs',
+    async ({ inputOffsetMs, judgment, maxCombo }) => {
+      const harness = createHarness(STANDARD_ORIGIN, offsetChart, {
+        ...SETTINGS,
+        inputOffsetMs,
+      });
+      await startVideo(harness);
+      moveToPlayback(harness, pressPlaybackMs);
+      harness.controller.tick();
+      harness.controller.keyDown('KeyD', false, harness.nowMs);
+      moveToPlayback(harness, releasePlaybackMs);
+      harness.controller.tick();
+      harness.controller.keyUp('KeyD', harness.nowMs);
+      resetCalls(harness);
+
+      moveToPlayback(harness, missedNoteMissMs - 1 - inputOffsetMs);
+      harness.controller.tick();
+      expect(harness.screenCalls).toEqual([['drawFrame']]);
+
+      moveToPlayback(harness, missedNoteMissMs + 1 - inputOffsetMs);
+      harness.controller.tick();
+      expect(harness.screenCalls).toEqual([
+        ['drawFrame'],
+        [
+          'showJudgments',
+          [
+            expect.objectContaining({
+              noteIndex: 1,
+              judgment: 'miss',
+            }),
+          ],
+        ],
+        ['drawFrame'],
+      ]);
+
+      moveClock(harness, 10);
+      harness.controller.tick();
+      runEffectDone(harness);
+
+      const { submission } = requireDefined(harness.submissions[0], 'run was not submitted');
+      expect(submission).toEqual({
+        inputOffsetMs,
+        events: [
+          {
+            lane: 0,
+            kind: 'press',
+            songTimeMs: pressPlaybackMs + inputOffsetMs,
+          },
+          {
+            lane: 0,
+            kind: 'release',
+            songTimeMs: releasePlaybackMs + inputOffsetMs,
+          },
+        ],
+      });
+      expect(parsePlaySubmission(submission, song, offsetChart)).toEqual(submission);
+      const shown = requireDefined(harness.shownResults[0], 'result was not shown').result;
+      expect(shown).toMatchObject({
+        outcome: 'finished',
+        maxCombo,
+        counts: {
+          [judgment]: 1,
+          miss: 1,
+        },
+      });
+      expect(replayGameplay(offsetChart, submission.events).result).toEqual(shown);
+    },
+  );
+});
+
+describe('GameplayController accuracy', () => {
+  const noCounts = {
+    perfect: 0,
+    great: 0,
+    good: 0,
+    bad: 0,
+    miss: 0,
+  };
+  const accuracyChart: Chart = {
+    ...chart,
+    notes: [
+      {
+        type: 'tap',
+        timeMs: 4000,
+        lane: 0,
+      },
+      {
+        type: 'tap',
+        timeMs: 5000,
+        lane: 1,
+      },
+    ],
+  };
+  const badPressChart: Chart = {
+    ...chart,
+    notes: [
+      ...Array.from({ length: 19 }, (_, index) => ({
+        type: 'tap' as const,
+        timeMs: 4000 + index * 10,
+        lane: 0 as const,
+      })),
+      ...[6000, 6500, 7000].map((timeMs) => ({
+        type: 'tap' as const,
+        timeMs,
+        lane: 1 as const,
+      })),
+    ],
+  };
+  const badPressLateMs = 110;
+
+  function lastRender(harness: Harness): {
+    readonly previous: GameplayScreenState | null;
+    readonly next: GameplayScreenState;
+  } {
+    return requireDefined(harness.renders.at(-1), 'nothing was rendered');
+  }
+
+  function lastFrame(harness: Harness): GameplayFrame {
+    return requireDefined(getFrame(lastRender(harness).next) ?? undefined, 'no frame rendered');
+  }
+
+  function tickAt(harness: Harness, playbackMs: number): void {
+    harness.nowMs = harness.clockOriginMs + playbackMs;
+    harness.controller.tick();
+  }
+
+  function shownAccuracy(harness: Harness): number {
+    return requireDefined(harness.shownResults[0], 'result was not shown').result.accuracy;
+  }
+
+  function expectAccuracyRedrawn(harness: Harness): void {
+    const { previous, next } = lastRender(harness);
+    expect(getChangedGameplayRegions(previous, next)).toContain('accuracy');
+  }
+
+  it('redraws the counts after each judgment and ends on the result accuracy', async () => {
+    const harness = createHarness(STANDARD_ORIGIN, accuracyChart);
+    await startVideo(harness);
+    tickAt(harness, 4000);
+    harness.controller.keyDown('KeyD', false, harness.nowMs);
+
+    tickAt(harness, 4100);
+    const hitCounts = {
+      ...noCounts,
+      perfect: 1,
+    };
+    expect(lastFrame(harness).state.counts).toEqual(hitCounts);
+    expectAccuracyRedrawn(harness);
+    expect(calculateAccuracy(lastFrame(harness).state.counts)).toBe(1);
+
+    tickAt(harness, 5200);
+    const missCounts = {
+      ...hitCounts,
+      miss: 1,
+    };
+    expect(lastFrame(harness).state.counts).toEqual(missCounts);
+    expectAccuracyRedrawn(harness);
+    expect(calculateAccuracy(lastFrame(harness).state.counts)).toBe(calculateAccuracy(missCounts));
+
+    moveClock(harness, 10);
+    harness.controller.tick();
+    runEffectDone(harness);
+
+    expect(calculateAccuracy(lastFrame(harness).state.counts)).toBe(shownAccuracy(harness));
+  });
+
+  it('shows the result accuracy when a tick fails after earlier misses were drawn', async () => {
+    const harness = createHarness(STANDARD_ORIGIN, FAIL_CHART);
+    await startVideo(harness);
+    tickAt(harness, 4200);
+    const beforeFatal = lastFrame(harness);
+    expect(beforeFatal.state.counts.miss).toBe(7);
+
+    tickAt(harness, 5000);
+    runEffectDone(harness);
+
+    const final = lastFrame(harness);
+    expect(lastRender(harness).next.kind).toBe('ending');
+    expect(final.state.counts).toEqual({
+      ...noCounts,
+      miss: 20,
+    });
+    expectAccuracyRedrawn(harness);
+    expect(calculateAccuracy(final.state.counts)).toBe(shownAccuracy(harness));
+    expect(final.state.score).toBe(beforeFatal.state.score);
+    expect(final.state.combo).toBe(beforeFatal.state.combo);
+    expect(final.state.hp).toBe(beforeFatal.state.hp);
+    expect(final.songTimeMs).toBe(beforeFatal.songTimeMs);
+  });
+
+  it('shows the result accuracy when a BAD press between ticks fails the run', async () => {
+    const harness = createHarness(STANDARD_ORIGIN, badPressChart);
+    await startVideo(harness);
+    tickAt(harness, 5000);
+    for (const noteTimeMs of [6000, 6500]) {
+      harness.nowMs = harness.clockOriginMs + noteTimeMs + badPressLateMs;
+      harness.controller.keyDown('KeyF', false, harness.nowMs);
+      harness.controller.keyUp('KeyF', harness.nowMs);
+      tickAt(harness, noteTimeMs + 200);
+    }
+    const beforeFatal = lastFrame(harness);
+    expect(beforeFatal.state.counts).toEqual({
+      ...noCounts,
+      bad: 2,
+      miss: 19,
+    });
+    resetCalls(harness);
+
+    harness.nowMs = harness.clockOriginMs + 7000 + badPressLateMs;
+    harness.controller.keyDown('KeyF', false, harness.nowMs);
+    expect(harness.screenCalls.map(([name]) => name)).toEqual([
+      'pressLane',
+      'showJudgments',
+      'playFailure',
+    ]);
+    runEffectDone(harness);
+
+    const final = lastFrame(harness);
+    expect(final.state.counts).toEqual({
+      ...noCounts,
+      bad: 3,
+      miss: 19,
+    });
+    expectAccuracyRedrawn(harness);
+    expect(calculateAccuracy(final.state.counts)).toBe(shownAccuracy(harness));
+    expect(final.state.score).toBe(beforeFatal.state.score);
+    expect(final.state.combo).toBe(beforeFatal.state.combo);
+    expect(final.state.hp).toBe(beforeFatal.state.hp);
+    expect(final.songTimeMs).toBe(beforeFatal.songTimeMs);
+  });
+
+  it('renders the counts of the same misses in practice without failing', async () => {
+    const harness = createHarness(PRACTICE_ORIGIN, FAIL_CHART);
+    await startVideo(harness);
+    tickAt(harness, 5000);
+
+    expect(lastRender(harness).next.kind).toBe('playing');
+    expect(lastFrame(harness).state.counts).toEqual({
+      ...noCounts,
+      miss: 20,
+    });
+    expect(
+      getChangedGameplayRegions(lastRender(harness).previous, lastRender(harness).next),
+    ).toEqual(expect.arrayContaining(['accuracy', 'missCount']));
   });
 });

@@ -41,7 +41,6 @@ import {
   readAccountDeletionKey,
   readProfileConfirm,
   releaseProfileButton,
-  retryRankings,
   markRankingsSlow,
   saveFeatured,
   saveNickname,
@@ -51,7 +50,7 @@ import {
   selectSummaryTab,
   setHover,
   startAccountDeletion,
-  startFeaturedSave,
+  LOADING_PAGE,
   submitNicknameInput,
   switchSet,
   toLoadFailurePage,
@@ -61,6 +60,7 @@ import {
   withPage,
 } from './state/profileState.js';
 import type {
+  ProfileStep,
   FocusDirection,
   LoadedProfileState,
   ProfileButton,
@@ -70,7 +70,7 @@ import type {
   SummaryFocus,
   SummaryTab,
 } from './state/profileState.js';
-import type { SoundEffect } from '../ui/view/soundEffects.js';
+import type { SoundEffect } from '../ui/state/soundEffect.js';
 import type { ListDirection } from '../../range.js';
 
 export interface ProfilePorts {
@@ -98,12 +98,19 @@ const NICKNAME_CHECK_DELAY_MS = 300;
 const RANKINGS_SLOW_DELAY_MS = 300;
 
 const GUEST_PAGE: ProfileState = { kind: 'guest' };
-const LOADING_PAGE: ProfileState = { kind: 'loading' };
 
 // 시작 전에는 그린 것이 없어 첫 render 의 직전 state 가 없다.
 // 닫힌 뒤에는 입력과 늦은 결과를 받지 않는다.
 type ControllerState =
   { readonly kind: 'unstarted' } | ProfileScreenState | { readonly kind: 'closed' };
+
+type LoadedScreenState =
+  | {
+      readonly kind: 'loaded';
+      readonly screen: ProfileScreenState;
+      readonly page: LoadedProfileState;
+    }
+  | { readonly kind: 'notLoaded' };
 
 export class ProfileController {
   private state: ControllerState = { kind: 'unstarted' };
@@ -133,62 +140,28 @@ export class ProfileController {
   }
 
   confirm(): void {
-    const screen = this.open;
-    if (screen === null) {
+    const screen = this.state;
+    if (screen.kind !== 'open') {
       return;
     }
     const confirm = readProfileConfirm(screen.page);
-    switch (confirm.kind) {
-      case 'none':
-        return;
-      case 'retryLoad':
-        this.apply(withPage(screen, LOADING_PAGE));
-        this.load();
-        return;
-      case 'retryRankings': {
-        const retrying = retryRankings(confirm.state);
-        this.apply(withPage(screen, retrying));
-        this.loadRankings(retrying);
-        return;
-      }
-      case 'select': {
-        const { page } = screen;
-        if (page.kind !== 'loaded') {
-          return;
-        }
-        const selection = selectFocused(page);
-        switch (selection.kind) {
-          case 'none':
-            return;
-          case 'state':
-            this.apply(withPage(screen, selection.state));
-            if (selection.hasMovedFocus) {
-              this.screen.playSound('menuFocus');
-            }
-            return;
-          case 'saveFeatured': {
-            this.apply(withPage(screen, startFeaturedSave(page)));
-            this.requestFeaturedSave(selection.id);
-            return;
-          }
-        }
-      }
-    }
+    this.apply(withPage(screen, confirm.page));
+    this.runStep(confirm);
   }
 
   moveFocus(direction: FocusDirection): void {
     const loaded = this.loaded;
-    if (loaded === null) {
+    if (loaded.kind === 'notLoaded') {
       return;
     }
     const after = moveFocus(loaded.page, direction);
     this.apply(withPage(loaded.screen, after));
-    this.followFocusMove(loaded.page, after);
+    this.finishFocusMove(loaded.page, after);
   }
 
   scrollByWheel(deltaYPx: number, atMs: number): void {
-    const screen = this.open;
-    if (screen === null) {
+    const screen = this.state;
+    if (screen.kind !== 'open') {
       return;
     }
     const read = readControlsWheel(isControlsPanelOpen(screen), this.wheel, {
@@ -203,20 +176,20 @@ export class ProfileController {
     }
     const after = scrollRankings(page, read.rows);
     this.apply(withPage(screen, after));
-    this.followFocusMove(page, after);
+    this.finishFocusMove(page, after);
   }
 
   /** Q, E 는 컬렉션에서는 세트를, RANKING 탭에서는 난이도를 넘긴다. */
   switchTab(direction: ListDirection): void {
     const loaded = this.loaded;
-    if (loaded === null) {
+    if (loaded.kind === 'notLoaded') {
       return;
     }
     const before = loaded.page;
     const cycled = cycleRankingDifficulty(before, direction);
     const after = switchSet(cycled, direction);
     this.apply(withPage(loaded.screen, after));
-    this.followFocusMove(before, cycled);
+    this.finishFocusMove(before, cycled);
     if (after !== cycled) {
       this.screen.playSound('click');
     }
@@ -224,57 +197,57 @@ export class ProfileController {
 
   toggleRankingSort(): void {
     const loaded = this.loaded;
-    if (loaded === null) {
+    if (loaded.kind === 'notLoaded') {
       return;
     }
     const after = toggleRankingSort(loaded.page);
     this.apply(withPage(loaded.screen, after));
-    this.followFocusMove(loaded.page, after);
+    this.finishFocusMove(loaded.page, after);
   }
 
   clearRankingFilters(): void {
     const loaded = this.loaded;
-    if (loaded === null) {
+    if (loaded.kind === 'notLoaded') {
       return;
     }
     const after = clearRankingFilters(loaded.page);
     this.apply(withPage(loaded.screen, after));
-    this.followFocusMove(loaded.page, after);
+    this.finishFocusMove(loaded.page, after);
   }
 
   selectRankingLane(filter: LaneCount): void {
     const loaded = this.loaded;
-    if (loaded === null) {
+    if (loaded.kind === 'notLoaded') {
       return;
     }
     const after = selectRankingLane(loaded.page, filter);
     this.apply(withPage(loaded.screen, after));
-    this.followFocusMove(loaded.page, after);
+    this.finishFocusMove(loaded.page, after);
   }
 
   selectRankingDifficulty(filter: Difficulty): void {
     const loaded = this.loaded;
-    if (loaded === null) {
+    if (loaded.kind === 'notLoaded') {
       return;
     }
     const after = selectRankingDifficulty(loaded.page, filter);
     this.apply(withPage(loaded.screen, after));
-    this.followFocusMove(loaded.page, after);
+    this.finishFocusMove(loaded.page, after);
   }
 
   selectTab(tab: SummaryTab): void {
     const loaded = this.loaded;
-    if (loaded === null) {
+    if (loaded.kind === 'notLoaded') {
       return;
     }
     const after = selectSummaryTab(loaded.page, tab);
     this.apply(withPage(loaded.screen, after));
-    this.followFocusMove(loaded.page, after);
+    this.finishFocusMove(loaded.page, after);
   }
 
   selectSet(set: AchievementSet): void {
     const loaded = this.loaded;
-    if (loaded === null) {
+    if (loaded.kind === 'notLoaded') {
       return;
     }
     const after = selectSet(loaded.page, set);
@@ -285,24 +258,24 @@ export class ProfileController {
   }
 
   hover(target: ProfileTarget): void {
-    const screen = this.open;
-    if (screen === null) {
+    const screen = this.state;
+    if (screen.kind !== 'open') {
       return;
     }
     this.apply(setHover(screen, target));
   }
 
   unhover(target: ProfileTarget): void {
-    const screen = this.open;
-    if (screen === null) {
+    const screen = this.state;
+    if (screen.kind !== 'open') {
       return;
     }
     this.apply(clearHover(screen, target));
   }
 
   hoverSummaryTab(tab: SummaryTab): void {
-    const screen = this.open;
-    if (screen === null) {
+    const screen = this.state;
+    if (screen.kind !== 'open') {
       return;
     }
     this.apply(
@@ -314,8 +287,8 @@ export class ProfileController {
   }
 
   unhoverSummaryTab(tab: SummaryTab): void {
-    const screen = this.open;
-    if (screen === null) {
+    const screen = this.state;
+    if (screen.kind !== 'open') {
       return;
     }
     this.apply(
@@ -327,8 +300,8 @@ export class ProfileController {
   }
 
   hoverCollectionTab(set: AchievementSet): void {
-    const screen = this.open;
-    if (screen === null) {
+    const screen = this.state;
+    if (screen.kind !== 'open') {
       return;
     }
     this.apply(
@@ -340,8 +313,8 @@ export class ProfileController {
   }
 
   unhoverCollectionTab(set: AchievementSet): void {
-    const screen = this.open;
-    if (screen === null) {
+    const screen = this.state;
+    if (screen.kind !== 'open') {
       return;
     }
     this.apply(
@@ -353,32 +326,32 @@ export class ProfileController {
   }
 
   pointerOver(button: ProfileButton): void {
-    const screen = this.open;
-    if (screen === null) {
+    const screen = this.state;
+    if (screen.kind !== 'open') {
       return;
     }
     this.apply(hoverProfileButton(screen, button));
   }
 
   pointerOut(button: ProfileButton): void {
-    const screen = this.open;
-    if (screen === null) {
+    const screen = this.state;
+    if (screen.kind !== 'open') {
       return;
     }
     this.apply(unhoverProfileButton(screen, button));
   }
 
   pointerDown(button: ProfileButton): void {
-    const screen = this.open;
-    if (screen === null) {
+    const screen = this.state;
+    if (screen.kind !== 'open') {
       return;
     }
     this.apply(pressProfileButton(screen, button));
   }
 
   pointerUp(button: ProfileButton): void {
-    const screen = this.open;
-    if (screen === null) {
+    const screen = this.state;
+    if (screen.kind !== 'open') {
       return;
     }
     const released = releaseProfileButton(screen, button);
@@ -395,22 +368,8 @@ export class ProfileController {
           return;
         }
         const selection = selectFocused(page);
-        switch (selection.kind) {
-          case 'none':
-            this.apply(released);
-            return;
-          case 'state':
-            this.apply(withPage(released, selection.state));
-            if (selection.hasMovedFocus) {
-              this.screen.playSound('menuFocus');
-            }
-            return;
-          case 'saveFeatured': {
-            this.apply(withPage(released, startFeaturedSave(page)));
-            this.requestFeaturedSave(selection.id);
-            return;
-          }
-        }
+        this.apply(withPage(released, selection.page));
+        this.runStep(selection);
         return;
       }
       case 'back': {
@@ -429,45 +388,8 @@ export class ProfileController {
       case 'retry': {
         this.screen.playSound('click');
         const confirm = readProfileConfirm(page);
-        switch (confirm.kind) {
-          case 'none':
-            this.apply(released);
-            return;
-          case 'retryLoad':
-            this.apply(withPage(released, LOADING_PAGE));
-            this.load();
-            return;
-          case 'retryRankings': {
-            const retrying = retryRankings(confirm.state);
-            this.apply(withPage(released, retrying));
-            this.loadRankings(retrying);
-            return;
-          }
-          case 'select': {
-            if (page.kind !== 'loaded') {
-              this.apply(released);
-              return;
-            }
-            const selection = selectFocused(page);
-            switch (selection.kind) {
-              case 'none':
-                this.apply(released);
-                return;
-              case 'state':
-                this.apply(withPage(released, selection.state));
-                if (selection.hasMovedFocus) {
-                  this.screen.playSound('menuFocus');
-                }
-                return;
-              case 'saveFeatured': {
-                this.apply(withPage(released, startFeaturedSave(page)));
-                this.requestFeaturedSave(selection.id);
-                return;
-              }
-            }
-            return;
-          }
-        }
+        this.apply(withPage(released, confirm.page));
+        this.runStep(confirm);
         return;
       }
       case 'controlsEntry':
@@ -523,7 +445,7 @@ export class ProfileController {
   /** 계정 삭제 확인 창이 열린 동안에는 모든 키를 이 창이 받아 뒤 화면으로 넘기지 않는다. */
   captureDeletionKey(action: MenuAction | null): boolean {
     const loaded = this.loaded;
-    if (loaded === null) {
+    if (loaded.kind === 'notLoaded') {
       return false;
     }
     const { screen, page } = loaded;
@@ -564,40 +486,27 @@ export class ProfileController {
 
   focusAchievement(id: AchievementId): void {
     const loaded = this.loaded;
-    if (loaded === null) {
+    if (loaded.kind === 'notLoaded') {
       return;
     }
     const after = withCollection(loaded.page, loaded.page.collection.set, id);
     this.apply(withPage(loaded.screen, after));
-    this.followFocusMove(loaded.page, after);
+    this.finishFocusMove(loaded.page, after);
   }
 
-  select(target?: SummaryFocus): void {
+  select(target: SummaryFocus): void {
     const loaded = this.loaded;
-    if (loaded === null) {
+    if (loaded.kind === 'notLoaded') {
       return;
     }
     const selection = selectFocused(loaded.page, target);
-    switch (selection.kind) {
-      case 'none':
-        return;
-      case 'state':
-        this.apply(withPage(loaded.screen, selection.state));
-        if (selection.hasMovedFocus) {
-          this.screen.playSound('menuFocus');
-        }
-        return;
-      case 'saveFeatured': {
-        this.apply(withPage(loaded.screen, startFeaturedSave(loaded.page)));
-        this.requestFeaturedSave(selection.id);
-        return;
-      }
-    }
+    this.apply(withPage(loaded.screen, selection.page));
+    this.runStep(selection);
   }
 
   changeNicknameInput(input: string): void {
     const loaded = this.loaded;
-    if (loaded === null) {
+    if (loaded.kind === 'notLoaded') {
       return;
     }
     const change = changeNicknameInput(loaded.page, input);
@@ -617,7 +526,7 @@ export class ProfileController {
   /** 닉네임 편집 중이면 Enter 와 Esc 만 처리하고, 친 글자가 단축키로 읽히지 않게 나머지 키도 삼킨다. */
   captureNicknameKey(action: MenuAction | null, input: string): boolean {
     const loaded = this.loaded;
-    if (loaded === null || !isEditingNickname(loaded.page)) {
+    if (loaded.kind === 'notLoaded' || !isEditingNickname(loaded.page)) {
       return false;
     }
     const { screen, page } = loaded;
@@ -631,13 +540,13 @@ export class ProfileController {
         void this.ports.changeNickname(submission.nickname).then(
           (saved) => {
             const current = this.loaded;
-            if (this.nicknameToken === token && current !== null) {
+            if (this.nicknameToken === token && current.kind === 'loaded') {
               this.apply(withPage(current.screen, saveNickname(current.page, saved)));
             }
           },
           (error: unknown) => {
             const current = this.loaded;
-            if (this.nicknameToken === token && current !== null) {
+            if (this.nicknameToken === token && current.kind === 'loaded') {
               this.apply(
                 withPage(current.screen, failNicknameEdit(current.page, toNicknameFailure(error))),
               );
@@ -659,8 +568,8 @@ export class ProfileController {
   }
 
   handleControlsKey(event: Pick<KeyboardEvent, 'code' | 'repeat'>): boolean {
-    const screen = this.open;
-    if (screen === null) {
+    const screen = this.state;
+    if (screen.kind !== 'open') {
       return false;
     }
     switch (readControlsKey(isControlsPanelOpen(screen), event)) {
@@ -680,8 +589,8 @@ export class ProfileController {
   }
 
   back(): void {
-    const screen = this.open;
-    if (screen === null) {
+    const screen = this.state;
+    if (screen.kind !== 'open') {
       return;
     }
     this.screen.playSound('close');
@@ -696,16 +605,12 @@ export class ProfileController {
 
   close(): void {
     this.state = { kind: 'closed' };
-    this.loadToken = null;
-    this.nicknameToken = null;
     this.nicknameCheckToken = null;
-    this.featuredToken = null;
     this.deletionToken = null;
-    this.rankingsToken = null;
   }
 
   /** 키 이동과 클릭은 같은 이동이라 포커스가 바뀌면 같은 포커스음을, 요약 탭이 바뀌면 같은 클릭음을 낸다. */
-  private followFocusMove(before: LoadedProfileState, after: LoadedProfileState): void {
+  private finishFocusMove(before: LoadedProfileState, after: LoadedProfileState): void {
     if (hasStartedRankingsLoad(before, after)) {
       this.loadRankings(after);
     }
@@ -713,26 +618,6 @@ export class ProfileController {
     if (sound !== null) {
       this.screen.playSound(sound);
     }
-  }
-
-  private requestFeaturedSave(id: AchievementId | null): void {
-    const token = {};
-    this.featuredToken = token;
-    void this.ports.setFeaturedAchievement(id).then(
-      (saved) => {
-        const loaded = this.loaded;
-        if (this.featuredToken === token && loaded !== null) {
-          this.apply(withPage(loaded.screen, saveFeatured(loaded.page, saved)));
-          this.screen.playSound(saved === null ? 'unequip' : 'equip');
-        }
-      },
-      () => {
-        const loaded = this.loaded;
-        if (this.featuredToken === token && loaded !== null) {
-          this.apply(withPage(loaded.screen, failFeaturedSave(loaded.page)));
-        }
-      },
-    );
   }
 
   private requestAccountDeletion(): void {
@@ -746,11 +631,49 @@ export class ProfileController {
       },
       (error: unknown) => {
         const loaded = this.loaded;
-        if (this.deletionToken === token && loaded !== null) {
+        if (this.deletionToken === token && loaded.kind === 'loaded') {
           this.apply(withPage(loaded.screen, failAccountDeletion(loaded.page, error)));
         }
       },
     );
+  }
+
+  private runStep(step: ProfileStep): void {
+    switch (step.kind) {
+      case 'none':
+        return;
+      case 'retryLoad':
+        this.load();
+        return;
+      case 'retryRankings':
+        this.loadRankings(step.page);
+        return;
+      case 'select':
+        if (step.hasMovedFocus) {
+          this.screen.playSound('menuFocus');
+        }
+        return;
+      case 'saveFeatured': {
+        const token = {};
+        this.featuredToken = token;
+        void this.ports.setFeaturedAchievement(step.id).then(
+          (saved) => {
+            const loaded = this.loaded;
+            if (this.featuredToken === token && loaded.kind === 'loaded') {
+              this.apply(withPage(loaded.screen, saveFeatured(loaded.page, saved)));
+              this.screen.playSound(saved === null ? 'unequip' : 'equip');
+            }
+          },
+          () => {
+            const loaded = this.loaded;
+            if (this.featuredToken === token && loaded.kind === 'loaded') {
+              this.apply(withPage(loaded.screen, failFeaturedSave(loaded.page)));
+            }
+          },
+        );
+        return;
+      }
+    }
   }
 
   private load(): void {
@@ -758,14 +681,14 @@ export class ProfileController {
     this.loadToken = token;
     void this.ports.loadProfile().then(
       (profile) => {
-        const screen = this.open;
-        if (this.loadToken === token && screen !== null) {
+        const screen = this.state;
+        if (this.loadToken === token && screen.kind === 'open') {
           this.apply(withPage(screen, loadedState(profile)));
         }
       },
       (error: unknown) => {
-        const screen = this.open;
-        if (this.loadToken === token && screen !== null) {
+        const screen = this.state;
+        if (this.loadToken === token && screen.kind === 'open') {
           this.apply(withPage(screen, toLoadFailurePage(error)));
         }
       },
@@ -778,20 +701,20 @@ export class ProfileController {
     void this.ports.loadMyRankings(getRankingsQuery(state)).then(
       (page) => {
         const loaded = this.loaded;
-        if (this.rankingsToken === token && loaded !== null) {
+        if (this.rankingsToken === token && loaded.kind === 'loaded') {
           this.apply(withPage(loaded.screen, applyRankings(loaded.page, page)));
         }
       },
       (error: unknown) => {
         const loaded = this.loaded;
-        if (this.rankingsToken === token && loaded !== null) {
+        if (this.rankingsToken === token && loaded.kind === 'loaded') {
           this.apply(withPage(loaded.screen, failRankings(loaded.page, error)));
         }
       },
     );
     void this.ports.wait(RANKINGS_SLOW_DELAY_MS).then(() => {
       const loaded = this.loaded;
-      if (this.rankingsToken === token && loaded !== null) {
+      if (this.rankingsToken === token && loaded.kind === 'loaded') {
         this.apply(withPage(loaded.screen, markRankingsSlow(loaded.page)));
       }
     });
@@ -804,31 +727,25 @@ export class ProfileController {
     }
     const isAvailable = await this.ports.isNicknameAvailable(nickname);
     const loaded = this.loaded;
-    if (this.nicknameCheckToken === token && !isAvailable && loaded !== null) {
+    if (this.nicknameCheckToken === token && !isAvailable && loaded.kind === 'loaded') {
       this.apply(withPage(loaded.screen, failNicknameEdit(loaded.page, 'taken')));
     }
   }
 
-  private get open(): ProfileScreenState | null {
-    return 'kind' in this.state ? null : this.state;
-  }
-
-  private get loaded(): {
-    readonly screen: ProfileScreenState;
-    readonly page: LoadedProfileState;
-  } | null {
-    const screen = this.open;
-    return screen?.page.kind !== 'loaded'
-      ? null
+  private get loaded(): LoadedScreenState {
+    const screen = this.state;
+    return screen.kind !== 'open' || screen.page.kind !== 'loaded'
+      ? { kind: 'notLoaded' }
       : {
+          kind: 'loaded',
           screen,
           page: screen.page,
         };
   }
 
   private apply(next: ProfileScreenState): void {
-    const previous = this.open;
-    if (previous === null || next === previous) {
+    const previous = this.state;
+    if (previous.kind !== 'open' || next === previous) {
       return;
     }
     this.state = next;

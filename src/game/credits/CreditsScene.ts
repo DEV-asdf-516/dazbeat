@@ -29,8 +29,9 @@ import type { ConfirmDialog } from '../ui/view/widgets/ConfirmDialog.js';
 import {
   addSignInFailureDialog,
   getSignInFailureDialog,
-} from '../ui/view/widgets/SignInFailureDialog.js';
+} from '../ui/view/widgets/signInFailure.js';
 import type { AccountSource } from '../ui/state/accountIdentity.js';
+import { AccountCorner } from '../ui/view/widgets/accountCard.js';
 import { MenuSceneChrome, getMenuSceneTextureUses } from '../ui/view/widgets/MenuSceneChrome.js';
 import { ScrollBar } from '../ui/view/widgets/ScrollBar.js';
 import { SoundEffects, queueSoundEffects } from '../ui/view/soundEffects.js';
@@ -43,7 +44,7 @@ import {
   getCreditCells,
   getCreditScroll,
 } from './state/creditsState.js';
-import type { CreditsGrid, CreditsLink } from './state/creditsState.js';
+import type { CreditsGrid } from './state/creditsState.js';
 
 const TERMS_URL = '/terms.html';
 const PRIVACY_URL = '/privacy.html';
@@ -145,7 +146,7 @@ export class CreditsScene extends Phaser.Scene {
               view.privacyButton.render(getCreditsButtonView(next, 'privacy'));
               break;
             case 'controlsEntry':
-              view.chrome.renderControlsEntry(isControlsEntryHovered(next.hover));
+              controlsEntry.render(isControlsEntryHovered(next.hover));
               break;
             case 'controlsClose':
               view.chrome.controls.closeButton.render(getControlsCloseView(next.hover));
@@ -158,8 +159,8 @@ export class CreditsScene extends Phaser.Scene {
               break;
             case 'accountButton': {
               const views = getAccountPanelButtonView(next.hover);
-              view.chrome.accountCorner.nameplate.renderButton(views.accountProfile);
-              view.chrome.accountCorner.signInButton.render(views.accountSignIn);
+              accountCorner.nameplate.renderButton(views.accountProfile);
+              accountCorner.signInButton.render(views.accountSignIn);
               break;
             }
             case 'signInFailure':
@@ -187,8 +188,8 @@ export class CreditsScene extends Phaser.Scene {
       playSound: (sound) => soundEffects.play(sound),
       renderAccount: () => {
         const identity = this.account.getIdentity();
-        view.chrome.accountCorner.nameplate.render(identity);
-        view.chrome.accountCorner.renderSignIn(identity);
+        accountCorner.nameplate.render(identity);
+        accountCorner.renderSignIn(identity);
       },
       openProfile: () => {
         this.exit = exitScene(this, this.exit, {
@@ -209,7 +210,7 @@ export class CreditsScene extends Phaser.Scene {
       },
       // 게임 화면을 유지하도록 새 탭으로 연다.
       openLink: (link) => {
-        window.open(this.getLinkUrl(link), '_blank', 'noopener');
+        window.open(link === 'terms' ? TERMS_URL : PRIVACY_URL, '_blank', 'noopener');
       },
     };
     const controller = new CreditsController(this.catalog, screen, GRID, ROW_STRIDE_PX, {
@@ -220,11 +221,6 @@ export class CreditsScene extends Phaser.Scene {
       {
         celestial: this.celestial,
         screen: 'secondary',
-        account: {
-          kind: 'corner',
-          catalog: this.account.catalog,
-          pointer: controller,
-        },
       },
       {
         isLeaving: () => this.exit.kind === 'leaving',
@@ -234,17 +230,18 @@ export class CreditsScene extends Phaser.Scene {
           if (action === 'back' || action === 'confirm') {
             controller.back();
           } else if (action === 'up') {
-            controller.scroll(-1);
+            controller.scroll('previous');
           } else if (action === 'down') {
-            controller.scroll(1);
+            controller.scroll('next');
           }
         },
       },
       controller,
     );
+    const accountCorner = new AccountCorner(this, this.account.catalog, controller);
     const identity = this.account.getIdentity();
-    chrome.accountCorner.nameplate.render(identity);
-    chrome.accountCorner.renderSignIn(identity);
+    accountCorner.nameplate.render(identity);
+    accountCorner.renderSignIn(identity);
     const title = this.add.text(
       SCREEN_LAYOUT.leftXPx,
       SCREEN_LAYOUT.headerYPx,
@@ -279,7 +276,7 @@ export class CreditsScene extends Phaser.Scene {
       signInFailure: addSignInFailureDialog(this, pointButton(controller, 'signInFailureClose')),
     };
 
-    chrome.start(title.getBounds());
+    const controlsEntry = chrome.start(title.getBounds());
     const soundEffects = new SoundEffects(this, this.save.loadSettings());
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => controller.close());
 
@@ -290,10 +287,6 @@ export class CreditsScene extends Phaser.Scene {
       },
     );
     controller.start();
-  }
-
-  private getLinkUrl(link: CreditsLink): string {
-    return link === 'terms' ? TERMS_URL : PRIVACY_URL;
   }
 
   private createCell(index: number): CellView {

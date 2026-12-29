@@ -20,8 +20,6 @@ routerAdd('GET', '/api/dazbeat/notices', (e) => {
     throw error;
   }
 
-  const { notices, hasMore } = readNoticePage(createContext(e.app), cursor);
-  const last = notices[notices.length - 1];
-  const next = hasMore ? { created: last.created, recordId: last.id } : null;
+  const { notices, next } = readNoticePage(createContext(e.app), cursor);
   return e.json(HTTP_STATUS.ok, { items: notices, next });
 });

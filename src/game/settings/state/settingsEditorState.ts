@@ -32,7 +32,7 @@ import type { ControlsButton, ControlsPanel } from '../../app/controlsGuide.js';
 import { readMenuAction } from '../../ui/state/menuAction.js';
 import { readKeyCapture } from './keyCapture.js';
 import { formatRowValue } from './settingsRowView.js';
-import type { SoundEffect } from '../../ui/view/soundEffects.js';
+import type { SoundEffect } from '../../ui/state/soundEffect.js';
 
 export type SettingsMode =
   | { readonly kind: 'browsing' }
@@ -45,6 +45,7 @@ export type SettingsButton =
   | 'resetCancel'
   | 'resetAccept'
   | 'inputOffsetHelp'
+  | 'mvModeHelp'
   | 'systemHelp'
   | ControlsButton
   | AccountPanelButton
@@ -59,7 +60,14 @@ export type SpeedSliderDrag =
 export type SettingsHover =
   { readonly kind: 'row'; readonly index: number } | ButtonHover<SettingsButton>;
 
+export type PreviewRow = 'scrollSpeed' | 'inputOffset';
+
+export type SettingsPreview =
+  | { readonly kind: 'closed' }
+  | { readonly kind: 'open'; readonly row: PreviewRow; readonly isPressedOutside: boolean };
+
 export interface SettingsEditorState {
+  readonly kind: 'open';
   readonly rows: readonly SettingsRow[];
   readonly settings: Settings;
   readonly rowIndex: number;
@@ -69,10 +77,12 @@ export interface SettingsEditorState {
   readonly controls: ControlsPanel;
   readonly signInFailure: SignInFailure | 'none';
   readonly speedSlider: SpeedSliderDrag;
+  readonly preview: SettingsPreview;
 }
 
 const BROWSING: SettingsMode = { kind: 'browsing' };
 const SPEED_SLIDER_IDLE: SpeedSliderDrag = { kind: 'idle' };
+const PREVIEW_CLOSED: SettingsPreview = { kind: 'closed' };
 const STEP_DIRECTIONS: readonly ListDirection[] = ['previous', 'next'];
 
 type RowButton =
@@ -96,21 +106,24 @@ export function createSettingsEditorState(
   rows: readonly SettingsRow[],
   settings: Settings,
   displayedLanguage: Language,
+  focusedRow: SettingsRow['kind'] | null,
 ): SettingsEditorState {
   return {
+    kind: 'open',
     rows,
     settings,
-    rowIndex: 0,
+    rowIndex: focusedRow === null ? 0 : rows.findIndex(({ kind }) => kind === focusedRow),
     mode: BROWSING,
     hover: null,
     displayedLanguage,
     controls: 'closed',
     signInFailure: 'none',
     speedSlider: SPEED_SLIDER_IDLE,
+    preview: PREVIEW_CLOSED,
   };
 }
 
-export function isRowShown(row: SettingsRow, settings: Settings): boolean {
+function isRowShown(row: SettingsRow, settings: Settings): boolean {
   return row.kind !== 'key' || row.lane < settings.laneMode;
 }
 
@@ -127,14 +140,14 @@ export function getRowAppearance(state: SettingsEditorState, index: number): Set
   return index === getHoveredRowIndex(state) ? 'emphasized' : 'normal';
 }
 
-export function focusRow(state: SettingsEditorState, index: number): SettingsEditorState {
+function focusRow(state: SettingsEditorState, index: number): SettingsEditorState {
   getShownRow(state, index);
   return index === state.rowIndex
     ? state
-    : {
+    : withPreview(state, {
         ...state,
         rowIndex: index,
-      };
+      });
 }
 
 export function hoverRow(state: SettingsEditorState, index: number): SettingsEditorState {
@@ -201,7 +214,7 @@ export function pointRowButton(
     case 'step':
       return adjustRow(state, rowButton.index, rowButton.direction);
     case 'mute':
-      return confirmRow(state, rowButton.index);
+      return toggleRowMute(state, rowButton.index);
   }
 }
 
@@ -229,11 +242,14 @@ export function adjustRow(
   if (settings === state.settings && index === state.rowIndex) {
     return state;
   }
-  return settleHover({
-    ...state,
-    rowIndex: index,
-    settings,
-  });
+  return withPreview(
+    state,
+    settleHover({
+      ...state,
+      rowIndex: index,
+      settings,
+    }),
+  );
 }
 
 export function pressSpeedSlider(
@@ -242,14 +258,14 @@ export function pressSpeedSlider(
   progress: number,
 ): SettingsEditorState {
   getShownRow(state, index);
-  return {
+  return showRowPreview({
     ...state,
     rowIndex: index,
     speedSlider: {
       kind: 'dragging',
       pxPerSecond: getSliderPxPerSecond(progress),
     },
-  };
+  });
 }
 
 export function dragSpeedSlider(state: SettingsEditorState, progress: number): SettingsEditorState {
@@ -259,13 +275,13 @@ export function dragSpeedSlider(state: SettingsEditorState, progress: number): S
   const pxPerSecond = getSliderPxPerSecond(progress);
   return pxPerSecond === state.speedSlider.pxPerSecond
     ? state
-    : {
+    : withPreview(state, {
         ...state,
         speedSlider: {
           kind: 'dragging',
           pxPerSecond,
         },
-      };
+      });
 }
 
 export function releaseSpeedSlider(state: SettingsEditorState): SettingsEditorState {
@@ -295,31 +311,131 @@ export function getShownSettings(state: SettingsEditorState): Settings {
     : settings;
 }
 
-export function confirmRow(state: SettingsEditorState, index: number): SettingsEditorState {
+function toggleRowMute(state: SettingsEditorState, index: number): SettingsEditorState {
   const row = getShownRow(state, index);
   if (row.kind !== 'volume') {
-    return startWaiting(state, index);
+    throw new Error(`Only volume rows can be muted: ${row.kind}`);
   }
-  return settleHover({
-    ...state,
-    rowIndex: index,
-    settings: toggleMute(state.settings, row.field),
-  });
+  return withPreview(
+    state,
+    settleHover({
+      ...state,
+      rowIndex: index,
+      settings: toggleMute(state.settings, row.field),
+    }),
+  );
 }
 
-export function startWaiting(state: SettingsEditorState, index: number): SettingsEditorState {
+function startWaiting(state: SettingsEditorState, index: number): SettingsEditorState {
   const row = getShownRow(state, index);
   if (row.kind !== 'key') {
     return focusRow(state, index);
   }
-  return {
+  return withPreview(state, {
     ...state,
     rowIndex: index,
     mode: {
       kind: 'waitingKey',
       lane: row.lane,
     },
-  };
+  });
+}
+
+function closePreview(state: SettingsEditorState): SettingsEditorState {
+  return state.preview.kind === 'closed'
+    ? state
+    : {
+        ...state,
+        preview: PREVIEW_CLOSED,
+      };
+}
+
+export function pressAroundPreview(
+  state: SettingsEditorState,
+  isPressedOutside: boolean,
+): SettingsEditorState {
+  return state.preview.kind === 'closed' || state.preview.isPressedOutside === isPressedOutside
+    ? state
+    : {
+        ...state,
+        preview: {
+          ...state.preview,
+          isPressedOutside,
+        },
+      };
+}
+
+export function releaseAroundPreview(
+  state: SettingsEditorState,
+  isReleasedOutside: boolean,
+): SettingsEditorState {
+  return state.preview.kind === 'open' && state.preview.isPressedOutside && isReleasedOutside
+    ? closePreview(state)
+    : pressAroundPreview(state, false);
+}
+
+export type OpenLanePreviewView =
+  | {
+      readonly kind: 'speed';
+      readonly pxPerSecond: number;
+    }
+  | {
+      readonly kind: 'offset';
+      readonly pxPerSecond: number;
+      readonly offsetMs: number;
+    };
+
+export type LanePreviewView = { readonly kind: 'closed' } | OpenLanePreviewView;
+
+export function getLanePreviewView(state: SettingsEditorState): LanePreviewView {
+  const { preview } = state;
+  if (preview.kind === 'closed') {
+    return preview;
+  }
+  const { scrollSpeedPxPerSecond: pxPerSecond, inputOffsetMs: offsetMs } = getShownSettings(state);
+  return preview.row === 'scrollSpeed'
+    ? {
+        kind: 'speed',
+        pxPerSecond,
+      }
+    : {
+        kind: 'offset',
+        pxPerSecond,
+        offsetMs,
+      };
+}
+
+function readPreviewValue(state: SettingsEditorState, row: PreviewRow): number {
+  const shown = getShownSettings(state);
+  return row === 'scrollSpeed' ? shown.scrollSpeedPxPerSecond : shown.inputOffsetMs;
+}
+
+function showRowPreview(state: SettingsEditorState): SettingsEditorState {
+  const { kind } = getRow(state, state.rowIndex);
+  return kind === 'scrollSpeed' || kind === 'inputOffset'
+    ? {
+        ...state,
+        preview: {
+          kind: 'open',
+          row: kind,
+          isPressedOutside: false,
+        },
+      }
+    : closePreview(state);
+}
+
+function withPreview(
+  previous: SettingsEditorState,
+  next: SettingsEditorState,
+): SettingsEditorState {
+  const { kind } = getRow(next, next.rowIndex);
+  if (
+    (kind === 'scrollSpeed' || kind === 'inputOffset') &&
+    readPreviewValue(previous, kind) !== readPreviewValue(next, kind)
+  ) {
+    return showRowPreview(next);
+  }
+  return next.rowIndex === previous.rowIndex ? next : closePreview(next);
 }
 
 export function requestReset(state: SettingsEditorState): SettingsEditorState {
@@ -329,7 +445,7 @@ export function requestReset(state: SettingsEditorState): SettingsEditorState {
   };
 }
 
-export function bindWaitingKey(state: SettingsEditorState, code: string): SettingsEditorState {
+function bindWaitingKey(state: SettingsEditorState, code: string): SettingsEditorState {
   const { mode } = state;
   if (mode.kind !== 'waitingKey') {
     throw new Error('No lane is waiting for a key');
@@ -420,6 +536,42 @@ export function readSettingsKey(
     case 'browsing':
       return { kind: 'pass' };
   }
+}
+
+export type RowOutcome =
+  | { readonly kind: 'stay'; readonly state: SettingsEditorState }
+  | { readonly kind: 'calibrate'; readonly state: SettingsEditorState };
+
+export function enterRow(state: SettingsEditorState, index: number): RowOutcome {
+  switch (getShownRow(state, index).kind) {
+    case 'calibrate':
+      return {
+        kind: 'calibrate',
+        state: focusRow(state, index),
+      };
+    case 'volume':
+      return {
+        kind: 'stay',
+        state: toggleRowMute(state, index),
+      };
+    default:
+      return {
+        kind: 'stay',
+        state: startWaiting(state, index),
+      };
+  }
+}
+
+export function pointRow(state: SettingsEditorState, index: number): RowOutcome {
+  return state.mode.kind === 'browsing' && getShownRow(state, index).kind === 'calibrate'
+    ? {
+        kind: 'calibrate',
+        state: focusRow(state, index),
+      }
+    : {
+        kind: 'stay',
+        state: applyPointer(state, (current) => showRowPreview(focusRow(current, index))),
+      };
 }
 
 export type BackOutcome = { kind: 'leave' } | { kind: 'stay'; state: SettingsEditorState };
@@ -638,7 +790,9 @@ export type SettingsRegion =
   | 'controlsHelpCard'
   | 'controlsHelpButton'
   | 'inputOffsetHelp'
+  | 'mvModeHelp'
   | 'systemHelp'
+  | 'lanePreview'
   | 'signInFailure'
   | 'signInFailureButtons';
 
@@ -692,7 +846,9 @@ const REGION_SOURCES: Readonly<Record<SettingsRegion, readonly SettingsReader[]>
     (state) => isButtonHovered(state.hover, 'inputOffsetHelp'),
     readDisplayedLanguage,
   ],
+  mvModeHelp: [(state) => isButtonHovered(state.hover, 'mvModeHelp'), readDisplayedLanguage],
   systemHelp: [(state) => isButtonHovered(state.hover, 'systemHelp'), readDisplayedLanguage],
+  lanePreview: [(state) => (state.preview.kind === 'open' ? state.preview.row : null)],
   signInFailure: [(state) => state.signInFailure],
   signInFailureButtons: [
     (state) => isButtonHovered(state.hover, 'signInFailureClose'),
@@ -788,6 +944,7 @@ function isSettingsButtonEnabled(state: SettingsEditorState, button: SettingsBut
     case 'resetCancel':
     case 'resetAccept':
     case 'inputOffsetHelp':
+    case 'mvModeHelp':
     case 'systemHelp':
     case 'controlsEntry':
     case 'controlsClose':

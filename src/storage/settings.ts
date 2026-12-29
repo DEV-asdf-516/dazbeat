@@ -3,7 +3,7 @@ import type { Language } from '../i18n/language.js';
 import { LANE_COUNTS } from '../rhythm/lanes.js';
 import { INPUT_OFFSET_RANGE_MS } from '../rhythm/playTiming.js';
 import type { LaneCount } from '../rhythm/types.js';
-import { isFiniteNumber, isOneOf, isRecord, isString } from '../typeGuards.js';
+import { isBoolean, isFiniteNumber, isOneOf, isRecord, isString } from '../typeGuards.js';
 import { isInRange } from '../range.js';
 
 export type MvMode = 'normal' | 'dim' | 'blur';
@@ -12,7 +12,7 @@ export const MV_MODES: readonly MvMode[] = ['normal', 'dim', 'blur'];
 
 export type ScrollSpeedUnit = 'pixel' | 'multiplier';
 
-export const SCROLL_SPEED_UNITS: readonly ScrollSpeedUnit[] = ['pixel', 'multiplier'];
+export const SCROLL_SPEED_UNITS: readonly ScrollSpeedUnit[] = ['multiplier', 'pixel'];
 
 export type KeyBindings = Readonly<Record<LaneCount, readonly string[]>>;
 
@@ -32,6 +32,7 @@ export interface Settings {
   laneMode: LaneCount;
   keyBindings: KeyBindings;
   mvMode: MvMode;
+  isAccuracyShown: boolean;
   language: Language | null;
 }
 
@@ -50,6 +51,7 @@ export const DEFAULT_SETTINGS: Settings = {
     6: ['KeyS', 'KeyD', 'KeyF', 'KeyJ', 'KeyK', 'KeyL'],
   },
   mvMode: 'dim',
+  isAccuracyShown: false,
   language: null,
 };
 
@@ -89,17 +91,12 @@ function parseInRange(value: unknown, { min, max }: Range): number | undefined {
 const isLaneCount = isOneOf(LANE_COUNTS);
 const isVolumeField = isOneOf(VOLUME_FIELDS);
 
-// 음소거가 생기기 전에 저장된 설정에는 값이 없으므로 모두 켜진 것으로 본다.
-function parseMutedVolumes(value: unknown = []): readonly VolumeField[] | undefined {
+function parseMutedVolumes(value: unknown): readonly VolumeField[] | undefined {
   if (!Array.isArray(value)) {
     return undefined;
   }
   const fields: unknown[] = value;
   return fields.every(isVolumeField) && new Set(fields).size === fields.length ? fields : undefined;
-}
-
-function parseScrollSpeedUnit(value: unknown = 'multiplier'): ScrollSpeedUnit | undefined {
-  return SCROLL_SPEED_UNITS.find((unit) => unit === value);
 }
 
 function isKeyCode(value: unknown): value is string {
@@ -146,10 +143,11 @@ export const SETTINGS_PARSERS: {
   mutedVolumes: parseMutedVolumes,
   inputOffsetMs: (value) => parseInRange(value, SETTINGS_LIMITS.inputOffsetMs),
   scrollSpeedPxPerSecond: (value) => parseInRange(value, SETTINGS_LIMITS.scrollSpeedPxPerSecond),
-  scrollSpeedUnit: parseScrollSpeedUnit,
+  scrollSpeedUnit: (value) => SCROLL_SPEED_UNITS.find((unit) => unit === value),
   laneMode: (value) => (isLaneCount(value) ? value : undefined),
   keyBindings: parseKeyBindings,
   mvMode: (value) => MV_MODES.find((mode) => mode === value),
+  isAccuracyShown: (value) => (isBoolean(value) ? value : undefined),
   // 언어를 고른 적이 없으면 저장하지 않고 부팅 때마다 브라우저 언어를 따른다.
-  language: (value) => (value === undefined || value === null ? null : parseLanguage(value)),
+  language: (value) => (value === null ? null : parseLanguage(value)),
 };
