@@ -23,7 +23,7 @@ const EDITOR_SECONDARY_BUTTON_COLORS: Partial<SecondaryButtonColors> = {
 };
 
 interface EditorButtonOptions {
-  variant: 'quiet' | 'secondary';
+  kind: 'quiet' | 'secondary';
   label: string;
   pointer: PointerActions;
   widthPx?: number;
@@ -41,17 +41,17 @@ export function createEditorButton(
     scene,
     xPx,
     yPx,
-    options.variant === 'quiet'
+    options.kind === 'quiet'
       ? {
           ...options,
-          variant: 'quiet',
+          kind: 'quiet',
           focus: 'slide',
           colors: EDITOR_QUIET_BUTTON_COLORS,
           labelType,
         }
       : {
           ...options,
-          variant: 'secondary',
+          kind: 'secondary',
           focus: 'glow',
           colors: EDITOR_SECONDARY_BUTTON_COLORS,
           labelType,

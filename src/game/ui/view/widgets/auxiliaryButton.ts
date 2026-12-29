@@ -15,7 +15,7 @@ export const AUXILIARY_LABEL_TYPE = {
   weight: 400,
 } as const;
 export const AUXILIARY_BUTTON = {
-  variant: 'quiet',
+  kind: 'quiet',
   heightPx: 44,
   colors: AUXILIARY_BUTTON_COLORS,
   labelType: AUXILIARY_LABEL_TYPE,

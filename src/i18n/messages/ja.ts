@@ -70,7 +70,9 @@ export const ja: Messages = {
     },
     menu: {
       title: 'メニュー',
-      move: '移動',
+      move: '移動、長押しで高速',
+      movePage: '1ページずつ移動',
+      moveEnds: '先頭と末尾へ',
       select: '決定',
       back: '戻る',
       adjust: '変更',
@@ -118,6 +120,7 @@ export const ja: Messages = {
       speedUnit: '速度単位',
       noteSpeed: 'ノーツ速度',
       mvMode: 'MVモード',
+      accuracyDisplay: '精度表示',
       language: '言語',
     },
     speedUnits: {
@@ -136,6 +139,12 @@ export const ja: Messages = {
       cpuBenchmark: 'Geekbench 6 シングルコア',
       refreshRate: 'リフレッシュレート',
       input: '入力',
+    },
+    calibration: {
+      tooFew: '押した回数が足りません。もう一度どうぞ',
+      failed: '再生が途切れたため測定できませんでした',
+      cancel: 'キャンセル',
+      apply: '適用',
     },
   },
   credits: {

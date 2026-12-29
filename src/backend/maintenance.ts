@@ -1,4 +1,3 @@
-import { META } from 'pb-query';
 import { createRecords } from 'pb-query/sdk';
 import type PocketBase from 'pocketbase';
 import type { MaintenanceWindow } from '../maintenance.js';
@@ -16,8 +15,8 @@ export async function loadMaintenanceWindow(pb: PocketBase): Promise<Maintenance
 }
 
 function parseMaintenanceWindowRecord(record: RecordFields): MaintenanceWindow | null {
-  const startsAtMs = readRecordDateMs(record, MAINTENANCE_WINDOWS[META].name, 'startsAt');
-  const endsAtMs = readRecordDateMs(record, MAINTENANCE_WINDOWS[META].name, 'endsAt');
+  const startsAtMs = readRecordDateMs(record, MAINTENANCE_WINDOWS.startsAt);
+  const endsAtMs = readRecordDateMs(record, MAINTENANCE_WINDOWS.endsAt);
   if (endsAtMs <= startsAtMs) {
     console.warn('Ignoring maintenance window that ends before it starts', record.id);
     return null;

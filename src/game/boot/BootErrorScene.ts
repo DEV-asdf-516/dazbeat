@@ -22,7 +22,9 @@ import { COLORS, SCREEN_LAYOUT, textStyle } from '../ui/view/theme.js';
 import { BootErrorController } from './BootErrorController.js';
 import type { BootErrorPorts } from './BootErrorController.js';
 import { getChangedRegions, getRetryButtonView } from './state/bootErrorState.js';
-import { getBootFailureLines } from './view/bootFailureLines.js';
+import { getLanguage } from '../../i18n/language.js';
+import { formatMaintenanceEnd } from '../ui/state/format.js';
+import type { BootFailure } from './state/bootErrorState.js';
 
 const TITLE_Y_PX = 572;
 const MESSAGE_Y_PX = 648;
@@ -31,6 +33,23 @@ const MESSAGE_WEIGHT = 300;
 const RETRY_TOP_Y_PX = 784;
 const RETRY_WIDTH_PX = 320;
 const RETRY_HEIGHT_PX = 64;
+
+export function getBootFailureLines(
+  i18n: I18n,
+  failure: BootFailure,
+): { readonly message: string; readonly hint: string } {
+  return failure.kind === 'maintenance'
+    ? {
+        message: i18n.t('boot.maintenance'),
+        hint: i18n.t('boot.maintenanceEnds', {
+          time: formatMaintenanceEnd(failure.endsAtMs, getLanguage(i18n)),
+        }),
+      }
+    : {
+        message: i18n.t('boot.loadFailed'),
+        hint: i18n.t('boot.checkConnection'),
+      };
+}
 
 export class BootErrorScene extends Phaser.Scene {
   constructor(
@@ -54,7 +73,7 @@ export class BootErrorScene extends Phaser.Scene {
       render: (previous, next) => {
         for (const region of getChangedRegions(previous, next)) {
           if (region === 'failure') {
-            const [message, hint] = getBootFailureLines(this.i18n, next.failure);
+            const { message, hint } = getBootFailureLines(this.i18n, next.failure);
             titleText.setText(next.failure.kind === 'maintenance' ? 'MAINTENANCE' : 'LOAD FAILED');
             messageText.setText(message);
             hintText.setText(hint);
@@ -86,7 +105,7 @@ export class BootErrorScene extends Phaser.Scene {
       textStyle('secondary', COLORS.textSecondary, MESSAGE_WEIGHT),
     );
     const retryButton = new Button(this, SCREEN_LAYOUT.leftXPx, RETRY_TOP_Y_PX, {
-      variant: 'primary',
+      kind: 'primary',
       label: 'RETRY',
       widthPx: RETRY_WIDTH_PX,
       heightPx: RETRY_HEIGHT_PX,

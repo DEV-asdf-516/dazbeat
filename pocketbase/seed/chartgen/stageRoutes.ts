@@ -2,6 +2,8 @@ import { requireDefined } from '../../../src/invariant.js';
 import { getDistance, getProgress, lerp } from '../../../src/range.js';
 import { getLanes } from '../../../src/rhythm/lanes.js';
 import type { LaneCount } from '../../../src/rhythm/types.js';
+import { isEligibleAttack } from './beatGrid.js';
+import { PITCHED_LAYERS } from './chartPolicy.js';
 import type { SoundLayer } from './chartFeatures.js';
 import { mirrorLane } from './laneAssignment.js';
 import type { StageHit, StageTheme } from './stageTypes.js';
@@ -99,12 +101,63 @@ function figure(hit: StageHit, lanes: LaneCount, finger: number): number {
   }
 }
 
+function pitchMotion(prev: StageHit | undefined, hit: StageHit): number {
+  if (!prev) return 0;
+  const beat = hit.event.beatIntervalMs ?? 480;
+  const gap = hit.timeMs - prev.timeMs;
+  if (hit.touch && prev.touch && gap <= Math.min(1100, 2.25 * beat)) {
+    const priority =
+      hit.touch.part === prev.touch.part && hit.touch.part !== 'drums' ? [hit.touch.part] : [];
+    for (const name of [...priority, ...PITCHED_LAYERS, 'bass']) {
+      const tone = (s: StageHit) =>
+        s.event.attacks.find(
+          (a) =>
+            a.voice === name &&
+            a.pitchMidi !== null &&
+            a.confidence >= 0.46 &&
+            a.audibilityDb >= -18 &&
+            getDistance(a.timeMs, s.timeMs) <= 40,
+        )?.pitchMidi ?? null;
+      const x = tone(prev),
+        y = tone(hit);
+      if (x === null || y === null || x === y || getDistance(x, y) > 12) continue;
+      if (gap > 1.5 * beat && (hit.phrase !== prev.phrase || getDistance(x, y) > 7)) continue;
+      return Math.sign(y - x);
+    }
+  }
+  if (gap > 1.5 * beat) return 0;
+  if (
+    prev.attack.voice === hit.attack.voice &&
+    prev.attack.pitchMidi !== null &&
+    hit.attack.pitchMidi !== null &&
+    prev.attack.pitchMidi !== hit.attack.pitchMidi
+  )
+    return Math.sign(hit.attack.pitchMidi - prev.attack.pitchMidi);
+  for (const voice of PITCHED_LAYERS) {
+    const pitch = (s: StageHit) =>
+      s.event.attacks.find(
+        (a) =>
+          a.voice === voice &&
+          a.pitchMidi !== null &&
+          isEligibleAttack(a) &&
+          a.audibilityDb >= -15 &&
+          a.confidence >= 0.5,
+      )?.pitchMidi ?? null;
+    const from = pitch(prev);
+    const to = pitch(hit);
+    if (from !== null && to !== null && from !== to && getDistance(from, to) <= 12)
+      return Math.sign(to - from);
+  }
+  return 0;
+}
+
 // Precompute the musical choices once. The hand search can deviate from
 // them for timing, phrase joins, and to let the other hand take over.
 export function mapRoutes(
   group: readonly StageHit[],
   lanes: LaneCount,
   register: ReturnType<typeof readRegister>,
+  previous: StageHit | undefined,
 ) {
   const first = requireDefined(group[0], 'Missing first hit');
   const last = requireDefined(group.at(-1), 'Missing final hit');
@@ -115,15 +168,18 @@ export function mapRoutes(
     const preferred = figure(s, lanes, finger);
     const target = isReverse ? mirrorLane(lanes, preferred) : preferred;
     const pitch = register(s);
-    const prev = group[i - 1]?.attack;
-    let motion = 0;
-    if (prev?.voice === s.attack.voice && prev.pitchMidi !== null && s.attack.pitchMidi !== null)
-      motion = Math.sign(s.attack.pitchMidi - prev.pitchMidi);
+    const prev = group[i - 1] ?? previous;
+    const motion = pitchMotion(prev, s);
     const values = keys.map((k) => {
       const distance = getDistance(k, target);
       const isBass = s.attack.voice === 'bass' || s.attack.voice === 'kick';
       const isOuter = k === 0 || k === edge;
       let score = Number(distance === 0) * 2.4 - distance * (lanes === 6 ? 0.65 : 0.85);
+      if (s.touch && (s.touch.register !== null || s.touch.front > 0.36)) {
+        const p = s.touch.layer === 'bass' && lanes === 5 ? 0.5 : s.touch.point;
+        score -= getDistance(k / edge, p) * (s.touch.register !== null ? 6.5 : 3.5);
+        if (s.touch.isEntrance && s.touch.layer === 'vocal' && k >= lanes / 2) score += 1.3;
+      }
       if (pitch !== null)
         score -= getDistance(k / edge, pitch) * (s.theme === 'lyric' ? 4.2 : 2.25);
       if (isBass) score += Number(k === finger) * emphasis[s.theme];

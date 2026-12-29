@@ -33,7 +33,7 @@ export class BootErrorController {
   }
 
   start(): void {
-    if ('kind' in this.state) {
+    if (this.state.kind === 'closed') {
       return;
     }
     this.screen.render(null, this.state);
@@ -69,7 +69,7 @@ export class BootErrorController {
   }
 
   private apply(transition: (state: BootErrorState) => BootErrorState): void {
-    if ('kind' in this.state) {
+    if (this.state.kind === 'closed') {
       return;
     }
     const previous = this.state;

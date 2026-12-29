@@ -24,12 +24,12 @@ const ACCOUNT_PATH = '/api/dazbeat/account';
 export type FocusTarget = Pick<EventTarget, 'addEventListener' | 'removeEventListener'>;
 
 function parseAuthUserRecord(record: RecordModel): AuthUser {
-  const featuredAchievement = readRecordField(record, 'users', 'featuredAchievement', isString);
+  const featuredAchievement = readRecordField(record, USERS.featuredAchievement, isString);
   return {
-    id: readRecordField(record, 'users', 'id', isString),
-    email: readRecordField(record, 'users', 'email', isString),
-    nickname: readRecordField(record, 'users', 'nickname', isNickname),
-    isEditor: readRecordField(record, 'users', 'isEditor', isBoolean),
+    id: readRecordField(record, USERS.id, isString),
+    email: readRecordField(record, USERS.email, isString),
+    nickname: readRecordField(record, USERS.nickname, isNickname),
+    isEditor: readRecordField(record, USERS.isEditor, isBoolean),
     featuredAchievement: featuredAchievement === '' ? null : featuredAchievement,
   };
 }

@@ -104,6 +104,7 @@ const verifiedResponse = {
   score: 1000000,
   accuracy: 100,
   maxCombo: 1,
+  newAchievements: [],
   counts: {
     perfect: 1,
     great: 0,
@@ -230,12 +231,13 @@ describe('submitPlay', () => {
     expect(warn).toHaveBeenCalledWith(expect.any(String), 'COMBO_100');
   });
 
-  it('resolves no new achievements when the response has no newAchievements field', async () => {
-    respondWith(200, verifiedResponse);
+  it('rejects a response without newAchievements', async () => {
+    respondWith(200, {
+      ...verifiedResponse,
+      newAchievements: undefined,
+    });
 
-    const play = await submitSaved();
-
-    expect(play.newAchievements).toEqual([]);
+    await expect(submitSaved()).rejects.toThrow('newAchievements');
   });
 
   it('rejects when newAchievements is not a list of strings', async () => {

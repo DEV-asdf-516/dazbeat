@@ -28,7 +28,7 @@ export async function readRunState(stateUrl: URL): Promise<Map<string, SongRun>>
     if (
       isRecord(run) &&
       run['kind'] === 'generated' &&
-      typeof run['inputHash'] === 'string' &&
+      isString(run['inputHash']) &&
       isRecord(outputs) &&
       isRecord(levels)
     ) {

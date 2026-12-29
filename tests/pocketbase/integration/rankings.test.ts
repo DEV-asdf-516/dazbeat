@@ -7,6 +7,7 @@ import type PocketBase from 'pocketbase';
 import type { RecordModel } from 'pocketbase';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Leaderboard } from '../../../src/data/ranking.js';
+import { requireDefined } from '../../../src/invariant.js';
 import { GUEST_PLAYER_COUNTS } from '../../../src/pbSchema.js';
 import type { Chart, Difficulty, InputEvent, LaneCount } from '../../../src/rhythm/types.js';
 import {
@@ -242,7 +243,7 @@ describe('GET /api/dazbeat/leaderboards/{chartId}', () => {
     }
 
     for (const [index, chart] of charts.entries()) {
-      const player = players[index]!;
+      const player = requireDefined(players[index], 'Missing ranking player', index);
       const board = await readLeaderboard(player.client, chart.record.id);
       expect(board.totalPlayers).toBe(1);
       expect(board.top).toEqual([

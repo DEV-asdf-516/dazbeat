@@ -1,3 +1,4 @@
+import { getNoteEntryPlaybackMs } from '../../rhythm/notePosition.js';
 import { LeadInPlayback, getPreRollStartMs } from '../../audio/LeadInPlayback.js';
 import type {
   PlaybackChange,
@@ -6,7 +7,7 @@ import type {
 } from '../../audio/LeadInPlayback.js';
 import { RhythmClock } from '../../audio/RhythmClock.js';
 import { VideoPreload } from '../../audio/VideoPreload.js';
-import type { YouTubePlayer, YouTubePlayerHandlers } from '../../audio/YouTubePlayer.js';
+import type { PlaybackPlayer, PlaybackPlayerFactory } from '../../audio/YouTubePlayer.js';
 import type { PreparedChart, RankingSubmission } from '../../data/playSession.js';
 import type { PlaySubmission } from '../../data/playSubmission.js';
 import type { ChartRef } from '../../data/songs.js';
@@ -63,22 +64,12 @@ import { getRunEnding, getRunRecord, getUnsavedUpload } from './state/runEnding.
 import type { RunMode, SavedUpload } from './state/runEnding.js';
 import { getRunSection } from './state/runStart.js';
 import type { RunSection } from './state/runStart.js';
-import { WorldActivation } from './state/worldActivation.js';
-import type { SoundEffect } from '../ui/view/soundEffects.js';
+import { WorldActivationTracker } from './state/WorldActivationTracker.js';
+import type { SoundEffect } from '../ui/state/soundEffect.js';
 
 export interface RankedPlay {
   submit(sessionId: string, submission: PlaySubmission): Promise<RankingSubmission>;
   reportGuestPlayer(chartId: string, chartRevision: string): Promise<void>;
-}
-
-export type GameplayPlayer = Pick<
-  YouTubePlayer,
-  'requestPlay' | 'pause' | 'resume' | 'setVolume' | 'getBufferedEndSec' | 'destroy'
->;
-
-export interface GameplayPlayerFactory {
-  loadApi(): Promise<void>;
-  create(videoId: string, handlers: YouTubePlayerHandlers): GameplayPlayer;
 }
 
 export interface PlayScreen {
@@ -107,7 +98,7 @@ export interface GameplayPorts {
   readonly prepareChart: (ref: ChartRef) => Promise<PreparedChart>;
   readonly loadChart: (ref: ChartRef, isFresh: boolean) => Promise<Chart>;
   readonly rankedPlay: RankedPlay;
-  readonly players: GameplayPlayerFactory;
+  readonly players: PlaybackPlayerFactory;
   readonly now: () => number;
   // 콜백이 늦게 불린 프레임도 화면에는 제때 보이므로, 노트는 그 프레임의 시각으로 그린다.
   readonly frameNow: () => number;
@@ -120,16 +111,15 @@ interface LoadedChart {
 
 interface PreparedRun extends RunSection {
   readonly mode: RunMode;
-  readonly player: GameplayPlayer;
+  readonly player: PlaybackPlayer;
 }
 
 interface PlayRun extends PreparedRun {
   readonly playback: LeadInPlayback;
   readonly session: GameplaySession;
   readonly clock: RhythmClock;
-  readonly activation: WorldActivation;
+  readonly activation: WorldActivationTracker;
   readonly playScreen: PlayScreen;
-  status: PlaybackStatus;
   pressedLanes: PressedLanes;
 }
 
@@ -152,7 +142,7 @@ const PLAYBACK_FAILURE_ERRORS = {
 
 export class GameplayController {
   private execution: GameplayExecution = { kind: 'idle' };
-  private player: GameplayPlayer | null = null;
+  private player: PlaybackPlayer | null = null;
   private state: GameplayScreenState;
 
   constructor(
@@ -207,7 +197,7 @@ export class GameplayController {
     }
 
     const { chart, mode } = loaded;
-    let player: GameplayPlayer;
+    let player: PlaybackPlayer;
     try {
       player = this.ports.players.create(this.route.song.youtubeVideoId, {
         onReady: () => {
@@ -328,8 +318,8 @@ export class GameplayController {
         const run = this.getRun();
         const playingAction = getPlayingKeyAction(
           this.route.origin.quitKey,
-          state.buttons.isQuitConfirmOpen,
-          run.status,
+          state.buttons.quitConfirm.kind === 'open',
+          state.status.kind === 'none',
           key,
           isRepeat,
         );
@@ -353,17 +343,16 @@ export class GameplayController {
           case 'pressLane': {
             run.playScreen.pressLane(playingAction.lane);
             run.pressedLanes = addPressedLane(run.pressedLanes, playingAction.lane);
-            const events = run.session.press(playingAction.lane, run.clock.getTimeMs(atMs));
+            const events = run.session.press(playingAction.lane, run.clock.getJudgmentTimeMs(atMs));
             if (events.length > 0) {
               run.playScreen.showJudgments(events);
             }
             const progress = run.session.getProgress();
             // 확인 창이 열려 있어도 keyup 판정으로 실패할 수 있으므로 실패하면 확인 창을 닫는다.
             if (progress.outcome === 'failed') {
-              const onDone = this.enterEnding(run, progress);
+              this.apply(withFailure(state, { kind: 'none' }, progress.counts));
               run.playback.pause();
-              this.apply(withFailure(state, { kind: 'none' }));
-              run.playScreen.playFailure(onDone);
+              this.playFailure(run, progress);
             }
             return;
           }
@@ -419,17 +408,16 @@ export class GameplayController {
       return;
     }
     run.pressedLanes = action.pressedLanes;
-    const events = run.session.release(lane, run.clock.getTimeMs(atMs));
+    const events = run.session.release(lane, run.clock.getJudgmentTimeMs(atMs));
     if (events.length > 0) {
       run.playScreen.showJudgments(events);
     }
     const progress = run.session.getProgress();
     // 확인 창이 열려 있어도 keyup 판정으로 실패할 수 있으므로 실패하면 확인 창을 닫는다.
     if (progress.outcome === 'failed') {
-      const onDone = this.enterEnding(run, progress);
+      this.apply(withFailure(state, { kind: 'none' }, progress.counts));
       run.playback.pause();
-      this.apply(withFailure(state, { kind: 'none' }));
-      run.playScreen.playFailure(onDone);
+      this.playFailure(run, progress);
     }
   }
 
@@ -462,25 +450,22 @@ export class GameplayController {
           this.apply(this.withPlaybackChange(run, state, change));
           return;
         }
-        if (change.kind !== 'none') {
-          run.status = change.status;
-        }
         const frameAtMs = this.ports.frameNow();
-        const songTimeMs = run.clock.getTimeMs(frameAtMs);
-        const events = run.session.update(songTimeMs);
+        const judgmentTimeMs = run.clock.getJudgmentTimeMs(frameAtMs);
+        const events = run.session.update(judgmentTimeMs);
         if (events.length > 0) {
           run.playScreen.showJudgments(events);
         }
         const progress = run.session.getProgress();
         if (progress.outcome === 'failed') {
-          const onDone = this.enterEnding(run, progress);
+          this.apply(withFailure(state, change, progress.counts));
           run.playback.pause();
-          this.apply(withFailure(state, change));
-          run.playScreen.playFailure(onDone);
+          this.playFailure(run, progress);
           return;
         }
         const gameState = run.session.getState();
         const playbackMs = run.clock.getPlaybackMs(frameAtMs);
+        const renderTimeMs = run.clock.getRenderTimeMs(frameAtMs);
         const ending = getRunEnding(playbackMs, song.gameEndMs, progress);
         this.apply(
           withFrame(
@@ -488,14 +473,14 @@ export class GameplayController {
             change,
             ending.kind === 'continue' ? 'playing' : 'ending',
             run.session,
-            songTimeMs,
+            renderTimeMs,
             gameState,
-            getProgress(songTimeMs, song.gameStartMs, song.gameEndMs),
-            run.activation.advance(gameState.combo, songTimeMs),
+            getProgress(judgmentTimeMs, song.gameStartMs, song.gameEndMs),
+            run.activation.advance(gameState.combo, judgmentTimeMs),
             advanceEnteredNotes(
               run.chart.notes,
               getFrame(state)?.enteredNoteCount ?? 0,
-              songTimeMs,
+              renderTimeMs,
               (noteTimeMs, atSongTimeMs) => run.playScreen.hasNoteEntered(noteTimeMs, atSongTimeMs),
             ),
             playbackMs < run.gameStartMs,
@@ -562,9 +547,7 @@ export class GameplayController {
 
   close(): void {
     this.state = withClosed(this.state);
-    this.execution = { kind: 'idle' };
     this.player?.destroy();
-    this.player = null;
   }
 
   private apply(next: GameplayScreenState): void {
@@ -598,7 +581,7 @@ export class GameplayController {
       this.route,
       this.route,
       state.kind === 'ready' || state.kind === 'playing'
-        ? this.getRun().clock.getTimeMs(this.ports.now())
+        ? this.getRun().clock.getJudgmentTimeMs(this.ports.now())
         : 0,
     );
   }
@@ -622,13 +605,11 @@ export class GameplayController {
       case 'none':
         return state;
       case 'status':
-        run.status = change.status;
         return withPlaybackStatus(state, change.status);
       case 'failed':
         run.player.destroy();
         return this.fail(state, PLAYBACK_FAILURE_ERRORS[change.failure], change.failure);
       case 'resyncFailed':
-        run.status = change.status;
         return openQuitConfirm(withPlaybackStatus(state, change.status), 'resyncFailed');
     }
   }
@@ -638,10 +619,17 @@ export class GameplayController {
     const playScreen = this.screen.beginPlay(chart);
     // 채보 검증이 노트를 시간순으로 보장하므로 첫 노트가 가장 이르다.
     const firstNote = chart.notes[0];
+    const inputOffsets = {
+      judgmentMs: this.settings.inputOffsetMs,
+      renderMs: this.settings.inputOffsetMs,
+    };
     const noteEntryMs =
       firstNote === undefined
         ? null
-        : firstNote.timeMs - playScreen.approachMs - this.settings.inputOffsetMs - chart.offsetMs;
+        : getNoteEntryPlaybackMs(firstNote.timeMs, playScreen.approachMs, {
+            renderMs: inputOffsets.renderMs,
+            chartMs: chart.offsetMs,
+          });
     const playbackStartMs = getPlaybackStartMs(run.gameStartMs);
     const playback = new LeadInPlayback(run.player, this.ports.now, {
       playbackStartMs,
@@ -651,11 +639,10 @@ export class GameplayController {
     const session = new GameplaySession(chart, JUDGMENT_WINDOWS, {
       canFail: run.mode.kind === 'standard',
     });
-    const clock = new RhythmClock(playback, this.settings.inputOffsetMs, chart.offsetMs, {
+    const clock = new RhythmClock(playback, inputOffsets, chart.offsetMs, {
       audioStartTimeSec: 0,
       songStartMs: 0,
     });
-    const { status } = playback;
     this.execution = {
       kind: 'playing',
       run: {
@@ -663,16 +650,19 @@ export class GameplayController {
         playback,
         session,
         clock,
-        activation: new WorldActivation(
+        activation: new WorldActivationTracker(
           getJudgmentEventCount(chart.notes),
-          clock.getTimeMs(this.ports.now()),
+          clock.getJudgmentTimeMs(this.ports.now()),
         ),
         playScreen,
-        status,
         pressedLanes: new Set(),
       },
     };
-    return status;
+    return playback.status;
+  }
+
+  private playFailure(run: PlayRun, result: GameplayResult): void {
+    run.playScreen.playFailure(this.enterEnding(run, result));
   }
 
   // 연출이 끝나기 전에 나가기·close 로 단계가 바뀌면 결과 화면으로 가지 않는다.

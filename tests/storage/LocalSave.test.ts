@@ -120,6 +120,7 @@ describe('LocalSave settings', () => {
       laneMode: 6,
       keyBindings: CUSTOM_KEY_BINDINGS,
       mvMode: DEFAULT_SETTINGS.mvMode,
+      isAccuracyShown: false,
       language: DEFAULT_SETTINGS.language,
     });
     expect(warnSpy).toHaveBeenCalledTimes(1);
@@ -263,6 +264,7 @@ describe('LocalSave settings', () => {
       laneMode: 5,
       keyBindings: CUSTOM_KEY_BINDINGS,
       mvMode: 'blur',
+      isAccuracyShown: true,
       language: 'ja',
     };
     save.saveSettings(settings);
@@ -301,36 +303,44 @@ describe('LocalSave settings', () => {
       mutedVolumes: [],
       scrollSpeedUnit: 'multiplier',
       mvMode: 'dim',
+      isAccuracyShown: false,
       language: null,
     });
     expect(warnSpy).toHaveBeenCalledTimes(1);
   });
 
-  it('treats missing muted volumes as none muted without warning', () => {
-    storage.setItem(
-      SETTINGS_KEY,
-      JSON.stringify({
-        ...DEFAULT_SETTINGS,
-        mutedVolumes: undefined,
-      }),
-    );
-    expect(save.loadSettings()).toEqual(DEFAULT_SETTINGS);
-    expect(warnSpy).not.toHaveBeenCalled();
-  });
-
-  it('treats a missing speed unit as the multiplier without warning', () => {
-    storage.setItem(
-      SETTINGS_KEY,
-      JSON.stringify({
-        ...DEFAULT_SETTINGS,
-        scrollSpeedUnit: undefined,
-      }),
-    );
-    expect(save.loadSettings()).toEqual(DEFAULT_SETTINGS);
+  it('loads a saved accuracy display without warning', () => {
+    const settings: Settings = {
+      ...DEFAULT_SETTINGS,
+      isAccuracyShown: true,
+    };
+    save.saveSettings(settings);
+    expect(save.loadSettings()).toEqual(settings);
     expect(warnSpy).not.toHaveBeenCalled();
   });
 
   it.each([
+    ['a missing accuracy display', undefined],
+    ['a non-boolean accuracy display', 'true'],
+  ])('replaces %s with off, warning once', (_label, isAccuracyShown) => {
+    storage.setItem(
+      SETTINGS_KEY,
+      JSON.stringify({
+        ...DEFAULT_SETTINGS,
+        mvMode: 'blur',
+        isAccuracyShown,
+      }),
+    );
+    expect(save.loadSettings()).toEqual({
+      ...DEFAULT_SETTINGS,
+      mvMode: 'blur',
+      isAccuracyShown: false,
+    });
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['a missing speed unit', undefined],
     ['an unknown speed unit', 'percent'],
     ['a non-string speed unit', 2],
   ])('replaces %s with the multiplier, warning once', (_label, scrollSpeedUnit) => {
@@ -350,6 +360,7 @@ describe('LocalSave settings', () => {
   });
 
   it.each([
+    ['a missing value', undefined],
     ['an unknown volume', ['masterVolume']],
     ['a duplicated volume', ['musicVolume', 'musicVolume']],
     ['a non-array value', 'musicVolume'],
@@ -375,15 +386,12 @@ describe('LocalSave settings', () => {
     expect(warnSpy).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ['a missing language', undefined],
-    ['a null language', null],
-  ])('treats %s as not chosen without warning', (_label, language) => {
+  it('treats a null language as not chosen without warning', () => {
     storage.setItem(
       SETTINGS_KEY,
       JSON.stringify({
         ...DEFAULT_SETTINGS,
-        language,
+        language: null,
       }),
     );
     expect(save.loadSettings()).toEqual(DEFAULT_SETTINGS);
@@ -391,6 +399,7 @@ describe('LocalSave settings', () => {
   });
 
   it.each([
+    ['a missing language', undefined],
     ['an unsupported language', 'fr'],
     ['a non-string language', 1],
   ])('replaces %s with null, warning once', (_label, language) => {
@@ -572,7 +581,7 @@ describe('LocalSave revision notices', () => {
     );
   });
 
-  it('ignores malformed entries and warns when the JSON is broken', () => {
+  it('ignores malformed entries and broken JSON with a warning', () => {
     storage.setItem(
       REVISION_NOTICES_KEY,
       JSON.stringify({
@@ -584,7 +593,7 @@ describe('LocalSave revision notices', () => {
 
     storage.setItem(REVISION_NOTICES_KEY, '{');
     expect(save.loadRevisionNotices()).toEqual(new Map());
-    expect(warnSpy).toHaveBeenCalledOnce();
+    expect(warnSpy).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -603,7 +612,7 @@ describe('LocalSave guest player reports', () => {
     expect(save.isGuestPlayerReported('chart-b', 'rev-1')).toBe(true);
   });
 
-  it('ignores malformed entries and warns when the JSON is broken', () => {
+  it('ignores malformed entries and broken JSON with a warning', () => {
     storage.setItem(
       GUEST_PLAYER_REPORTS_KEY,
       JSON.stringify({
@@ -616,7 +625,7 @@ describe('LocalSave guest player reports', () => {
 
     storage.setItem(GUEST_PLAYER_REPORTS_KEY, '{');
     expect(save.isGuestPlayerReported('chart-a', 'rev-1')).toBe(false);
-    expect(warnSpy).toHaveBeenCalledOnce();
+    expect(warnSpy).toHaveBeenCalledTimes(3);
   });
 });
 

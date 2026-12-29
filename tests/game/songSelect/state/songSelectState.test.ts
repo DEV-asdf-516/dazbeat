@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { ALL_SONGS_QUERY } from '../../../../src/data/songs.js';
 import type { Song, SongFilter } from '../../../../src/data/songs.js';
 import { SongFeed } from '../../../../src/game/app/SongFeed.js';
+import type { SongSelectRestore } from '../../../../src/game/app/sceneRoutes.js';
 import type { Difficulty, LaneCount } from '../../../../src/rhythm/types.js';
 import { recordKey } from '../../../../src/storage/chartRecords.js';
 import type { ChartRecord, ChartRecords } from '../../../../src/storage/chartRecords.js';
@@ -11,8 +12,7 @@ import {
   withControlsOpen,
 } from '../../../../src/game/app/controlsGuide.js';
 import {
-  canSelectRandomSong,
-  createSongSelectState,
+  isActionEnabled,
   getActionAppearance,
   focusLevelSlider,
   getChangedRegions,
@@ -21,13 +21,12 @@ import {
   getListMotion,
   getLoadingMoreAnchor,
   getSelectedLevel,
-  getSelectedRecord,
+  getSelectedRecordView,
   getShiftedRowIndices,
   isListScrolled,
   getPlayableSelection,
   getSongRow,
   getSongDifficultyAppearance,
-  getSongRowNodeId,
   getSongSelectNotice,
   getSongSelectRestore,
   hoverSongSelectButton,
@@ -37,6 +36,7 @@ import {
   moveDifficulty,
   moveLevelHandle,
   moveSong,
+  openSongSelect,
   readSongSelectShortcut,
   releaseHover,
   selectDifficulty,
@@ -77,12 +77,35 @@ function createState(
   laneCount: LaneCount,
   visibleRowCount = ROW_COUNT,
 ): SongSelectState {
-  return createSongSelectState({
-    songs,
-    filter,
-    laneCount,
-    visibleRowCount,
-  });
+  const catalog = new SongFeed(ALL_SONGS_QUERY, () => Promise.reject(new Error('Not used')));
+  const { state } = openSongSelect(catalog, laneCount, visibleRowCount, undefined);
+  return withFilter(state, filter, songs);
+}
+
+async function restoreState(
+  songs: readonly Song[],
+  filter: SongFilter,
+  laneCount: LaneCount,
+  target: Omit<SongSelectRestore, 'feed' | 'tabPositions'>,
+  visibleRowCount = ROW_COUNT,
+): Promise<SongSelectState> {
+  const feed = new SongFeed(
+    {
+      ...ALL_SONGS_QUERY,
+      category: filter,
+    },
+    () =>
+      Promise.resolve({
+        songs,
+        next: null,
+      }),
+  );
+  await feed.requestRemaining();
+  return openSongSelect(feed, laneCount, visibleRowCount, {
+    ...target,
+    feed,
+    tabPositions: new Map(),
+  }).state;
 }
 
 function makeSongs(count: number): readonly Song[] {
@@ -179,12 +202,11 @@ function viewOf(
     state,
     notice: null,
     isLoadingMore: false,
-    songCount: state.songs.length,
     ...overrides,
   };
 }
 
-describe('createSongSelectState', () => {
+describe('opening the song list', () => {
   it('starts on the given filter with the first song and its first available difficulty', () => {
     const state = createState([EASY_HARD_SONG, FULL_SONG], 'original', 4);
 
@@ -285,15 +307,15 @@ describe('selectRandomSong', () => {
   it('is disabled and keeps the state with one playable song or less', () => {
     const state = createState([FULL_SONG, NO_CHART_SONG], 'all', 4);
 
-    expect(canSelectRandomSong(state)).toBe(false);
+    expect(isActionEnabled(state, 'random')).toBe(false);
     expect(selectRandomSong(state, () => 0)).toBe(state);
-    expect(canSelectRandomSong(createState(SONGS, 'all', 4))).toBe(true);
+    expect(isActionEnabled(createState(SONGS, 'all', 4), 'random')).toBe(true);
   });
 
   it('is disabled for an empty list', () => {
     const state = createState([], 'all', 4);
 
-    expect(canSelectRandomSong(state)).toBe(false);
+    expect(isActionEnabled(state, 'random')).toBe(false);
     expect(selectRandomSong(state, () => 0)).toBe(state);
   });
 
@@ -310,7 +332,7 @@ describe('selectRandomSong', () => {
 
     expect(songOf(selectRandomSong(state, () => 0))).toBe(COVER_SONG);
     expect(songOf(selectRandomSong(state, () => 0.99))).toBe(COVER_SONG);
-    expect(canSelectRandomSong(createState([FULL_SONG, fiveLaneSong], 'all', 4))).toBe(false);
+    expect(isActionEnabled(createState([FULL_SONG, fiveLaneSong], 'all', 4), 'random')).toBe(false);
   });
 
   it('picks from every candidate when the current song has no charts', () => {
@@ -442,22 +464,15 @@ describe('withFilter', () => {
   });
 });
 
-describe('createSongSelectState with a restore target', () => {
+describe('opening the song list with a restore target', () => {
   const restored = (
     songs: readonly Song[],
-    target: NonNullable<Parameters<typeof createSongSelectState>[0]['target']>,
+    target: Parameters<typeof restoreState>[3],
     visibleRowCount = ROW_COUNT,
-  ): SongSelectState =>
-    createSongSelectState({
-      songs,
-      filter: 'cover',
-      laneCount: 4,
-      visibleRowCount,
-      target,
-    });
+  ): Promise<SongSelectState> => restoreState(songs, 'cover', 4, target, visibleRowCount);
 
-  it('finds the song by id even when its position changed', () => {
-    const state = restored(SONGS, {
+  it('finds the song by id even when its position changed', async () => {
+    const state = await restored(SONGS, {
       index: 0,
       topIndex: 0,
       songId: COVER_SONG.id,
@@ -469,10 +484,10 @@ describe('createSongSelectState with a restore target', () => {
     expect(difficultyOf(state)).toBe('hard');
   });
 
-  it('uses the index clamped to the list when the song id is null or missing', () => {
+  it('uses the index clamped to the list when the song id is null or missing', async () => {
     expect(
       indexOf(
-        restored(SONGS, {
+        await restored(SONGS, {
           index: 1,
           topIndex: 0,
           songId: null,
@@ -482,7 +497,7 @@ describe('createSongSelectState with a restore target', () => {
     ).toBe(1);
     expect(
       indexOf(
-        restored(SONGS, {
+        await restored(SONGS, {
           index: 99,
           topIndex: 0,
           songId: 'missing',
@@ -492,7 +507,7 @@ describe('createSongSelectState with a restore target', () => {
     ).toBe(2);
     expect(
       indexOf(
-        restored(SONGS, {
+        await restored(SONGS, {
           index: -3,
           topIndex: 0,
           songId: 'missing',
@@ -502,8 +517,8 @@ describe('createSongSelectState with a restore target', () => {
     ).toBe(0);
   });
 
-  it('falls back to the first difficulty of a song without the restored one', () => {
-    const state = restored(SONGS, {
+  it('falls back to the first difficulty of a song without the restored one', async () => {
+    const state = await restored(SONGS, {
       index: 0,
       topIndex: 0,
       songId: COVER_SONG.id,
@@ -513,8 +528,8 @@ describe('createSongSelectState with a restore target', () => {
     expect(difficultyOf(state)).toBe('normal');
   });
 
-  it('has no song, no window offset and remembers the restored difficulty for an empty list', () => {
-    const state = restored([], {
+  it('has no song, no window offset and remembers the restored difficulty for an empty list', async () => {
+    const state = await restored([], {
       index: 4,
       topIndex: 2,
       songId: COVER_SONG.id,
@@ -529,8 +544,8 @@ describe('createSongSelectState with a restore target', () => {
     });
   });
 
-  it('keeps the row the song was on even when the song is found at another index', () => {
-    const state = restored(
+  it('keeps the row the song was on even when the song is found at another index', async () => {
+    const state = await restored(
       makeSongs(20),
       {
         index: 6,
@@ -546,9 +561,9 @@ describe('createSongSelectState with a restore target', () => {
     expect(difficultyOf(state)).toBe('normal');
   });
 
-  it('fits the kept row to the ends of the list', () => {
-    const near = (songId: string) =>
-      restored(
+  it('fits the kept row to the ends of the list', async () => {
+    const near = async (songId: string) => {
+      const state = await restored(
         makeSongs(20),
         {
           index: 6,
@@ -557,10 +572,12 @@ describe('createSongSelectState with a restore target', () => {
           difficulty: null,
         },
         5,
-      ).topIndex;
+      );
+      return state.topIndex;
+    };
 
-    expect(near('song-1')).toBe(0);
-    expect(near('song-19')).toBe(15);
+    expect(await near('song-1')).toBe(0);
+    expect(await near('song-19')).toBe(15);
   });
 });
 
@@ -660,26 +677,6 @@ describe('getPlayableSelection', () => {
   it('returns null for a song without charts', () => {
     const noCharts = makeSong('none', 'original', {});
     expect(getPlayableSelection(createState([noCharts], 'all', 4))).toBeNull();
-  });
-});
-
-describe('getSongRowNodeId', () => {
-  it('shows selected regardless of record', () => {
-    expect(getSongRowNodeId('selected', null)).toBe('R17');
-    expect(getSongRowNodeId('selected', CLEARED)).toBe('R17');
-  });
-
-  it('shows hover over the persistent state', () => {
-    expect(getSongRowNodeId('hovered', null)).toBe('R16');
-    expect(getSongRowNodeId('hovered', CLEARED)).toBe('R16');
-  });
-
-  it('shows idle without a record', () => {
-    expect(getSongRowNodeId('idle', null)).toBe('R15');
-  });
-
-  it('shows cleared for a record', () => {
-    expect(getSongRowNodeId('idle', CLEARED)).toBe('R18');
   });
 });
 
@@ -785,6 +782,26 @@ describe('getSongRow', () => {
     ]);
 
     expect(nodeIds(windowRows(withLocalRecords(onNormal, records)))).toEqual(['R17', 'R15', 'R18']);
+  });
+
+  it('shows the selection over the hover and the hover over the record', () => {
+    const state = withLocalRecords(
+      createState(SONGS, 'all', 4),
+      new Map([
+        [recordKey(FULL_SONG.id, 4, 'easy'), CLEARED],
+        [recordKey(EASY_HARD_SONG.id, 4, 'easy'), CLEARED],
+      ]),
+    );
+    const hoverAt = (slot: number) =>
+      setHover(state, {
+        kind: 'row',
+        slot,
+      });
+
+    expect(nodeIds(windowRows(state))).toEqual(['R17', 'R18', 'R15']);
+    expect(nodeIds(windowRows(hoverAt(0)))).toEqual(['R17', 'R18', 'R15']);
+    expect(nodeIds(windowRows(hoverAt(1)))).toEqual(['R17', 'R16', 'R15']);
+    expect(nodeIds(windowRows(hoverAt(2)))).toEqual(['R17', 'R18', 'R16']);
   });
 
   it('has no record chart in any row while a song without charts is selected', () => {
@@ -1191,23 +1208,17 @@ describe('lane count', () => {
     expect(getPlayableSelection(moveSong(state, 1))).toBeNull();
   });
 
-  it('restores the same difficulty only when the lane count has it', () => {
+  it('restores the same difficulty only when the lane count has it', async () => {
     const restored = (laneCount: LaneCount) =>
-      createSongSelectState({
-        songs: [mixedSong],
-        filter: 'all',
-        laneCount,
-        visibleRowCount: ROW_COUNT,
-        target: {
-          index: 0,
-          topIndex: 0,
-          songId: mixedSong.id,
-          difficulty: 'hard',
-        },
+      restoreState([mixedSong], 'all', laneCount, {
+        index: 0,
+        topIndex: 0,
+        songId: mixedSong.id,
+        difficulty: 'hard',
       });
 
-    expect(difficultyOf(restored(4))).toBe('hard');
-    expect(difficultyOf(restored(5))).toBe('normal');
+    expect(difficultyOf(await restored(4))).toBe('hard');
+    expect(difficultyOf(await restored(5))).toBe('normal');
   });
 
   it('keeps the lane count through filter and song list changes', () => {
@@ -1232,15 +1243,20 @@ describe('lane count', () => {
   });
 });
 
-describe('getSelectedRecord', () => {
+describe('getSelectedRecordView', () => {
   it('reads the record of the playable selection', () => {
     const state = withLocalRecords(
       createState(SONGS, 'all', 4),
       new Map([[recordKey(FULL_SONG.id, 4, 'easy'), PLAYED]]),
     );
 
-    expect(getSelectedRecord(state)).toBe(PLAYED);
-    expect(getSelectedRecord(moveSong(state, 1))).toBeNull();
+    expect(getSelectedRecordView(state)).toEqual({
+      kind: 'record',
+      score: PLAYED.score,
+      accuracy: PLAYED.accuracy,
+      grade: 'C',
+    });
+    expect(getSelectedRecordView(moveSong(state, 1))).toEqual({ kind: 'none' });
   });
 });
 

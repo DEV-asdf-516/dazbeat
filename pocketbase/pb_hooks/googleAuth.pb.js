@@ -9,7 +9,8 @@ onBootstrap((e) => {
   if (clientId === '' || clientSecret === '') {
     return;
   }
-  const users = e.app.findCollectionByNameOrId('users');
+  const { USERS_COLLECTION } = require(`${__hooks}/lib/account/dto.cjs`);
+  const users = e.app.findCollectionByNameOrId(USERS_COLLECTION);
   const current = users.oauth2.providers.find((provider) => provider.name === 'google');
   if (
     current !== undefined &&

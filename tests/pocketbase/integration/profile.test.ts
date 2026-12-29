@@ -238,6 +238,7 @@ describe('saving the nickname through the users API', () => {
     ['two characters', '가나', '가나'],
     ['sixteen characters', 'abcdefghij가나다라마바', 'abcdefghij가나다라마바'],
     ['surrounding spaces', '  Star_-9  ', 'Star_-9'],
+    ['jamo only', 'ㄱㄴ', 'ㄱㄴ'],
     ['a decomposed syllable', '다라', '다라'],
   ])('saves %s normalized', async (_case, nickname, expected) => {
     const player = await newPlayer();
@@ -251,6 +252,8 @@ describe('saving the nickname through the users API', () => {
   it.each([
     ['one character', '가'],
     ['seventeen characters', 'abcdefghij가나다라마바사'],
+    ['one character after trimming', ' a '],
+    ['a space inside', 'a b'],
     ['a symbol outside _ and -', 'star!'],
   ])('rejects %s with invalid_nickname', async (_case, nickname) => {
     const player = await newPlayer();
@@ -338,6 +341,16 @@ describe('GET /api/dazbeat/me/nickname/available', () => {
     const player = await newPlayer();
 
     await expectRejection(checkNickname(player.client, 'star!'), 400, 'invalid_nickname');
+  });
+
+  it('rejects a request without a nickname', async () => {
+    const player = await newPlayer();
+
+    await expectRejection(
+      player.client.send('/api/dazbeat/me/nickname/available', { method: 'GET' }),
+      400,
+      'invalid_request',
+    );
   });
 
   it('rejects a guest', async () => {

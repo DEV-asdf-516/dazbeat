@@ -46,11 +46,17 @@ import {
   ZODIAC_AREA_LEFT_X_PX,
   ZODIAC_MAX_SPAN_PX,
   LANE_STAR_ID,
+  LIST_WHEEL_STEP_PX,
+  MY_RANK_VALUE_WEIGHT,
+  ROW_FILL_WIDTH_PX,
+  ROW_FILL_X_PX,
+  TITLE_CATEGORY_GAP_PX,
   addLaneMarks,
   fitSongTitle,
   renderLaneMarks,
 } from '../ui/view/widgets/songDetailLayout.js';
 import type { LaneMarks } from '../ui/view/widgets/songDetailLayout.js';
+import { SONG_LIST_VISIBLE_ROWS } from '../ui/state/songListRows.js';
 import { SoundEffects, queueSoundEffects } from '../ui/view/soundEffects.js';
 import {
   CATEGORY_COLORS,
@@ -67,13 +73,14 @@ import { ConfirmDialog } from '../ui/view/widgets/ConfirmDialog.js';
 import {
   addSignInFailureDialog,
   getSignInFailureDialog,
-} from '../ui/view/widgets/SignInFailureDialog.js';
+} from '../ui/view/widgets/signInFailure.js';
 import type { ConfirmDialogContent } from '../ui/view/widgets/ConfirmDialog.js';
 import {
   getAccountPanelButtonView,
   getSignInFailureButtonView,
 } from '../ui/state/accountIdentity.js';
 import type { AccountSource } from '../ui/state/accountIdentity.js';
+import { AccountCorner } from '../ui/view/widgets/accountCard.js';
 import { MenuSceneChrome, getMenuSceneTextureUses } from '../ui/view/widgets/MenuSceneChrome.js';
 import { NoticeText } from '../ui/view/widgets/NoticeText.js';
 import { setFittedText } from '../ui/view/widgets/fitText.js';
@@ -90,7 +97,6 @@ import { LOADING_STAR_ID } from '../ui/view/widgets/LoadingStar.js';
 import { RankingController } from './RankingController.js';
 import type { RankingPorts, RankingScreen } from './RankingController.js';
 import {
-  RANKING_VISIBLE_ROWS,
   getChangedRegions,
   getMyRankView,
   getRankingBackView,
@@ -125,8 +131,6 @@ const ACCURACY_TYPE = {
   sizePx: 20,
   weight: 500,
 } as const;
-const ROW_FILL_X_PX = LIST_PANEL.xPx + 8;
-const ROW_FILL_WIDTH_PX = LIST_PANEL.widthPx - 16;
 const BADGE_X_PX = 152;
 const BADGE_NUMBER_SIZE_PX = 32;
 const RANK_CENTER_X_PX = 212;
@@ -140,7 +144,6 @@ const SCORE_RIGHT_X_PX = 706;
 // 오른쪽 정렬한 점수의 가장 긴 폭(170,000)과 사이 여백을 남기고 닉네임을 자른다.
 const NICKNAME_RIGHT_X_PX = SCORE_RIGHT_X_PX - 120;
 const ACCURACY_RIGHT_X_PX = 807;
-const CATEGORY_GAP_PX = 8;
 // 곡 선택의 BEST 기록 묶음과 같은 자리와 문법으로 MY RANK 를 둔다.
 const MY_RANK_GAP_PX = 40;
 const MY_RANK_VALUE_GAP_PX = 14;
@@ -151,8 +154,6 @@ const MY_RANK_SIGN_IN_TYPE = {
 };
 // 곡 선택의 RANDOM, PLAY 위까지 남는 하늘과 같은 높이에서 별자리를 끝낸다.
 const ZODIAC_BOTTOM_Y_PX = LIST_PANEL.yPx + LIST_PANEL.heightPx - ZODIAC_AREA_GAP_PX * 2;
-// 마우스 휠 한 칸의 이동량(브라우저 기본 100px)에 한 줄씩 넘어가게 한다.
-const WHEEL_STEP_PX = 100;
 
 interface RowView {
   readonly fill: Phaser.GameObjects.Rectangle;
@@ -233,7 +234,7 @@ export class RankingScene extends Phaser.Scene {
               setTextColor(view.categoryText, CATEGORY_COLORS[song.category]);
               view.categoryText
                 .setText(song.category.toUpperCase())
-                .setY(view.titleText.y + view.titleText.height + CATEGORY_GAP_PX);
+                .setY(view.titleText.y + view.titleText.height + TITLE_CATEGORY_GAP_PX);
               renderLaneMarks(view.laneMarks, view.categoryText, laneCount);
               const myRankYPx = view.categoryText.y + view.categoryText.height + MY_RANK_GAP_PX;
               const valueXPx = INFO_X_PX + view.myRankLabel.width + MY_RANK_VALUE_GAP_PX;
@@ -442,7 +443,7 @@ export class RankingScene extends Phaser.Scene {
               );
               break;
             case 'controlsEntry':
-              view.chrome.renderControlsEntry(isControlsEntryHovered(next.hover));
+              controlsEntry.render(isControlsEntryHovered(next.hover));
               break;
             case 'controlsClose':
               view.chrome.controls.closeButton.render(getControlsCloseView(next.hover));
@@ -455,8 +456,8 @@ export class RankingScene extends Phaser.Scene {
               break;
             case 'accountButton': {
               const views = getAccountPanelButtonView(next.hover);
-              view.chrome.accountCorner.nameplate.renderButton(views.accountProfile);
-              view.chrome.accountCorner.signInButton.render(views.accountSignIn);
+              accountCorner.nameplate.renderButton(views.accountProfile);
+              accountCorner.signInButton.render(views.accountSignIn);
               break;
             }
           }
@@ -465,8 +466,8 @@ export class RankingScene extends Phaser.Scene {
       playSound: (sound) => soundEffects.play(sound),
       renderAccount: () => {
         const identity = this.account.getIdentity();
-        view.chrome.accountCorner.nameplate.render(identity);
-        view.chrome.accountCorner.renderSignIn(identity);
+        accountCorner.nameplate.render(identity);
+        accountCorner.renderSignIn(identity);
       },
       openProfile: () => {
         this.exit = exitScene(this, this.exit, {
@@ -490,17 +491,12 @@ export class RankingScene extends Phaser.Scene {
       },
     };
     const chart = data.chart;
-    const controller = new RankingController(this.ports, screen, chart, WHEEL_STEP_PX);
+    const controller = new RankingController(this.ports, screen, chart, LIST_WHEEL_STEP_PX);
     const chrome = new MenuSceneChrome(
       this,
       {
         celestial: this.celestial,
         screen: 'songSelect',
-        account: {
-          kind: 'corner',
-          catalog: this.account.catalog,
-          pointer: controller,
-        },
       },
       {
         isLeaving: () => this.exit.kind === 'leaving',
@@ -510,9 +506,10 @@ export class RankingScene extends Phaser.Scene {
       },
       controller,
     );
+    const accountCorner = new AccountCorner(this, this.account.catalog, controller);
     const identity = this.account.getIdentity();
-    chrome.accountCorner.nameplate.render(identity);
-    chrome.accountCorner.renderSignIn(identity);
+    accountCorner.nameplate.render(identity);
+    accountCorner.renderSignIn(identity);
     addGlassPanel(this, LIST_PANEL, RADIUS.smallPx);
     this.cameras.main.fadeIn(MOTION.mediumMs);
     const title = this.add.text(
@@ -542,7 +539,7 @@ export class RankingScene extends Phaser.Scene {
       backButton: requireDefined(backButton, 'Missing ranking header button', 'BACK'),
       totalLabel,
       totalValue,
-      rows: Array.from({ length: RANKING_VISIBLE_ROWS }, (_, index) => this.createRow(index)),
+      rows: Array.from({ length: SONG_LIST_VISIBLE_ROWS }, (_, index) => this.createRow(index)),
       rowIndicator: this.add.text(
         PAGE_X_PX,
         PAGE_Y_PX,
@@ -582,7 +579,7 @@ export class RankingScene extends Phaser.Scene {
         0,
         TITLE_Y_PX,
         '',
-        textStyle('primary', CELESTIAL_COLORS.selected, 700),
+        textStyle('primary', CELESTIAL_COLORS.selected, MY_RANK_VALUE_WEIGHT),
       ),
       myRankInfo: this.add.text(
         0,
@@ -625,7 +622,7 @@ export class RankingScene extends Phaser.Scene {
       // 불러오기 대화상자 위에 오도록 나중에 만든다.
       signInFailure: addSignInFailureDialog(this, pointButton(controller, 'signInFailureClose')),
     };
-    chrome.start(title.getBounds());
+    const controlsEntry = chrome.start(title.getBounds());
     const soundEffects = new SoundEffects(this, this.save.loadSettings());
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => controller.close());
     const panel = new Phaser.Geom.Rectangle(

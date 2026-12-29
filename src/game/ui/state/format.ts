@@ -21,6 +21,13 @@ export function formatClockTime(timeMs: number): string {
   return `${minutes}:${String(seconds).padStart(2, '0')}`;
 }
 
+export function formatDate(atMs: number): string {
+  const date = new Date(atMs);
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${date.getFullYear()}.${month}.${day}`;
+}
+
 export function formatLaneCount(laneCount: LaneCount): string {
   return `${laneCount}K`;
 }

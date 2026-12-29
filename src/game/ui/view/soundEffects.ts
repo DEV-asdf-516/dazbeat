@@ -1,22 +1,20 @@
+import type { SoundEffect } from '../state/soundEffect.js';
 import Phaser from 'phaser';
 import { requireDefined } from '../../../invariant.js';
 import { publicAssetUrl } from '../../../publicAsset.js';
 import { getAudibleVolume } from '../../../storage/settings.js';
 import type { Settings } from '../../../storage/settings.js';
+import { msToSec, secToMs } from '../../../time.js';
 import { warnOnLoadError } from './textures/loadWarning.js';
 
-export type SoundEffect =
-  | 'lanePress'
-  | 'judgeGood'
-  | 'judgeBad'
-  | 'judgeMiss'
-  | 'menuFocus'
-  | 'equip'
-  | 'unequip'
-  | 'close'
-  | 'click';
+type SoundEffectGroup = 'lane' | 'judgment' | 'menu' | 'calibration';
 
-type SoundEffectGroup = 'lane' | 'judgment' | 'menu';
+const GROUP_VOLUME_FIELDS: Readonly<Record<SoundEffectGroup, 'effectVolume' | 'musicVolume'>> = {
+  lane: 'effectVolume',
+  judgment: 'effectVolume',
+  menu: 'effectVolume',
+  calibration: 'musicVolume',
+};
 
 const SOUND_EFFECTS: Record<SoundEffect, { key: string; url: string; group: SoundEffectGroup }> = {
   lanePress: {
@@ -64,6 +62,11 @@ const SOUND_EFFECTS: Record<SoundEffect, { key: string; url: string; group: Soun
     url: publicAssetUrl('/assets/audio/sfx/click.wav'),
     group: 'menu',
   },
+  calibrationBeat: {
+    key: 'sfx-calibration-beat',
+    url: publicAssetUrl('/assets/audio/sfx/calibration-beat.wav'),
+    group: 'calibration',
+  },
 };
 
 const GROUP_KEYS = new Map<SoundEffectGroup, Set<string>>();
@@ -91,9 +94,11 @@ export function queueSoundEffects(scene: Phaser.Scene): void {
 export class SoundEffects {
   private readonly manager: Phaser.Sound.WebAudioSoundManager | null;
   private readonly loadedKeys: ReadonlySet<string>;
-  private readonly volume: number;
 
-  constructor(scene: Phaser.Scene, settings: Pick<Settings, 'effectVolume' | 'mutedVolumes'>) {
+  constructor(
+    scene: Phaser.Scene,
+    private readonly settings: Pick<Settings, 'effectVolume' | 'musicVolume' | 'mutedVolumes'>,
+  ) {
     const { sound } = scene;
     this.manager = sound instanceof Phaser.Sound.WebAudioSoundManager ? sound : null;
     this.loadedKeys = new Set(
@@ -101,10 +106,19 @@ export class SoundEffects {
         .map(({ key }) => key)
         .filter((key) => scene.cache.audio.exists(key)),
     );
-    this.volume = getAudibleVolume(settings, 'effectVolume') * SOUND_EFFECT_GAIN;
   }
 
-  play(effect: SoundEffect): void {
+  playHeardAfter(effect: SoundEffect, heardAfterMs: number): void {
+    if (this.manager === null) {
+      return;
+    }
+    const { context } = this.manager;
+    const outputLatencySec = 'outputLatency' in context ? context.outputLatency : 0;
+    const latencyMs = secToMs(context.baseLatency + outputLatencySec);
+    this.play(effect, Math.max(0, heardAfterMs - latencyMs));
+  }
+
+  play(effect: SoundEffect, delayMs = 0): void {
     const { manager } = this;
     const { key, group } = SOUND_EFFECTS[effect];
     // locked 만 보면 창 비활성으로 suspend 된 동안 요청이 쌓였다가 복귀 때 몰아서 난다.
@@ -117,6 +131,9 @@ export class SoundEffects {
       .filter((playingSound) => groupKeys.has(playingSound.key));
     // stop() 만 하면 완료 이벤트가 없어 매니저에서 제거되지 않는다.
     playing.at(-MAX_PLAYING_PER_GROUP)?.destroy();
-    manager.play(key, { volume: this.volume });
+    manager.play(key, {
+      volume: getAudibleVolume(this.settings, GROUP_VOLUME_FIELDS[group]) * SOUND_EFFECT_GAIN,
+      delay: msToSec(delayMs),
+    });
   }
 }

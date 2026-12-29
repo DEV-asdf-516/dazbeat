@@ -4,7 +4,7 @@ import { countUnicodeCodePoints } from '../../../src/codePoints.js';
 import { HTTP_STATUS } from '../../../src/httpStatus.js';
 import { getField } from 'pb-query/jsvm';
 import type { NativeRecord, UnsafeRecords } from 'pb-query/jsvm';
-import { CHARTS, USERS } from '../../../src/pbSchema.js';
+import { CHARTS } from '../../../src/pbSchema.js';
 import type { SongsRecord } from '../../../src/pbSchema.js';
 import { isInRange } from '../../../src/range.js';
 import { LANE_COUNTS } from '../../../src/rhythm/lanes.js';
@@ -126,14 +126,6 @@ export function parseBaseRevision(value: unknown): string {
     );
   }
   return value;
-}
-
-// superuser 의 e.auth 는 users 레코드가 아니라 isEditor 가 없다.
-export function canListUnpublishedSongs(
-  isSuperuser: boolean,
-  auth: NativeRecord<typeof USERS> | null,
-): boolean {
-  return isSuperuser || (auth !== null && getField(auth, USERS.isEditor));
 }
 
 export interface SongSearchInput {
@@ -313,5 +305,5 @@ export interface SongSearchItem extends Pick<
 
 export interface SongSearchPage {
   readonly songs: readonly SongSearchItem[];
-  readonly hasMore: boolean;
+  readonly next: { readonly releasedOn: string; readonly recordId: string } | null;
 }

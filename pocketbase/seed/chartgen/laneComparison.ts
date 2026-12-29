@@ -179,7 +179,7 @@ export function compareLanes(
     const reasons = compareLoad(before, metrics);
     if (
       outcome.chart.notes.every(
-        (note, i) => note.lane === original.notes[i]?.lane && note.type === original.notes[i]?.type,
+        (note, i) => note.lane === original.notes[i]?.lane && note.type === original.notes[i].type,
       )
     )
       reasons.push('unchanged');

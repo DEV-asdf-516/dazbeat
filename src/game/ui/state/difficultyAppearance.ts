@@ -1,7 +1,6 @@
 import { DIFFICULTIES } from '../../../data/songs.js';
 import type { Difficulty } from '../../../rhythm/types.js';
-import type { TextTabItem } from '../view/widgets/TextTabs.js';
-import type { TabAppearance } from './tabAppearance.js';
+import type { TabAppearance, TextTabItem } from './tabAppearance.js';
 
 export const DIFFICULTY_TAB_ITEMS: readonly TextTabItem<Difficulty>[] = DIFFICULTIES.map(
   (difficulty) => ({

@@ -1,3 +1,4 @@
+import { requireDefined } from '../../../invariant.js';
 import { filterChangedRegions } from '../../../changedRegions.js';
 import { countUnicodeCodePoints } from '../../../codePoints.js';
 import { FEEDBACK_KINDS } from '../../../data/feedback.js';
@@ -116,6 +117,7 @@ export type MainButton =
   | FeedbackKindButton;
 
 export interface MainState {
+  readonly kind: 'open';
   readonly account: AccountState;
   readonly focus: MainFocus;
   readonly controls: ControlsPanel;
@@ -134,6 +136,7 @@ export function createMainState(
   accelerationNotice: AccelerationNotice,
 ): MainState {
   return {
+    kind: 'open',
     account,
     focus: INITIAL_FOCUS,
     controls: 'closed',
@@ -250,9 +253,6 @@ export function receiveNotices(
   layout: NoticeLayout,
   isAutoOpenDue: boolean,
 ): MainState {
-  if (items.length === 0) {
-    return state;
-  }
   const autoOpened: NoticeBoard =
     state.accelerationNotice.kind === 'open' || state.feedbackPanel.kind === 'open'
       ? { kind: 'due' }
@@ -500,10 +500,13 @@ export function scrollNoticeBoard(state: MainState, deltaPx: number): MainState 
   };
 }
 
-export function getNoticeLinkText(state: MainState, link: NoticeLinkButton): string | undefined {
-  return state.notices.kind === 'ready'
-    ? state.notices.links.find((_, index) => getNoticeLinkButton(index) === link)
-    : undefined;
+export function getNoticeLinkText(state: MainState, link: NoticeLinkButton): string {
+  const links = state.notices.kind === 'ready' ? state.notices.links : [];
+  return requireDefined(
+    links.find((_, index) => getNoticeLinkButton(index) === link),
+    'Missing notice link',
+    link,
+  );
 }
 
 export function markNoticeLinkCopied(state: MainState, copy: NoticeLinkCopy): MainState {

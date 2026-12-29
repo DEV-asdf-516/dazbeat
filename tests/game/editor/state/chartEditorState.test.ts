@@ -1,18 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { RhythmClock } from '../../../../src/audio/RhythmClock.js';
-import type { Song } from '../../../../src/data/songs.js';
+import type { ChartLevel, Song } from '../../../../src/data/songs.js';
 import {
   addNote,
   completeSave,
   createDraft,
   selectNote,
-  setDraftLevel,
 } from '../../../../src/game/editor/state/chartDraft.js';
 import type { ChartDraft } from '../../../../src/game/editor/state/chartDraft.js';
 import {
-  canClearNotes,
-  canDeleteSelected,
-  canSave,
   getChangedRegions,
   getDifficultyLook,
   getLaneCountMotion,
@@ -30,10 +26,11 @@ import {
   getSelectionPanel,
   hasUnsavedChanges,
   readEditorKey,
-  withDraft,
+  withLevel,
 } from '../../../../src/game/editor/state/chartEditorState.js';
 import type {
   ChartEditorState,
+  EditorButton,
   EditorPlayerStatus,
   EditPhase,
   EditorSession,
@@ -107,6 +104,7 @@ const LOADING_PLAYER: EditorPlayerStatus = { kind: 'loading' };
 
 function inPhase(phase: EditPhase): ChartEditorState {
   return {
+    kind: 'open',
     phase,
     tool: 'tap',
     playhead: createPlayhead(1000),
@@ -147,6 +145,10 @@ function withPending(session: EditorSession): ChartEditorState {
     session,
     pending: { kind: 'leave' },
   });
+}
+
+function isButtonEnabled(state: ChartEditorState, button: EditorButton): boolean {
+  return getEditorButtonView(state, button).appearance !== 'disabled';
 }
 
 describe('getSelection', () => {
@@ -212,29 +214,30 @@ describe('getEditorStatus', () => {
 
 describe('panel and button state', () => {
   it('allows SAVE only with unsaved changes, no save in progress and no dialog open', () => {
-    expect(canSave(clean)).toBe(false);
-    expect(canSave(dirty)).toBe(true);
+    expect(isButtonEnabled(clean, 'save')).toBe(false);
+    expect(isButtonEnabled(dirty, 'save')).toBe(true);
     expect(
-      canSave(
+      isButtonEnabled(
         editing({
           ...dirtySession,
           saveProgress: { kind: 'saving' },
         }),
+        'save',
       ),
     ).toBe(false);
-    expect(canSave(withPending(dirtySession))).toBe(false);
-    expect(canSave(loading)).toBe(false);
+    expect(isButtonEnabled(withPending(dirtySession), 'save')).toBe(false);
+    expect(isButtonEnabled(loading, 'save')).toBe(false);
   });
 
   it('allows DELETE with a selected note and CLEAR with notes, whether or not the dialog is open', () => {
-    expect(canDeleteSelected(clean)).toBe(false);
-    expect(canDeleteSelected(dirty)).toBe(true);
-    expect(canDeleteSelected(withPending(dirtySession))).toBe(true);
-    expect(canClearNotes(clean)).toBe(true);
-    expect(canClearNotes(withPending(cleanSession))).toBe(true);
-    expect(canClearNotes(editing(makeSession(makeDraft([]))))).toBe(false);
-    expect(canDeleteSelected(loading)).toBe(false);
-    expect(canClearNotes(loading)).toBe(false);
+    expect(isButtonEnabled(clean, 'delete')).toBe(false);
+    expect(isButtonEnabled(dirty, 'delete')).toBe(true);
+    expect(isButtonEnabled(withPending(dirtySession), 'delete')).toBe(true);
+    expect(isButtonEnabled(clean, 'clear')).toBe(true);
+    expect(isButtonEnabled(withPending(cleanSession), 'clear')).toBe(true);
+    expect(isButtonEnabled(editing(makeSession(makeDraft([]))), 'clear')).toBe(false);
+    expect(isButtonEnabled(loading, 'delete')).toBe(false);
+    expect(isButtonEnabled(loading, 'clear')).toBe(false);
   });
 
   it('gives the same empty notes and no unsaved changes without a draft', () => {
@@ -254,21 +257,6 @@ describe('getEditorDecorations', () => {
     expect(getEditorDecorations(withPending(dirtySession))).toEqual({
       isDividerGlintVisible: false,
     });
-  });
-});
-
-describe('withDraft', () => {
-  it('keeps saving while notes change and the same session for the same draft', () => {
-    const draft = makeDraft([TAP]);
-    const saving = makeSession(draft, { kind: 'saving' });
-    const edited = addNote(draft, {
-      type: 'tap',
-      timeMs: 3000,
-      lane: 1,
-    });
-
-    expect(withDraft(saving, edited).saveProgress).toEqual({ kind: 'saving' });
-    expect(withDraft(saving, draft)).toBe(saving);
   });
 });
 
@@ -318,16 +306,14 @@ describe('getChangedRegions', () => {
     expect(
       getChangedRegions(
         clean,
-        editing(
-          withDraft(
-            cleanSession,
-            addNote(cleanSession.draft, {
-              type: 'tap',
-              timeMs: 3000,
-              lane: 1,
-            }),
-          ),
-        ),
+        editing({
+          ...cleanSession,
+          draft: addNote(cleanSession.draft, {
+            type: 'tap',
+            timeMs: 3000,
+            lane: 1,
+          }),
+        }),
       ),
     ).toEqual(['status', 'confirm', 'panel', 'seekMarks', 'notes', 'saveButton', 'deleteButton']);
     expect(
@@ -416,10 +402,18 @@ describe('getChangedRegions', () => {
         currentTimeMs: 1000,
         transport: {
           kind: 'starting',
-          clock: new RhythmClock({ getTimeAt: () => 0 }, 0, 0, {
-            audioStartTimeSec: 0,
-            songStartMs: 0,
-          }),
+          clock: new RhythmClock(
+            { getTimeAt: () => 0 },
+            {
+              judgmentMs: 0,
+              renderMs: 0,
+            },
+            0,
+            {
+              audioStartTimeSec: 0,
+              songStartMs: 0,
+            },
+          ),
         },
       },
     };
@@ -574,14 +568,13 @@ describe('buttons', () => {
 });
 
 describe('level', () => {
-  const leveled = (level: Parameters<typeof setDraftLevel>[1]) =>
-    editing(withDraft(cleanSession, setDraftLevel(cleanSession.draft, level)));
+  const leveled = (level: ChartLevel) => withLevel(clean, level);
 
   it('makes the draft unsaved and redraws the status, SAVE and the level control when only the level changes', () => {
     const changed = leveled(3.5);
 
     expect(hasUnsavedChanges(changed)).toBe(true);
-    expect(canSave(changed)).toBe(true);
+    expect(isButtonEnabled(changed, 'save')).toBe(true);
     expect(getEditorStatus(changed)).toEqual({ kind: 'unsaved' });
     expect(getChangedRegions(clean, changed)).toEqual(['status', 'saveButton', 'levelControl']);
   });

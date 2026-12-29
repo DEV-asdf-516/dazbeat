@@ -45,7 +45,6 @@ import {
   getRankingButtonView,
   getLevelResetButtonView,
   getMaintenanceConfirmButtonView,
-  getMaintenanceConfirmStartMs,
   getRetryButtonView,
   getBackButtonView,
   getSettingsButtonView,
@@ -85,7 +84,11 @@ import {
   TITLE_MAX_WIDTH_PX,
   TITLE_Y_PX,
   UNSELECTED_WEIGHT,
-  VISIBLE_ROW_COUNT,
+  LIST_WHEEL_STEP_PX,
+  MY_RANK_VALUE_WEIGHT,
+  ROW_FILL_WIDTH_PX,
+  ROW_FILL_X_PX,
+  TITLE_CATEGORY_GAP_PX,
   ZODIAC_AREA_GAP_PX,
   ZODIAC_AREA_LEFT_X_PX,
   ZODIAC_MAX_SPAN_PX,
@@ -96,6 +99,7 @@ import {
   renderLaneMarks,
 } from '../ui/view/widgets/songDetailLayout.js';
 import type { LaneMarks } from '../ui/view/widgets/songDetailLayout.js';
+import { SONG_LIST_VISIBLE_ROWS } from '../ui/state/songListRows.js';
 import { addVerticalDivider } from '../ui/view/widgets/verticalDivider.js';
 import type { JacketTextures } from './view/SongSelectJackets.js';
 import { STAYING } from '../app/sceneExit.js';
@@ -114,8 +118,9 @@ import { ConfirmDialog } from '../ui/view/widgets/ConfirmDialog.js';
 import {
   addSignInFailureDialog,
   getSignInFailureDialog,
-} from '../ui/view/widgets/SignInFailureDialog.js';
+} from '../ui/view/widgets/signInFailure.js';
 import type { AccountSource } from '../ui/state/accountIdentity.js';
+import { AccountCorner } from '../ui/view/widgets/accountCard.js';
 import { MenuSceneChrome, getMenuSceneTextureUses } from '../ui/view/widgets/MenuSceneChrome.js';
 import { createFooterAuxiliaryButtons } from '../ui/view/widgets/auxiliaryButton.js';
 import { getResetIconTexture } from '../ui/view/widgets/listControlIcons.js';
@@ -171,6 +176,7 @@ import { addTextUnderline } from '../ui/view/widgets/cometUnderline.js';
 import { MOTION } from '../ui/state/motion.js';
 import {
   ListRowMarker,
+  SELECTED_HALO_ID,
   SelectedRowHalo,
   slideSelectedRowContent,
 } from '../ui/view/widgets/listRowFocus.js';
@@ -197,12 +203,11 @@ const ROW_LEVEL_OFFSET_X_PX = -3;
 const LEVEL_LABEL_GAP_PX = 8;
 const UNSELECTED_THUMBNAIL_ALPHA = 0.5;
 const SONG_ROW_HEIGHT_PX = 86;
-const LIST_ROWS_HEIGHT_PX = SONG_ROW_HEIGHT_PX * VISIBLE_ROW_COUNT;
+const LIST_ROWS_HEIGHT_PX = SONG_ROW_HEIGHT_PX * SONG_LIST_VISIBLE_ROWS;
 const LIST_ROW_GAP_Y_PX = (LIST_PANEL.heightPx - LIST_ROWS_HEIGHT_PX) / 2;
 const LIST_ROW_TOP_Y_PX = LIST_PANEL.yPx + LIST_ROW_GAP_Y_PX;
 const LIST_END_LINE_CENTER_Y_PX = LIST_ROW_TOP_Y_PX + LIST_ROWS_HEIGHT_PX + LIST_ROW_GAP_Y_PX / 2;
-const ROW_BUNDLE_COUNT = VISIBLE_ROW_COUNT * 2 + 2;
-const CATEGORY_GAP_PX = 8;
+const ROW_BUNDLE_COUNT = SONG_LIST_VISIBLE_ROWS * 2 + 2;
 const FILTER_TABS_STYLE: TextTabsStyle = {
   type: {
     sizePx: TYPE_SCALE.primary.sizePx,
@@ -214,7 +219,6 @@ const FILTER_TABS_STYLE: TextTabsStyle = {
 };
 // 기록은 곡 정보와 한 묶음으로 읽히도록 카테고리 바로 아래에 둔다.
 const RECORD_GROUP_GAP_PX = 40;
-const MY_RANK_VALUE_WEIGHT = 700;
 const RECORD_LABEL_GAP_PX = 8;
 const RECORD_GRADE_GAP_PX = 24;
 // 목록 패널과 아랫선을 맞춰 두 덩어리가 같은 바닥에 서 있게 한다.
@@ -247,14 +251,9 @@ const ACTION_STYLES: Record<
     hitPaddingPx: 24,
   },
 };
-// 마우스 휠 한 칸의 이동량(브라우저 기본 100px)에 한 곡씩 넘어가게 한다.
-const WHEEL_STEP_PX = 100;
 
 const ROW_NODE_X_PX = ROW_X_PX - LIST_ROW.nodeOffsetXPx;
-const SELECTED_ROW_FILL_X_PX = LIST_PANEL.xPx + 8;
-const SELECTED_ROW_FILL_WIDTH_PX = LIST_PANEL.widthPx - 16;
 const ROW_NODE_INITIAL_ID = 'R15';
-const SELECTED_HALO_ID = 'R29';
 const ORBIT_ARC_ID = 'R30';
 const ORBIT_ARC_POSITION_PX = {
   x: DETAIL_X_PX + JACKET_SIZE_PX + 90,
@@ -431,7 +430,7 @@ export class SongSelectScene extends Phaser.Scene {
         openSongSelect(
           this.feeds.catalog,
           DEFAULT_SETTINGS.laneMode,
-          VISIBLE_ROW_COUNT,
+          SONG_LIST_VISIBLE_ROWS,
           this.restore,
         ).state,
       ),
@@ -480,7 +479,7 @@ export class SongSelectScene extends Phaser.Scene {
               const startTopIndex = getListStartTopIndex(view.rowList, previous, next);
               const firstIndex = Math.floor(Math.min(startTopIndex, topIndex));
               const endIndex = Math.min(
-                Math.ceil(Math.max(startTopIndex, topIndex)) + VISIBLE_ROW_COUNT,
+                Math.ceil(Math.max(startTopIndex, topIndex)) + SONG_LIST_VISIBLE_ROWS,
                 songs.length,
               );
               for (const { bundle } of view.rows) {
@@ -517,16 +516,17 @@ export class SongSelectScene extends Phaser.Scene {
                 const isSelected = rowView.appearance === 'selected';
                 thumbnail.setSong(song).setAlpha(isSelected ? 1 : UNSELECTED_THUMBNAIL_ALPHA);
                 // 숨는 쪽 글자는 그리지 않도록 보일 쪽에만 내용을 넣는다.
-                const [title, hiddenTitle] = isSelected
-                  ? [titles.selected, titles.unselected]
-                  : [titles.unselected, titles.selected];
-                const [category, hiddenCategory] = isSelected
-                  ? [categories.selected, categories.unselected]
-                  : [categories.unselected, categories.selected];
-                hiddenTitle.setVisible(false);
-                hiddenCategory.setVisible(false);
-                title.setVisible(true);
-                category.setVisible(true).setText(song.category.toUpperCase());
+                let title = titles.unselected;
+                let category = categories.unselected;
+                if (isSelected) {
+                  title = titles.selected;
+                  category = categories.selected;
+                }
+                titles.selected.setVisible(isSelected);
+                titles.unselected.setVisible(!isSelected);
+                categories.selected.setVisible(isSelected);
+                categories.unselected.setVisible(!isSelected);
+                category.setText(song.category.toUpperCase());
                 setTextColor(category, CATEGORY_COLORS[song.category]);
                 topRank.render(rowView.topRank);
                 level.render(rowView.level);
@@ -633,7 +633,7 @@ export class SongSelectScene extends Phaser.Scene {
                 case 'row':
                   view.loadingMore.setPosition(
                     ROW_X_PX + ROW_WIDTH_PX / 2,
-                    getRowCenterYPx(anchor.slot),
+                    LIST_ROW_TOP_Y_PX + SONG_ROW_HEIGHT_PX * anchor.slot + SONG_ROW_HEIGHT_PX / 2,
                     0.5,
                   );
                   view.loadingMore.show(loadingMore);
@@ -691,7 +691,7 @@ export class SongSelectScene extends Phaser.Scene {
                     view.titleText.y +
                       view.titleText.height +
                       (isRankingWrapped ? titleLineHeightPx : 0) +
-                      CATEGORY_GAP_PX,
+                      TITLE_CATEGORY_GAP_PX,
                   );
                 renderLaneMarks(view.laneMarks, view.categoryText, state.laneCount);
                 const laneText = view.laneMarks.text;
@@ -835,7 +835,7 @@ export class SongSelectScene extends Phaser.Scene {
               view.recordsFailure.renderRetry(getRecordsRetryButtonView(next));
               break;
             case 'controlsEntry':
-              view.chrome.renderControlsEntry(isControlsEntryHovered(next.state.hover));
+              controlsEntry.render(isControlsEntryHovered(next.state.hover));
               break;
             case 'controlsClose':
               view.chrome.controls.closeButton.render(getControlsCloseView(next.state.hover));
@@ -848,8 +848,8 @@ export class SongSelectScene extends Phaser.Scene {
               break;
             case 'accountButton': {
               const views = getAccountPanelButtonView(next.state.hover);
-              view.chrome.accountCorner.nameplate.renderButton(views.accountProfile);
-              view.chrome.accountCorner.signInButton.render(views.accountSignIn);
+              accountCorner.nameplate.renderButton(views.accountProfile);
+              accountCorner.signInButton.render(views.accountSignIn);
               break;
             }
             case 'signInFailure':
@@ -873,14 +873,17 @@ export class SongSelectScene extends Phaser.Scene {
               );
               break;
             case 'maintenanceConfirm': {
-              const startsAtMs = getMaintenanceConfirmStartMs(next.state);
+              const { maintenanceConfirm } = next.state;
               view.maintenanceConfirm.render(
-                startsAtMs === null
+                maintenanceConfirm.kind === 'closed'
                   ? null
                   : {
                       title: this.i18n.t('songSelect.maintenanceConfirm.title'),
                       body: this.i18n.t('songSelect.maintenanceConfirm.body', {
-                        time: formatMaintenanceTime(startsAtMs, getLanguage(this.i18n)),
+                        time: formatMaintenanceTime(
+                          maintenanceConfirm.startsAtMs,
+                          getLanguage(this.i18n),
+                        ),
                       }),
                       cancelLabel: this.i18n.t('songSelect.maintenanceConfirm.cancel'),
                       acceptLabel: this.i18n.t('songSelect.maintenanceConfirm.play'),
@@ -959,8 +962,8 @@ export class SongSelectScene extends Phaser.Scene {
       },
       renderAccount: () => {
         const identity = this.account.getIdentity();
-        chrome.accountCorner.nameplate.render(identity);
-        chrome.accountCorner.renderSignIn(identity);
+        accountCorner.nameplate.render(identity);
+        accountCorner.renderSignIn(identity);
       },
       playSound: (sound) => soundEffects.play(sound),
     };
@@ -984,10 +987,10 @@ export class SongSelectScene extends Phaser.Scene {
         signIn: () => this.account.signIn(),
       },
       screen,
-      VISIBLE_ROW_COUNT,
+      SONG_LIST_VISIBLE_ROWS,
       settings.laneMode,
       this.restore,
-      WHEEL_STEP_PX,
+      LIST_WHEEL_STEP_PX,
       this.mode,
     );
     const chrome = new MenuSceneChrome(
@@ -995,27 +998,19 @@ export class SongSelectScene extends Phaser.Scene {
       {
         celestial: this.celestial,
         screen: 'songSelect',
-        account: {
-          kind: 'corner',
-          catalog: this.account.catalog,
-          pointer: controller,
-        },
       },
       {
         isLeaving: () => this.exit.kind === 'leaving',
         captureKey: (event) => controller.captureKey(event),
         handleControlsKey: (event) => controller.handleControlsKey(event),
         handleMenuKey: (action, event) => {
+          if (controller.handleSongListKey(action, event)) {
+            return;
+          }
           if (controller.handleLevelSliderKey(action)) {
             return;
           }
           switch (action) {
-            case 'up':
-              controller.moveSong(-1);
-              return;
-            case 'down':
-              controller.moveSong(1);
-              return;
             case 'left':
               controller.moveDifficulty('previous');
               return;
@@ -1034,6 +1029,8 @@ export class SongSelectScene extends Phaser.Scene {
             case 'nextTab':
               controller.cycleFilter('next');
               return;
+            case 'up':
+            case 'down':
             case null:
               break;
           }
@@ -1057,9 +1054,10 @@ export class SongSelectScene extends Phaser.Scene {
       },
       controller,
     );
+    const accountCorner = new AccountCorner(this, this.account.catalog, controller);
     const identity = this.account.getIdentity();
-    chrome.accountCorner.nameplate.render(identity);
-    chrome.accountCorner.renderSignIn(identity);
+    accountCorner.nameplate.render(identity);
+    accountCorner.renderSignIn(identity);
     addGlassPanel(this, LIST_PANEL, RADIUS.smallPx);
     const keyboard = requireKeyboard(this);
     ensureLightTextures(this);
@@ -1291,10 +1289,19 @@ export class SongSelectScene extends Phaser.Scene {
       }
     };
     this.load.on(Phaser.Loader.Events.COMPLETE, renderLoadedJackets);
-    const onUpdate = (): void => controller.tick();
+    const onUpdate = (): void => {
+      if (this.exit.kind === 'leaving') {
+        controller.endSongListHold();
+      }
+      controller.tick();
+    };
     this.events.on(Phaser.Scenes.Events.UPDATE, onUpdate);
+    keyboard.on('keyup', (event: KeyboardEvent) => controller.releaseSongListKey(event.code));
+    const onBlur = (): void => controller.endSongListHold();
+    this.game.events.on(Phaser.Core.Events.BLUR, onBlur);
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
       this.events.off(Phaser.Scenes.Events.UPDATE, onUpdate);
+      this.game.events.off(Phaser.Core.Events.BLUR, onBlur);
       controller.close();
       this.load.off(Phaser.Loader.Events.COMPLETE, renderLoadedJackets);
       this.jackets.close();
@@ -1302,7 +1309,7 @@ export class SongSelectScene extends Phaser.Scene {
       delete this.mvLayer.dataset.mvHidden;
     });
     const soundEffects = new SoundEffects(this, settings);
-    chrome.start(
+    const controlsEntry = chrome.start(
       new Phaser.Geom.Rectangle(DETAIL_X_PX, JACKET_Y_PX, JACKET_SIZE_PX, JACKET_SIZE_PX),
     );
     // 상세 패널(PLAY 버튼) 위에서 휠이 살짝 움직여 선택 곡이 바뀌지 않도록 목록 위에서만 받는다.
@@ -1336,8 +1343,8 @@ export class SongSelectScene extends Phaser.Scene {
           topYPx: 0,
           heightPx: SONG_ROW_HEIGHT_PX,
           nodeXPx: ROW_NODE_X_PX,
-          fillXPx: SELECTED_ROW_FILL_X_PX,
-          fillWidthPx: SELECTED_ROW_FILL_WIDTH_PX,
+          fillXPx: ROW_FILL_X_PX,
+          fillWidthPx: ROW_FILL_WIDTH_PX,
         },
         this.celestial.atlasPresentations[ROW_NODE_INITIAL_ID],
       );
@@ -1416,7 +1423,7 @@ export class SongSelectScene extends Phaser.Scene {
       LIST_ROW_TOP_Y_PX,
       rows.map(({ bundle }) => bundle),
     );
-    const rowHitAreas = Array.from({ length: VISIBLE_ROW_COUNT }, (_, slot) => {
+    const rowHitAreas = Array.from({ length: SONG_LIST_VISIBLE_ROWS }, (_, slot) => {
       const hitArea = this.add
         .rectangle(
           ROW_X_PX,
@@ -1449,7 +1456,7 @@ export class SongSelectScene extends Phaser.Scene {
 
   private createRankingButton(pointer: ButtonPointer<SongSelectButton>): Button {
     const button = new Button(this, 0, 0, {
-      variant: 'quiet',
+      kind: 'quiet',
       focus: 'slide',
       label: 'RANKING',
       pointer: pointButton(pointer, 'ranking'),
@@ -1470,7 +1477,7 @@ export class SongSelectScene extends Phaser.Scene {
     railYPx: number,
   ): Button {
     const button = new Button(this, 0, 0, {
-      variant: 'quiet',
+      kind: 'quiet',
       focus: 'slide',
       label: '',
       pointer: pointButton(pointer, 'levelReset'),
@@ -1623,10 +1630,6 @@ function getRowRedraw(
   return changedIndices.includes(index) ? 'update' : null;
 }
 
-function getRowCenterYPx(slot: number): number {
-  return LIST_ROW_TOP_Y_PX + SONG_ROW_HEIGHT_PX * slot + SONG_ROW_HEIGHT_PX / 2;
-}
-
 function getShownTopIndex(rowList: Phaser.GameObjects.Container): number {
   return (LIST_ROW_TOP_Y_PX - rowList.y) / SONG_ROW_HEIGHT_PX;
 }
@@ -1639,7 +1642,7 @@ function getListStartTopIndex(
   const { topIndex } = next.state;
   const shownTopIndex = getShownTopIndex(rowList);
   return getListMotion(previous, next) === 'jump' ||
-    getDistance(shownTopIndex, topIndex) >= VISIBLE_ROW_COUNT
+    getDistance(shownTopIndex, topIndex) >= SONG_LIST_VISIBLE_ROWS
     ? topIndex
     : clamp(shownTopIndex, topIndex - 1, topIndex + 1);
 }
@@ -1656,7 +1659,7 @@ function getRowAlpha(index: number, topIndex: number): number {
   const rowsFromTop = index - topIndex;
   const overflowPx =
     Math.max(0, -rowsFromTop * SONG_ROW_HEIGHT_PX) +
-    Math.max(0, (rowsFromTop + 1 - VISIBLE_ROW_COUNT) * SONG_ROW_HEIGHT_PX);
+    Math.max(0, (rowsFromTop + 1 - SONG_LIST_VISIBLE_ROWS) * SONG_ROW_HEIGHT_PX);
   return getProgress(overflowPx, SONG_ROW_HEIGHT_PX / 2, 0);
 }
 

@@ -11,7 +11,7 @@ import type {
   CreditsState,
 } from '../../../src/game/credits/state/creditsState.js';
 import { requireDefined } from '../../../src/invariant.js';
-import type { SoundEffect } from '../../../src/game/ui/view/soundEffects.js';
+import type { SoundEffect } from '../../../src/game/ui/state/soundEffect.js';
 
 function makeSong(index: number, credit?: readonly string[]): Song {
   return {
@@ -224,11 +224,11 @@ describe('CreditsController', () => {
     // 6개 항목은 2열로 3행이고, 2행이 보이므로 마지막 시작 행은 1이다.
     const harness = createHarness(creditedSongs(6));
 
-    harness.controller.scroll(-1);
+    harness.controller.scroll('previous');
     expect(harness.renders).toHaveLength(1);
 
-    harness.controller.scroll(1);
-    harness.controller.scroll(1);
+    harness.controller.scroll('next');
+    harness.controller.scroll('next');
     expect(harness.renders).toHaveLength(2);
     expect(lastRender(harness).next.topRow).toBe(1);
   });

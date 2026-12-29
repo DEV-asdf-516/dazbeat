@@ -1,3 +1,4 @@
+import { hasElapsed } from '../../../src/time.js';
 import { requireDefined } from '../../../src/invariant.js';
 import { getLanes } from '../../../src/rhythm/lanes.js';
 import type { Lane, Note } from '../../../src/rhythm/types.js';
@@ -184,7 +185,7 @@ export function searchLanes(
             (placement.includes(other)
               ? Math.max(releaseGapMs, policy.minSameLaneGapMs + ROUNDING_SLACK_MS)
               : releaseGapMs);
-          const isHoldKept = releasedEndMs - holderTimeMs >= limits.minHoldMs;
+          const isHoldKept = hasElapsed(holderTimeMs, releasedEndMs, limits.minHoldMs);
           kind = isHoldKept ? kind : 'tappedHold';
           holdEndsMs = holdEndsMs.with(holder, isHoldKept ? releasedEndMs : null);
           const newEndMs = isHoldKept ? releasedEndMs : holderTimeMs;

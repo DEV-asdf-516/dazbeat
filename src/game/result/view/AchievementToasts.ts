@@ -76,7 +76,6 @@ const ENTER_MS = 250;
 const EXIT_MS = 300;
 const ENTER_RISE_PX = 24;
 const BOTTOM_SLOT_Y_PX = GAME_HEIGHT - EDGE_INSET_PX - TOAST_HEIGHT_PX;
-/** 순위 업적 토스트의 배지는 씬 그리기가 이 자리로 만들어 들어옴에 넘긴다. */
 export const TOAST_RANK_BADGE = {
   xPx: RANK_LEFT_X_PX,
   yPx: TOAST_HEIGHT_PX / 2,
@@ -84,6 +83,10 @@ export const TOAST_RANK_BADGE = {
   hasWord: true,
   numberSizePx: RANK_NUMBER_SIZE_PX,
 } as const;
+
+export type ToastSlot =
+  | Exclude<ToastContent, { kind: 'ranking' }>
+  | { readonly kind: 'ranking'; readonly badge: TopRankBadge };
 
 /** 결과 화면 오른쪽 아래에 대기열이 정한 칸으로 알림을 들이고 옮기고 내보낸다. */
 export class AchievementToasts {
@@ -107,11 +110,11 @@ export class AchievementToasts {
     this.views.forEach(({ expiry }, id) => (expiry.paused = id === heldId));
   }
 
-  enter(toast: ShownToast, presentation: ToastPresentation, badge: TopRankBadge | null): void {
+  enter(toast: ShownToast, slot: ToastSlot, presentation: ToastPresentation): void {
     const { scene, onClose, onHover, onUnhover, onCardHover, onCardUnhover, onExpire } =
       this.options;
     const { id } = toast;
-    const { objects: slotObjects, textXPx } = this.addSlot(toast.content, badge);
+    const { objects: slotObjects, textXPx } = this.addSlot(slot);
     const nameTexts = this.addName(presentation, textXPx);
     const widthPx = Math.max(
       TOAST_MIN_WIDTH_PX,
@@ -182,16 +185,13 @@ export class AchievementToasts {
     this.slide(this.getView(id).container, slot);
   }
 
-  private addSlot(
-    content: ToastContent,
-    badge: TopRankBadge | null,
-  ): {
+  private addSlot(slot: ToastSlot): {
     readonly objects: readonly Phaser.GameObjects.GameObject[];
     readonly textXPx: number;
   } {
     const { scene, catalog, celestial } = this.options;
     const centerPx = EMBLEM_INSET_PX + EMBLEM_SIZE_PX / 2;
-    switch (content.kind) {
+    switch (slot.kind) {
       case 'achievement':
         return {
           objects: [
@@ -199,16 +199,14 @@ export class AchievementToasts {
               .image(
                 EMBLEM_INSET_PX,
                 EMBLEM_INSET_PX,
-                getAchievementEmblemTexture(scene, catalog, content.achievement, EMBLEM_SIZE_PX),
+                getAchievementEmblemTexture(scene, catalog, slot.achievement, EMBLEM_SIZE_PX),
               )
               .setOrigin(0, 0),
           ],
           textXPx: TEXT_X_PX,
         };
       case 'ranking': {
-        if (badge === null) {
-          throw new Error('Ranking toast entered without a rank badge');
-        }
+        const { badge } = slot;
         return {
           objects: badge.objects,
           textXPx: badge.getRightXPx() + RANK_TEXT_GAP_PX,

@@ -3,11 +3,9 @@ import { compileFilter } from 'pb-query/filter';
 import type PocketBase from 'pocketbase';
 import type { RecordModel } from 'pocketbase';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { SESSION_GRACE_MS } from '../../../pocketbase/lib/session/service/issue.js';
 import type { PlayReview } from '../../../src/data/ranking.js';
 import { PLAY_RESULTS, PLAY_SESSIONS, SCORES } from '../../../src/pbSchema.js';
 import { JUDGMENT_WINDOWS } from '../../../src/rhythm/judgment.js';
-import { getPlayDurationMs } from '../../../src/rhythm/playTiming.js';
 import type { Chart, Difficulty, InputEvent, LaneCount } from '../../../src/rhythm/types.js';
 import { simulateClientPlay } from '../../rhythm/playSimulation.js';
 import { createClient, createTempDir, removeTempDir, startPocketBase } from './pocketBaseServer.js';
@@ -24,6 +22,9 @@ const SHORTENED_SONG_KEY = 'shortened';
 const REASSIGNED_SONG_KEY = 'reassigned';
 const RANKING_SONG_KEY = 'ranking';
 const GAME_END_MS = 5_000;
+const LEAD_IN_MS = 2_000;
+const SESSION_GRACE_MS = 12 * 60 * 60 * 1_000;
+const SESSION_VALID_MS = LEAD_IN_MS + GAME_END_MS + SESSION_GRACE_MS;
 // Longer than the minimum elapsed time (0.9 × play duration) of a 5 s song.
 const ELAPSED_PLAY_MS = 10_000;
 const FRAME_INTERVAL_MS = 17;
@@ -385,11 +386,9 @@ describe('POST /api/dazbeat/play', () => {
       chartRevision: revisionOf(record),
       chartData: tapChart,
     });
-    // testData 의 곡은 gameStartMs 0 으로 만든다.
-    const validForMs = getPlayDurationMs(0, GAME_END_MS) + SESSION_GRACE_MS;
     const expiresAtMs = Date.parse(response.expiresAt);
-    expect(expiresAtMs).toBeGreaterThanOrEqual(beforeMs + validForMs);
-    expect(expiresAtMs).toBeLessThanOrEqual(Date.now() + validForMs);
+    expect(expiresAtMs).toBeGreaterThanOrEqual(beforeMs + SESSION_VALID_MS);
+    expect(expiresAtMs).toBeLessThanOrEqual(Date.now() + SESSION_VALID_MS);
   });
 
   it('replaces the previous session of the same user', async () => {
@@ -462,10 +461,9 @@ describe('POST /api/dazbeat/play', () => {
         chart: record.id,
         chartRevision: revisionOf(record),
       });
-      const validForMs = getPlayDurationMs(0, GAME_END_MS) + SESSION_GRACE_MS;
       const expiresAtMs = Date.parse(response.expiresAt);
-      expect(expiresAtMs).toBeGreaterThanOrEqual(beforeMs + validForMs);
-      expect(expiresAtMs).toBeLessThanOrEqual(Date.now() + validForMs);
+      expect(expiresAtMs).toBeGreaterThanOrEqual(beforeMs + SESSION_VALID_MS);
+      expect(expiresAtMs).toBeLessThanOrEqual(Date.now() + SESSION_VALID_MS);
     }
   });
 
@@ -669,7 +667,11 @@ describe('POST /api/dazbeat/play/{sessionId}/result', () => {
   it('ignores forged result fields and user ids in the body', async () => {
     const player = await newPlayer();
     const other = await newPlayer();
-    const play = simulateClientPlay(tapChart, [tapPerfectInputs[0]!], FRAME_TIMES_MS);
+    const play = simulateClientPlay(
+      tapChart,
+      [requireDefined(tapPerfectInputs[0], 'Missing first tap input')],
+      FRAME_TIMES_MS,
+    );
     const sessionId = await startRankedPlay(player, tapChart);
 
     const response = await submitResult(player.client, sessionId, {
@@ -1126,7 +1128,7 @@ describe('POST /api/dazbeat/play/{sessionId}/result', () => {
   it('keeps only the best result of each user and chart revision and answers its rank', async () => {
     const player = await newPlayer();
     const rival = await newPlayer();
-    const lowInputs = [tapPerfectInputs[0]!];
+    const lowInputs = [requireDefined(tapPerfectInputs[0], 'Missing first tap input')];
     const low = simulateClientPlay(rankingChart, lowInputs, FRAME_TIMES_MS).result;
     const high = simulateClientPlay(rankingChart, tapPerfectInputs, FRAME_TIMES_MS).result;
     expect(high.score).toBeGreaterThan(low.score);

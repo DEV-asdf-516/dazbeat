@@ -1,4 +1,5 @@
 import Phaser from 'phaser';
+import { requireSourceImage } from './sourceImage.js';
 import { requireDefined } from '../../../../invariant.js';
 import { clamp, getDistance, getFraction, lerp } from '../../../../range.js';
 import { isFiniteNumber } from '../../../../typeGuards.js';
@@ -60,11 +61,7 @@ function readValue(values: ArrayLike<number>, index: number): number {
 function getSourceImage(source: Phaser.Textures.TextureSource, tint: number): CanvasImageSource {
   // 흰색 틴트는 색을 1 로 곱해 그대로이므로 물들인 사본을 만들지 않고 원본을 쓴다.
   if (tint === WHITE) {
-    const { image } = source;
-    if (image === null) {
-      throw new Error('Mesh2D texture source has no image');
-    }
-    return image;
+    return requireSourceImage(source);
   }
   let rects = sourceRects.get(source);
   if (rects === undefined) {
@@ -161,7 +158,7 @@ function createAxisGradient(
     ((p2.texelPx - p0.texelPx) * (p1.xPx - p0.xPx) -
       (p1.texelPx - p0.texelPx) * (p2.xPx - p0.xPx)) /
     determinant;
-  const lengthSq = gx * gx + gy * gy;
+  const lengthSq = gx ** 2 + gy ** 2;
   const low = Math.min(p0.texelPx, p1.texelPx, p2.texelPx);
   const high = Math.max(p0.texelPx, p1.texelPx, p2.texelPx);
   const startShift = (low - p0.texelPx) / lengthSq;
@@ -289,8 +286,8 @@ function drawPiece(
     // clip 이 없으므로 넓혀 읽으면 이웃 텍셀이 조각 밖으로 그려진다.
     const left = Math.min(u0, u1);
     const top = Math.min(v0, v2);
-    const sourceWidthPx = Math.abs(u1 - u0);
-    const sourceHeightPx = Math.abs(v2 - v0);
+    const sourceWidthPx = getDistance(u1, u0);
+    const sourceHeightPx = getDistance(v2, v0);
     ctx.transform(m11, m12, m21, m22, translateXPx, translateYPx);
     ctx.drawImage(
       image,

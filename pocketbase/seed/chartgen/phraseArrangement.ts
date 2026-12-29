@@ -1,5 +1,6 @@
 import { getDistance } from '../../../src/range.js';
 import type { Difficulty } from '../../../src/rhythm/types.js';
+import { hasElapsed } from '../../../src/time.js';
 import { findAttackToleranceMs, type ChartEvent } from './beatGrid.js';
 import { SLOT_DENOMINATORS, type LinePart } from './chartPolicy.js';
 import { describePhraseParts, type LineHit, type PhrasePart } from './rhythmLine.js';
@@ -62,7 +63,7 @@ export function arrangePhrases(
       (n) =>
         n.length.kind === 'hold' &&
         event.timeMs >= n.event.timeMs &&
-        event.timeMs < n.length.endTimeMs + limits.minReleaseGapMs,
+        !hasElapsed(n.length.endTimeMs, event.timeMs, limits.minReleaseGapMs),
     );
   const remove = (n: PlannedNote): void => {
     kept.delete(n.event);

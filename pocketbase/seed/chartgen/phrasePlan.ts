@@ -1,5 +1,5 @@
 import { requireDefined } from '../../../src/invariant.js';
-import { getProgress, isInRange } from '../../../src/range.js';
+import { getDistance, getProgress, isInRange } from '../../../src/range.js';
 import {
   isEligibleAttack,
   isWithinChartBounds,
@@ -93,7 +93,7 @@ function findCosine(a: SparseVector, b: SparseVector): number {
   }
   const dot = [...a].reduce((sum, [key, value]) => sum + value * (b.get(key) ?? 0), 0);
   const normOf = (vector: SparseVector): number =>
-    Math.sqrt([...vector.values()].reduce((sum, value) => sum + value * value, 0));
+    Math.sqrt([...vector.values()].reduce((sum, value) => sum + value ** 2, 0));
   return dot / (normOf(a) * normOf(b));
 }
 
@@ -226,7 +226,7 @@ export function planPhrases(timeline: ChartTimeline, bounds: ChartTimeBounds): P
   const isAllowedStart = (bar: number, starts: readonly number[]): boolean =>
     bar - firstBar >= minBars &&
     lastBar + 1 - bar >= minBars &&
-    starts.every((start) => Math.abs(start - bar) >= minBars);
+    starts.every((start) => getDistance(start, bar) >= minBars);
   const threshold =
     noveltyOf.size === 0
       ? Number.POSITIVE_INFINITY

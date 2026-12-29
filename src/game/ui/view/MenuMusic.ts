@@ -36,7 +36,10 @@ export class MenuMusic {
           events.on(Phaser.Scenes.Events.CREATE, () => this.play(scene));
         } else {
           // 다음 화면이 자원을 불러오는 동안 메뉴 음악이 남지 않도록 preload 전에 멈춘다.
-          events.on(Phaser.Scenes.Events.START, () => this.stop());
+          events.on(Phaser.Scenes.Events.START, () => {
+            this.music?.destroy();
+            this.music = null;
+          });
         }
       }
     });
@@ -47,7 +50,7 @@ export class MenuMusic {
   }
 
   // 잠긴 오디오 컨텍스트에서 시작한 소리는 첫 사용자 입력으로 풀릴 때 들리기 시작하고,
-  // 그 전에 메뉴 밖으로 나가면 stop 으로 사라져 뒤늦게 울리지 않는다.
+  // 그 전에 메뉴 밖으로 나가면 소리를 없애므로 뒤늦게 울리지 않는다.
   private play(scene: Phaser.Scene): void {
     if (this.music !== null) {
       return;
@@ -74,11 +77,6 @@ export class MenuMusic {
     });
     music.play(MENU_MUSIC_LOOP_MARKER);
     this.music = music;
-  }
-
-  private stop(): void {
-    this.music?.destroy();
-    this.music = null;
   }
 }
 

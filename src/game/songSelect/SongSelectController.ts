@@ -29,14 +29,15 @@ import {
 } from '../app/controlsGuide.js';
 import {
   blurLevelSlider,
-  canSelectRandomSong,
+  isActionEnabled,
   clearHover,
   dragLevelSlider,
   failRecords,
   focusLevelSlider,
   closeMaintenanceConfirm,
   getPlayableSelection,
-  isMaintenanceConfirmNeeded,
+  findPlayMaintenance,
+  isMoreSongsExpected,
   openMaintenanceConfirm,
   readMaintenanceConfirmKey,
   getSliderLevelRange,
@@ -56,11 +57,13 @@ import {
   pressSongSelectButton,
   isFeedRetryInput,
   readLevelSliderKey,
+  readSongListKey,
   releaseHover,
   releaseLevelSlider,
   resetLevelSlider,
   releaseRetryHover,
   releaseSongSelectButton,
+  repeatSongListHold,
   retryRecords,
   completeSongSelectSignIn,
   selectDifficulty,
@@ -78,13 +81,14 @@ import {
   receiveSongSelectMaintenance,
 } from './state/songSelectState.js';
 import type {
+  SongListHold,
   SongSelectButton,
   SongSelectHover,
   SongSelectNotice,
   SongSelectState,
   SongSelectView,
 } from './state/songSelectState.js';
-import type { SoundEffect } from '../ui/view/soundEffects.js';
+import type { SoundEffect } from '../ui/state/soundEffect.js';
 
 export interface SongSelectScreen {
   render(previous: SongSelectView | null, next: SongSelectView): void;
@@ -98,6 +102,7 @@ export interface SongSelectScreen {
 }
 
 interface ControllerState {
+  readonly kind: 'open';
   readonly feed: SongFeed;
   readonly state: SongSelectState;
   readonly notice: SongSelectNotice | null;
@@ -168,6 +173,7 @@ export class SongSelectController {
   private signInToken: object | null = null;
   private shownView: SongSelectView | null = null;
   private levelCommitAtMs: number | null = null;
+  private hold: SongListHold | null = null;
   private readonly isRestored: boolean;
   private readonly isSignedIn: boolean;
 
@@ -203,8 +209,8 @@ export class SongSelectController {
 
   // 씬의 render 가 생성자 뒤에 만드는 위젯을 그리므로 생성자가 아니라 생성 뒤에 시작한다.
   start(): void {
-    const current = this.open;
-    if (current === null) {
+    const { current } = this;
+    if (current.kind === 'closed') {
       return;
     }
     const switched = this.switchToLevelRangeFeed(current);
@@ -214,7 +220,6 @@ export class SongSelectController {
       state: first.state,
       notice: first.notice,
       isLoadingMore: first.isLoadingMore,
-      songCount: first.feed.songs.length,
     };
     this.screen.render(null, view);
     this.shownView = view;
@@ -227,29 +232,17 @@ export class SongSelectController {
       this.requestRecords();
     }
     void this.ports.loadMaintenanceWindow().then((maintenance) => {
-      const current = this.open;
-      if (current === null) {
+      const { current } = this;
+      if (current.kind === 'closed') {
         return;
       }
       this.apply(this.withState(current, receiveSongSelectMaintenance(current.state, maintenance)));
     });
   }
 
-  /** 키 이동과 목록 클릭은 같은 곡 포커스 이동이라 곡이 바뀔 때 같은 효과음을 낸다. */
-  moveSong(delta: number): void {
-    const current = this.open;
-    if (current === null) {
-      return;
-    }
-    if (this.apply(this.withState(current, moveSong(current.state, delta)))) {
-      this.screen.playSound('menuFocus');
-    }
-    this.requestMoreFromUser();
-  }
-
   scrollByWheel(deltaYPx: number, atMs: number): void {
-    const current = this.open;
-    if (current === null) {
+    const { current } = this;
+    if (current.kind === 'closed') {
       return;
     }
     const read = readControlsWheel(isSongSelectWheelBlocked(current.state), this.wheel, {
@@ -268,8 +261,8 @@ export class SongSelectController {
   }
 
   selectRow(slot: number): void {
-    const current = this.open;
-    if (current === null) {
+    const { current } = this;
+    if (current.kind === 'closed') {
       return;
     }
     const { state } = current;
@@ -281,8 +274,8 @@ export class SongSelectController {
   }
 
   moveDifficulty(direction: ListDirection): void {
-    const current = this.open;
-    if (current === null) {
+    const { current } = this;
+    if (current.kind === 'closed') {
       return;
     }
     if (this.apply(this.withState(current, moveDifficulty(current.state, direction)))) {
@@ -292,8 +285,8 @@ export class SongSelectController {
   }
 
   selectDifficulty(difficulty: Difficulty): void {
-    const current = this.open;
-    if (current === null) {
+    const { current } = this;
+    if (current.kind === 'closed') {
       return;
     }
     if (this.apply(this.withState(current, selectDifficulty(current.state, difficulty)))) {
@@ -304,16 +297,16 @@ export class SongSelectController {
 
   // 비활성 RANDOM 이 실패한 feed 를 다시 부르지 않도록 고를 곡이 없으면 아무것도 요청하지 않는다.
   selectRandomSong(): void {
-    const current = this.open;
-    if (current === null) {
+    const { current } = this;
+    if (current.kind === 'closed') {
       return;
     }
     const { feed, state } = current;
-    if (!canSelectRandomSong(state)) {
+    if (!isActionEnabled(state, 'random')) {
       return;
     }
     this.screen.playSound('click');
-    if (feed.status !== 'hasMore' && feed.status !== 'loading') {
+    if (!isMoreSongsExpected(feed.status)) {
       // 다 받기 전에 실패했으면 받아 둔 곡에서 고르고, 실패 알림이 다시 받기를 안내한다.
       if (this.apply(this.withState(current, selectRandomSong(state, this.ports.random)))) {
         this.requestMoreFromUser();
@@ -326,8 +319,8 @@ export class SongSelectController {
     const request = {};
     this.randomRequest = request;
     void feed.requestRemaining().then(() => {
-      const picking = this.open;
-      if (this.randomRequest !== request || picking === null) {
+      const picking = this.current;
+      if (this.randomRequest !== request || picking.kind === 'closed') {
         return;
       }
       this.randomRequest = null;
@@ -338,8 +331,8 @@ export class SongSelectController {
   }
 
   selectFilter(filter: SongFilter): void {
-    const current = this.open;
-    if (current === null || filter === current.state.filter) {
+    const { current } = this;
+    if (current.kind === 'closed' || filter === current.state.filter) {
       return;
     }
     this.screen.playSound('click');
@@ -351,9 +344,63 @@ export class SongSelectController {
     this.requestMoreFromUser();
   }
 
+  handleSongListKey(
+    action: MenuAction | null,
+    event: Pick<KeyboardEvent, 'code' | 'repeat'>,
+  ): boolean {
+    const { current } = this;
+    if (current.kind === 'closed') {
+      return false;
+    }
+    const key = readSongListKey(current.state, action, event);
+    switch (key.kind) {
+      case 'pass':
+        return false;
+      case 'drop':
+        return true;
+      case 'jump':
+        if (this.apply(this.withState(current, moveSong(current.state, key.delta)))) {
+          this.screen.playSound('menuFocus');
+        }
+        this.requestMoreFromUser();
+        return true;
+      case 'hold': {
+        // endSongListHold 와 같은 동작이지만, 공개 메서드끼리 부르지 않는 규칙과 호출 깊이 제한(scripts/call-depth.mjs) 때문에 그대로 쓴다.
+        if (this.finishHold()) {
+          this.requestMoreFromUser();
+        }
+        const nowMs = this.ports.preview.now();
+        const hasMoved = this.apply(this.withState(current, moveSong(current.state, key.delta)));
+        if (hasMoved) {
+          this.screen.playSound('menuFocus');
+        }
+        this.hold = {
+          code: event.code,
+          delta: key.delta,
+          startedAtMs: nowMs,
+          repeatRows: 0,
+          focusSoundAtMs: hasMoved ? nowMs : null,
+        };
+        return true;
+      }
+    }
+  }
+
+  releaseSongListKey(code: string): void {
+    if (this.hold?.code === code && this.finishHold()) {
+      this.requestMoreFromUser();
+    }
+  }
+
+  endSongListHold(): void {
+    if (this.finishHold()) {
+      this.requestMoreFromUser();
+    }
+  }
+
   handleLevelSliderKey(action: MenuAction | null): boolean {
-    const current = this.open;
-    if (current === null) {
+    const { current } = this;
+    if (current.kind === 'closed') {
       return false;
     }
     const key = readLevelSliderKey(current.state, action);
@@ -385,24 +432,24 @@ export class SongSelectController {
   }
 
   pressLevelSlider(level: ChartLevel): void {
-    const current = this.open;
-    if (current === null) {
+    const { current } = this;
+    if (current.kind === 'closed') {
       return;
     }
     this.apply(this.withState(current, pressLevelSlider(current.state, level)));
   }
 
   dragLevelSlider(level: ChartLevel): void {
-    const current = this.open;
-    if (current === null) {
+    const { current } = this;
+    if (current.kind === 'closed') {
       return;
     }
     this.apply(this.withState(current, dragLevelSlider(current.state, level)));
   }
 
   resetLevelFilter(): void {
-    const current = this.open;
-    if (current === null) {
+    const { current } = this;
+    if (current.kind === 'closed') {
       return;
     }
     const reset = this.withState(current, resetLevelSlider(current.state));
@@ -418,8 +465,8 @@ export class SongSelectController {
   }
 
   releaseLevelSlider(): void {
-    const current = this.open;
-    if (current === null) {
+    const { current } = this;
+    if (current.kind === 'closed') {
       return;
     }
     const released = this.withState(current, releaseLevelSlider(current.state));
@@ -435,8 +482,8 @@ export class SongSelectController {
   }
 
   handleControlsKey(event: Pick<KeyboardEvent, 'code' | 'repeat'>): boolean {
-    const current = this.open;
-    if (current === null) {
+    const { current } = this;
+    if (current.kind === 'closed') {
       return false;
     }
     switch (readControlsKey(isControlsPanelOpen(current.state), event)) {
@@ -456,24 +503,24 @@ export class SongSelectController {
   }
 
   hover(target: SongSelectHover): void {
-    const current = this.open;
-    if (current === null) {
+    const { current } = this;
+    if (current.kind === 'closed') {
       return;
     }
     this.apply(this.withState(current, setHover(current.state, target)));
   }
 
   unhover(target: SongSelectHover): void {
-    const current = this.open;
-    if (current === null) {
+    const { current } = this;
+    if (current.kind === 'closed') {
       return;
     }
     this.apply(this.withState(current, clearHover(current.state, target)));
   }
 
   hoverFilterTab(filter: SongFilter): void {
-    const current = this.open;
-    if (current === null) {
+    const { current } = this;
+    if (current.kind === 'closed') {
       return;
     }
     this.apply(
@@ -488,8 +535,8 @@ export class SongSelectController {
   }
 
   unhoverFilterTab(filter: SongFilter): void {
-    const current = this.open;
-    if (current === null) {
+    const { current } = this;
+    if (current.kind === 'closed') {
       return;
     }
     this.apply(
@@ -504,8 +551,8 @@ export class SongSelectController {
   }
 
   hoverDifficultyTab(difficulty: Difficulty): void {
-    const current = this.open;
-    if (current === null) {
+    const { current } = this;
+    if (current.kind === 'closed') {
       return;
     }
     this.apply(
@@ -520,8 +567,8 @@ export class SongSelectController {
   }
 
   unhoverDifficultyTab(difficulty: Difficulty): void {
-    const current = this.open;
-    if (current === null) {
+    const { current } = this;
+    if (current.kind === 'closed') {
       return;
     }
     this.apply(
@@ -536,32 +583,32 @@ export class SongSelectController {
   }
 
   pointerOver(button: SongSelectButton): void {
-    const current = this.open;
-    if (current === null) {
+    const { current } = this;
+    if (current.kind === 'closed') {
       return;
     }
     this.apply(this.withState(current, hoverSongSelectButton(current.state, button)));
   }
 
   pointerOut(button: SongSelectButton): void {
-    const current = this.open;
-    if (current === null) {
+    const { current } = this;
+    if (current.kind === 'closed') {
       return;
     }
     this.apply(this.withState(current, unhoverSongSelectButton(current.state, button)));
   }
 
   pointerDown(button: SongSelectButton): void {
-    const current = this.open;
-    if (current === null) {
+    const { current } = this;
+    if (current.kind === 'closed') {
       return;
     }
     this.apply(this.withState(current, pressSongSelectButton(current.state, button)));
   }
 
   pointerUp(button: SongSelectButton): void {
-    const current = this.open;
-    if (current === null) {
+    const { current } = this;
+    if (current.kind === 'closed') {
       return;
     }
     const released = this.withState(current, releaseSongSelectButton(current.state, button));
@@ -664,8 +711,8 @@ export class SongSelectController {
     this.signInToken = token;
     void this.ports.signIn().then(
       (user) => {
-        const current = this.open;
-        if (user === null || current === null) {
+        const { current } = this;
+        if (user === null || current.kind === 'closed') {
           return;
         }
         this.screen.renderAccount();
@@ -675,8 +722,8 @@ export class SongSelectController {
       },
       (error: unknown) => {
         console.error('Failed to sign in with Google', error);
-        const current = this.open;
-        if (current === null || token !== this.signInToken) {
+        const { current } = this;
+        if (current.kind === 'closed' || token !== this.signInToken) {
           return;
         }
         this.apply(this.withState(current, failAccountSignIn(current.state, error)));
@@ -685,8 +732,8 @@ export class SongSelectController {
   }
 
   captureKey(event: Pick<KeyboardEvent, 'code' | 'repeat'>): boolean {
-    const current = this.open;
-    if (current === null) {
+    const { current } = this;
+    if (current.kind === 'closed') {
       return false;
     }
     switch (readMaintenanceConfirmKey(current.state, event)) {
@@ -718,8 +765,8 @@ export class SongSelectController {
   }
 
   cycleFilter(direction: ListDirection): void {
-    const current = this.open;
-    if (current === null) {
+    const { current } = this;
+    if (current.kind === 'closed') {
       return;
     }
     const filter = cycleItem(SONG_FILTERS, current.state.filter, direction);
@@ -736,16 +783,17 @@ export class SongSelectController {
   }
 
   play(): void {
-    const current = this.open;
-    if (current === null) {
+    const { current } = this;
+    if (current.kind === 'closed') {
       return;
     }
     const { feed, state } = current;
     const chart = getPlayableSelection(state);
     if (chart !== null) {
-      if (isMaintenanceConfirmNeeded(state, chart, this.mode, this.ports.clock())) {
+      const maintenance = findPlayMaintenance(state, chart, this.mode, this.ports.clock());
+      if (maintenance !== undefined) {
         this.screen.playSound('click');
-        this.apply(this.withState(current, openMaintenanceConfirm(state)));
+        this.apply(this.withState(current, openMaintenanceConfirm(state, maintenance)));
         return;
       }
       this.startPlay(current);
@@ -757,8 +805,8 @@ export class SongSelectController {
   }
 
   openRanking(): void {
-    const current = this.open;
-    if (current === null) {
+    const { current } = this;
+    if (current.kind === 'closed') {
       return;
     }
     const { feed, state } = current;
@@ -774,8 +822,8 @@ export class SongSelectController {
   }
 
   openSettings(): void {
-    const current = this.open;
-    if (current === null) {
+    const { current } = this;
+    if (current.kind === 'closed') {
       return;
     }
     const { feed, state } = current;
@@ -789,13 +837,28 @@ export class SongSelectController {
   }
 
   tick(): void {
-    const { levelCommitAtMs } = this;
-    const current = this.open;
-    if (
-      levelCommitAtMs !== null &&
-      current !== null &&
-      this.ports.preview.now() >= levelCommitAtMs
-    ) {
+    const { current } = this;
+    if (current.kind === 'closed') {
+      return;
+    }
+    const { hold, levelCommitAtMs } = this;
+    if (hold !== null) {
+      if (isSongSelectWheelBlocked(current.state)) {
+        this.finishHold();
+        this.requestMoreFromUser();
+        return;
+      }
+      const repeated = repeatSongListHold(current.state, hold, this.ports.preview.now());
+      this.hold = repeated.hold;
+      if (repeated.state !== current.state) {
+        this.apply(this.withState(current, repeated.state));
+        if (repeated.isFocusSoundDue) {
+          this.screen.playSound('menuFocus');
+        }
+        return;
+      }
+    }
+    if (levelCommitAtMs !== null && this.ports.preview.now() >= levelCommitAtMs) {
       this.levelCommitAtMs = null;
       const switched = this.switchToLevelRangeFeed(current);
       if (switched !== null) {
@@ -806,7 +869,10 @@ export class SongSelectController {
     const { previewState } = this;
     switch (previewState.kind) {
       case 'waiting':
-        if (hasElapsed(previewState.focusedAtMs, this.ports.preview.now(), PREVIEW_DELAY_MS)) {
+        if (
+          this.hold === null &&
+          hasElapsed(previewState.focusedAtMs, this.ports.preview.now(), PREVIEW_DELAY_MS)
+        ) {
           this.requestPreview(previewState.song);
         }
         return;
@@ -819,14 +885,11 @@ export class SongSelectController {
   }
 
   close(): void {
-    const current = this.open;
-    if (current === null) {
+    const { current } = this;
+    if (current.kind === 'closed') {
       return;
     }
-    this.randomRequest = null;
     this.rankingsRequest = null;
-    this.recordsRequest = null;
-    this.levelCommitAtMs = null;
     current.unsubscribe();
     if ('player' in this.previewPlayerState) {
       this.previewPlayerState.player.destroy();
@@ -834,6 +897,22 @@ export class SongSelectController {
     this.previewPlayerState = { kind: 'none' };
     this.previewState = { kind: 'none' };
     this.current = { kind: 'closed' };
+  }
+
+  private finishHold(): boolean {
+    const { hold } = this;
+    if (hold === null) {
+      return false;
+    }
+    this.hold = null;
+    const { previewState } = this;
+    if (hold.repeatRows > 0 && previewState.kind === 'waiting') {
+      this.previewState = {
+        ...previewState,
+        focusedAtMs: this.ports.preview.now(),
+      };
+    }
+    return true;
   }
 
   // TOP 표시는 선택 리소스라 실패해도 표시 없이 계속한다.
@@ -851,8 +930,8 @@ export class SongSelectController {
     this.rankingsRequest = request;
     void this.ports.rankings.loadMyTopRanks().then(
       (ranked) => {
-        const current = this.open;
-        if (this.rankingsRequest === request && current !== null) {
+        const { current } = this;
+        if (this.rankingsRequest === request && current.kind === 'open') {
           this.apply(this.withState(current, withTopRanks(current.state, ranked)));
         }
       },
@@ -869,14 +948,14 @@ export class SongSelectController {
     this.recordsRequest = request;
     void this.ports.rankings.loadMyRecords().then(
       (items) => {
-        const current = this.open;
-        if (this.recordsRequest === request && current !== null) {
+        const { current } = this;
+        if (this.recordsRequest === request && current.kind === 'open') {
           this.apply(this.withState(current, withMyRecords(current.state, items)));
         }
       },
       (error: unknown) => {
-        const current = this.open;
-        if (this.recordsRequest === request && current !== null) {
+        const { current } = this;
+        if (this.recordsRequest === request && current.kind === 'open') {
           console.warn('Failed to load my records', error);
           this.apply(this.withState(current, failRecords(current.state)));
         }
@@ -911,6 +990,7 @@ export class SongSelectController {
 
   private attach(feed: SongFeed, state: SongSelectState): ControllerState {
     return {
+      kind: 'open',
       feed,
       state,
       notice: getSongSelectNotice(state.songs.length, feed.status),
@@ -928,8 +1008,8 @@ export class SongSelectController {
 
   // 닫힌 뒤이거나 바뀐 게 없으면 아무것도 하지 않는다.
   private apply(next: ControllerState): boolean {
-    const current = this.open;
-    if (current === null || isShallowEqual(next, current)) {
+    const { current } = this;
+    if (current.kind === 'closed' || isShallowEqual(next, current)) {
       return false;
     }
     this.current = next;
@@ -937,7 +1017,6 @@ export class SongSelectController {
       state: next.state,
       notice: next.notice,
       isLoadingMore: next.isLoadingMore,
-      songCount: next.feed.songs.length,
     };
     this.screen.render(this.shownView, view);
     this.shownView = view;
@@ -946,8 +1025,8 @@ export class SongSelectController {
   }
 
   private handleFeedChange(): void {
-    const current = this.open;
-    if (current === null) {
+    const { current } = this;
+    if (current.kind === 'closed') {
       return;
     }
     const { feed, state } = current;
@@ -963,13 +1042,9 @@ export class SongSelectController {
     }
   }
 
-  private get open(): ControllerState | null {
-    return 'kind' in this.current ? null : this.current;
-  }
-
   private requestMoreFromUser(): void {
-    const current = this.open;
-    if (current !== null && isNearLoadedEnd(current.state)) {
+    const { current } = this;
+    if (current.kind === 'open' && isNearLoadedEnd(current.state)) {
       void current.feed.requestNext();
     }
   }

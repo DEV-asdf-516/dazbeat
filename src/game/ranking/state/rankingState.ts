@@ -1,6 +1,6 @@
 import { RankingRequestError } from '../../../data/ranking.js';
 import type { Leaderboard } from '../../../data/ranking.js';
-import { findChart, getAvailableCharts, stepChart } from '../../../data/songs.js';
+import { findChart, getAvailableDifficulties, stepChart } from '../../../data/songs.js';
 import type { ChartRef } from '../../../data/songs.js';
 import type { Difficulty } from '../../../rhythm/types.js';
 import { filterChangedRegions } from '../../../changedRegions.js';
@@ -32,13 +32,15 @@ import type { AccountPanelButton, SignInFailureButton } from '../../ui/state/acc
 import type { SignInFailure } from '../../app/accountState.js';
 import type { ControlsButton, ControlsPanel } from '../../app/controlsGuide.js';
 import { getDifficultyAppearance } from '../../ui/state/difficultyAppearance.js';
+import { SONG_LIST_VISIBLE_ROWS } from '../../ui/state/songListRows.js';
 import type { MenuAction } from '../../ui/state/menuAction.js';
 import type { TabAppearance } from '../../ui/state/tabAppearance.js';
-import { getPlainRankValue, getRankValue, getTopRankTier } from '../../ui/state/topRank.js';
-import type { TopRankTier } from '../../ui/state/topRank.js';
-
-/** 곡 선택 목록과 같은 줄 수로, 씬은 곡 선택과 같은 줄 배치로 그린다. */
-export const RANKING_VISIBLE_ROWS = 8;
+import {
+  getPlainRankValue,
+  getRankValue,
+  getTopRankTier,
+  isMedalTier,
+} from '../../ui/state/topRank.js';
 
 export type BoardLoad =
   | { readonly kind: 'loading' }
@@ -60,7 +62,7 @@ export type RankingHover =
   { readonly kind: 'difficulty'; readonly difficulty: Difficulty } | ButtonHover<RankingButton>;
 
 interface RankingFields {
-  readonly charts: readonly ChartRef[];
+  readonly kind: 'open';
   readonly chart: ChartRef;
   readonly isSignedIn: boolean;
   readonly load: BoardLoad;
@@ -92,7 +94,6 @@ export interface RankingRow {
   readonly score: number;
   readonly accuracy: number;
   readonly isMe: boolean;
-  readonly tier: TopRankTier | 'none';
   readonly hasTopBadge: boolean;
   readonly outsideTopRank: string | null;
 }
@@ -119,7 +120,7 @@ export function createRankingState(
   noticedRevisions: ReadonlyMap<string, string>,
 ): RankingState {
   return {
-    charts: getAvailableCharts(chart.song, chart.laneCount),
+    kind: 'open',
     chart,
     isSignedIn,
     load: LOADING,
@@ -169,13 +170,13 @@ function getBoardEntries({ top, me }: Leaderboard): Leaderboard['top'] {
 function getMyRowTopRow(board: Leaderboard): number | null {
   const entries = getBoardEntries(board);
   const myIndex = entries.findIndex((entry) => entry.isMe);
-  if (myIndex < RANKING_VISIBLE_ROWS) {
+  if (myIndex < SONG_LIST_VISIBLE_ROWS) {
     return null;
   }
   return clamp(
-    myIndex - Math.floor(RANKING_VISIBLE_ROWS / 2),
+    myIndex - Math.floor(SONG_LIST_VISIBLE_ROWS / 2),
     0,
-    entries.length - RANKING_VISIBLE_ROWS,
+    entries.length - SONG_LIST_VISIBLE_ROWS,
   );
 }
 
@@ -245,8 +246,9 @@ export function closeRankingDialog(state: RankingState): RankingState {
 
 /** 내 순위 줄은 로그인한 계정의 순위표로 정해지므로 다시 받는다. */
 export function completeRankingSignIn(state: RankingState): RankingState {
+  const signedIn = completeAccountSignIn(state);
   return {
-    ...completeAccountSignIn(state),
+    ...(signedIn.dialog === 'revised' ? signedIn : closeRankingDialog(signedIn)),
     isSignedIn: true,
     load: LOADING,
   };
@@ -268,7 +270,7 @@ export function scrollRanking(state: RankingState, rows: number): RankingState {
   if (state.dialog !== 'none' || state.signInFailure !== 'none') {
     return state;
   }
-  const maxTopRow = Math.max(0, getTopEntries(state).length - RANKING_VISIBLE_ROWS);
+  const maxTopRow = Math.max(0, getTopEntries(state).length - SONG_LIST_VISIBLE_ROWS);
   const topRow = clamp(state.topRow + rows, 0, maxTopRow);
   if (topRow === state.topRow) {
     return state;
@@ -279,8 +281,10 @@ export function scrollRanking(state: RankingState, rows: number): RankingState {
   };
 }
 
+type RankingDialogAction = Exclude<RankingAction, { kind: 'scroll' | 'difficulty' }>;
+
 /** 실패와 볼 수 없음은 BACK·RETRY 로만 끝나고, 채보 수정 안내만 닫는다. */
-function getDialogAction(dialog: RankingDialog, choice: 'accept' | 'cancel'): RankingAction {
+function getDialogAction(dialog: RankingDialog, choice: 'accept' | 'cancel'): RankingDialogAction {
   switch (dialog) {
     case 'failed':
       return { kind: choice === 'accept' ? 'retry' : 'back' };
@@ -340,7 +344,7 @@ export function readRankingKey(
 export function readRankingDialogButton(
   state: RankingState,
   button: 'dialogCancel' | 'dialogAccept',
-): RankingAction | typeof NO_ACTION {
+): RankingDialogAction | typeof NO_ACTION {
   return state.dialog === 'none'
     ? NO_ACTION
     : getDialogAction(state.dialog, button === 'dialogAccept' ? 'accept' : 'cancel');
@@ -398,20 +402,15 @@ export function getRankingDifficultyAppearance(
   return getDifficultyAppearance(difficulty, {
     selected: state.chart.difficulty,
     hovered: getHoveredDifficulty(state),
-    available: state.charts.map((chart) => chart.difficulty),
+    available: getAvailableDifficulties(state.chart.song, state.chart.laneCount),
   });
-}
-
-function isMedalTier(tier: TopRankTier | 'none'): boolean {
-  return tier !== 'none' && tier !== 'plain';
 }
 
 export function getRankingRows(state: RankingState): readonly RankingRow[] {
   return getTopEntries(state)
-    .slice(state.topRow, state.topRow + RANKING_VISIBLE_ROWS)
+    .slice(state.topRow, state.topRow + SONG_LIST_VISIBLE_ROWS)
     .map((entry) => ({
       ...entry,
-      tier: getTopRankTier(entry.rank),
       hasTopBadge: entry.isMe || isMedalTier(getTopRankTier(entry.rank)),
       outsideTopRank: getPlainRankValue(entry.rank),
     }));
@@ -422,12 +421,12 @@ export function getRankingRowIndicator(
   state: RankingState,
 ): { readonly kind: 'hidden' } | { readonly kind: 'text'; readonly text: string } {
   const totalCount = getTopEntries(state).length;
-  if (totalCount <= RANKING_VISIBLE_ROWS) {
+  if (totalCount <= SONG_LIST_VISIBLE_ROWS) {
     return { kind: 'hidden' };
   }
   return {
     kind: 'text',
-    text: `${state.topRow + RANKING_VISIBLE_ROWS} / ${totalCount}`,
+    text: `${state.topRow + SONG_LIST_VISIBLE_ROWS} / ${totalCount}`,
   };
 }
 
@@ -525,7 +524,7 @@ const REGION_SOURCES: Readonly<Record<RankingRegion, readonly RankingReader[]>> 
   songInfo: [readSong],
   rows: [readLoad, readTopRow],
   total: [readLoad],
-  myRank: [readLoad],
+  myRank: [readLoad, (state) => state.isSignedIn],
   notice: [readLoad],
   difficultyTabs: [readChart, readHoveredDifficulty],
   dialog: [readDialog],

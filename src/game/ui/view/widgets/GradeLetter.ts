@@ -44,11 +44,7 @@ const GLINTS = [
   },
 ] as const;
 
-/** 글자 모양 범위의 크기와, 그 중심을 지나며 각도 방향으로 양 끝 모서리에 닿는 축이다. */
-function getGlyphAxis(
-  text: Phaser.GameObjects.Text,
-  angleDeg: number,
-): {
+interface GlyphAxis {
   readonly widthPx: number;
   readonly heightPx: number;
   readonly centerXPx: number;
@@ -56,7 +52,10 @@ function getGlyphAxis(
   readonly directionX: number;
   readonly directionY: number;
   readonly halfLengthPx: number;
-} {
+}
+
+/** 글자 모양 범위의 크기와, 그 중심을 지나며 각도 방향으로 양 끝 모서리에 닿는 축이다. */
+function getGlyphAxis(text: Phaser.GameObjects.Text, angleDeg: number): GlyphAxis {
   // Phaser 는 빛 여백만큼 옮긴 뒤 글자를 그리므로 좌표는 여백 안쪽 기준이다.
   // 글자 아래 여백까지 걸면 마지막 색이 글자에 닿지 않아 글자 모양 범위에만 건다.
   const glyph = text.context.measureText(text.text);
@@ -90,6 +89,7 @@ export class GradeLetter {
   private readonly paddingPx: number;
   private readonly glowBlurPx: number;
   private readonly bandHalfWidthPx: number;
+  private bandAxis: GlyphAxis;
   private readonly glints: readonly {
     readonly sprite: Phaser.GameObjects.Sprite;
     readonly offsetX: number;
@@ -128,6 +128,7 @@ export class GradeLetter {
     }
     this.sheenShapeContext = sheenShapeContext;
     this.copySheenShape();
+    this.bandAxis = getGlyphAxis(this.sheen, BAND_ANGLE_DEG);
     this.glints = GLINTS.map(({ offsetX, offsetY, sizeRatio, delayMs }) => ({
       sprite: addCelestialSprite(scene, celestial.atlasPresentations[TOP_RANK_GLINT_ID], 0, 0)
         .setDisplaySize(heightPx * sizeRatio, heightPx * sizeRatio)
@@ -168,6 +169,7 @@ export class GradeLetter {
     if (this.sheen.text !== grade) {
       this.sheen.setText(grade);
       this.copySheenShape();
+      this.bandAxis = getGlyphAxis(this.sheen, BAND_ANGLE_DEG);
     }
     this.fillBand(0);
     const { stops, angleDeg, glow } = GRADE_FILLS[grade];
@@ -225,10 +227,7 @@ export class GradeLetter {
   }
 
   private fillBand(progress: number): void {
-    const { centerXPx, centerYPx, directionX, directionY, halfLengthPx } = getGlyphAxis(
-      this.sheen,
-      BAND_ANGLE_DEG,
-    );
+    const { centerXPx, centerYPx, directionX, directionY, halfLengthPx } = this.bandAxis;
     const distancePx = lerp(
       -halfLengthPx - this.bandHalfWidthPx,
       halfLengthPx + this.bandHalfWidthPx,

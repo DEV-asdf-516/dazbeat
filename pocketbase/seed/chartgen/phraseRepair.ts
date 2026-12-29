@@ -1,3 +1,4 @@
+import { hasElapsed } from '../../../src/time.js';
 import { getDistance } from '../../../src/range.js';
 import { type ChartEvent } from './beatGrid.js';
 import { isGapAllowed, type DifficultyPlan, type PlannedNote } from './noteSelection.js';
@@ -92,20 +93,19 @@ export function replaceLostPhrases(
         .find((later) => isReplaced(later.event) !== isReplaced(note.event));
       if (
         crossing === undefined ||
-        crossing.event.timeMs >= note.length.endTimeMs + rules.releaseGapMs
+        hasElapsed(note.length.endTimeMs, crossing.event.timeMs, rules.releaseGapMs)
       ) {
         return note;
       }
       const endTimeMs = crossing.event.timeMs - rules.releaseGapMs;
       return {
         ...note,
-        length:
-          endTimeMs - note.event.timeMs >= rules.minHoldMs
-            ? {
-                kind: 'hold',
-                endTimeMs,
-              }
-            : { kind: 'tap' },
+        length: hasElapsed(note.event.timeMs, endTimeMs, rules.minHoldMs)
+          ? {
+              kind: 'hold',
+              endTimeMs,
+            }
+          : { kind: 'tap' },
       };
     });
     const decisions = [

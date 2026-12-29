@@ -67,7 +67,9 @@ export const ko = {
     },
     menu: {
       title: '메뉴',
-      move: '이동',
+      move: '이동, 길게 누르면 빠르게',
+      movePage: '한 쪽씩 이동',
+      moveEnds: '처음과 끝으로',
       select: '선택',
       back: '뒤로',
       adjust: '조절',
@@ -115,6 +117,7 @@ export const ko = {
       speedUnit: '속도 단위',
       noteSpeed: '노트 속도',
       mvMode: 'MV 모드',
+      accuracyDisplay: '정확도 표시',
       language: '언어',
     },
     speedUnits: {
@@ -133,6 +136,12 @@ export const ko = {
       cpuBenchmark: 'Geekbench 6 단일 코어',
       refreshRate: '주사율',
       input: '입력',
+    },
+    calibration: {
+      tooFew: '누른 횟수가 모자라요. 다시 해 주세요',
+      failed: '재생이 끊겨서 측정하지 못했어요',
+      cancel: '취소',
+      apply: '적용',
     },
   },
   credits: {

@@ -3,11 +3,11 @@ import { mergeBestRecord, parseChartRecord, recordKey } from './chartRecords.js'
 import type { ChartRecord, ChartRecords } from './chartRecords.js';
 import { DEFAULT_SETTINGS, SETTINGS_PARSERS } from './settings.js';
 import type { Settings } from './settings.js';
+import { SETTINGS_KEY } from './settingsKey.js';
 import { parseJson } from '../json.js';
 import type { MaintenanceWindow } from '../maintenance.js';
 import { isFiniteNumber, isRecord, isString } from '../typeGuards.js';
 
-const SETTINGS_KEY = 'dazbeat:settings:v1';
 const RECORDS_KEY = 'dazbeat:records:v2';
 const REVISION_NOTICES_KEY = 'dazbeat:revisionNotices:v1';
 const ACCELERATION_NOTICE_KEY = 'dazbeat:accelerationNotice:v1';
@@ -44,6 +44,7 @@ export class LocalSave {
       laneMode: read('laneMode'),
       keyBindings: read('keyBindings'),
       mvMode: read('mvMode'),
+      isAccuracyShown: read('isAccuracyShown'),
       language: read('language'),
     };
     if (isRecovered) {
@@ -73,11 +74,11 @@ export class LocalSave {
   }
 
   loadRevisionNotices(): ReadonlyMap<string, string> {
-    return new Map(Object.entries(this.readRevisionNotices()));
+    return new Map(Object.entries(this.readRevisionMap(REVISION_NOTICES_KEY, 'revision notices')));
   }
 
   saveRevisionNotice(chartId: string, chartRevision: string): void {
-    const notices = this.readRevisionNotices();
+    const notices = this.readRevisionMap(REVISION_NOTICES_KEY, 'revision notices');
     notices[chartId] = chartRevision;
     this.storage.setItem(REVISION_NOTICES_KEY, JSON.stringify(notices));
   }
@@ -124,7 +125,11 @@ export class LocalSave {
       console.warn('Saved dismissed notices are not a JSON array; ignoring them');
       return new Set();
     }
-    return new Set(parsed.filter(isString));
+    const ids = parsed.filter(isString);
+    if (ids.length < parsed.length) {
+      console.warn('Skipping invalid entries of saved dismissed notices');
+    }
+    return new Set(ids);
   }
 
   dismissNotices(ids: readonly string[]): void {
@@ -162,29 +167,37 @@ export class LocalSave {
     );
   }
 
-  private readRevisionNotices(): Record<string, string> {
-    return this.readRevisionMap(REVISION_NOTICES_KEY, 'revision notices');
-  }
-
   private readRevisionMap(key: string, label: string): Record<string, string> {
     const revisions: Record<string, string> = {};
+    const skipped: string[] = [];
     const saved = this.readObject(key, label, 'ignoring them');
     for (const [chartId, chartRevision] of Object.entries(saved ?? {})) {
-      if (isString(chartRevision)) {
-        revisions[chartId] = chartRevision;
+      if (!isString(chartRevision)) {
+        skipped.push(chartId);
+        continue;
       }
+      revisions[chartId] = chartRevision;
+    }
+    if (skipped.length > 0) {
+      console.warn(`Skipping invalid entries of saved ${label}`, skipped);
     }
     return revisions;
   }
 
   private readRecords(): Record<string, ChartRecord> {
     const records: Record<string, ChartRecord> = {};
+    const skipped: string[] = [];
     const saved = this.readObject(RECORDS_KEY, 'records', 'ignoring them');
     for (const [key, value] of Object.entries(saved ?? {})) {
       const record = parseChartRecord(value);
-      if (record !== undefined) {
-        records[key] = record;
+      if (record === undefined) {
+        skipped.push(key);
+        continue;
       }
+      records[key] = record;
+    }
+    if (skipped.length > 0) {
+      console.warn('Skipping invalid entries of saved records', skipped);
     }
     return records;
   }

@@ -16,16 +16,13 @@ import {
   saveSessionQuota,
 } from '../repository.js';
 
-export const SESSION_ISSUE_LIMIT = 20;
-export const SESSION_ISSUE_WINDOW_MS = 60_000;
+const SESSION_ISSUE_LIMIT = 20;
+const SESSION_ISSUE_WINDOW_MS = 60_000;
 
-export type SessionIssueDecision =
+type SessionIssueDecision =
   { kind: 'allowed'; quota: SessionQuota } | { kind: 'limited'; retryAfterSeconds: number };
 
-export function decideSessionIssue(
-  quota: SessionQuota | null,
-  nowMs: number,
-): SessionIssueDecision {
+function decideSessionIssue(quota: SessionQuota | null, nowMs: number): SessionIssueDecision {
   if (quota === null) {
     return {
       kind: 'allowed',
@@ -65,9 +62,9 @@ export function decideSessionIssue(
  * 플레이 길이 이후의 세션 유효 시간. 일시정지가 길다고 판을 무효로 만들지 않도록 넉넉히 두고,
  * 세션을 몰아 두는 남용은 발급 때 이전 세션을 지우는 사용자당 활성 세션 1개 규칙이 막는다.
  */
-export const SESSION_GRACE_MS = secToMs(12 * 60 * 60);
+const SESSION_GRACE_MS = secToMs(12 * 60 * 60);
 
-export function getSessionExpiresAtMs(song: VerificationSong, issuedAtMs: number): number {
+function getSessionExpiresAtMs(song: VerificationSong, issuedAtMs: number): number {
   return issuedAtMs + getPlayDurationMs(song.gameStartMs, song.gameEndMs) + SESSION_GRACE_MS;
 }
 

@@ -1,3 +1,4 @@
+import { hasElapsed } from '../../../src/time.js';
 import { requireDefined } from '../../../src/invariant.js';
 import { getDistance } from '../../../src/range.js';
 import {
@@ -392,7 +393,7 @@ export function planDifficulty(
           activeHolds.length === 1 &&
           activeHold.part !== part &&
           nextChosenMs > Math.min(activeHold.endTimeMs, endTimeMs));
-      if (endTimeMs - event.timeMs < limits.minHoldMs || !isHoldAllowed) {
+      if (!hasElapsed(event.timeMs, endTimeMs, limits.minHoldMs) || !isHoldAllowed) {
         lengths.push({ kind: 'tap' });
         continue;
       }

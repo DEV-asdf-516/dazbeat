@@ -1,7 +1,7 @@
 import type { Song, SongFilter, SongQuery } from '../../../data/songs.js';
 import { filterChangedRegions } from '../../../changedRegions.js';
 import type { StateReader } from '../../../changedRegions.js';
-import { clamp } from '../../../range.js';
+import { clamp, DIRECTION_STEPS } from '../../../range.js';
 import {
   getButtonView,
   hoverButton,
@@ -60,7 +60,7 @@ export interface ChartEditorSelectView {
 }
 
 export type SongListCommand =
-  | { readonly kind: 'move'; readonly delta: 1 | -1 }
+  | { readonly kind: 'move'; readonly direction: ListDirection }
   | { readonly kind: 'cycleCategory'; readonly direction: ListDirection }
   | { readonly kind: 'edit' }
   | { readonly kind: 'leave' }
@@ -108,11 +108,11 @@ export function isListEndVisible(list: SongListState): boolean {
   return list.topIndex + list.visibleRowCount >= list.songCount;
 }
 
-export function moveSongListFocus(list: SongListState, delta: number): SongListState {
+export function moveSongListFocus(list: SongListState, direction: ListDirection): SongListState {
   if (list.songCount === 0) {
     return list;
   }
-  const focusedIndex = clamp(list.focusedIndex + delta, 0, list.songCount - 1);
+  const focusedIndex = clamp(list.focusedIndex + DIRECTION_STEPS[direction], 0, list.songCount - 1);
   if (focusedIndex === list.focusedIndex) {
     return list;
   }
@@ -224,18 +224,17 @@ export function setLoadMoreFailureCancelled(
   list: SongListState,
   isCancelled: boolean,
 ): SongListState {
-  const unhovered = withoutFailureHover(list);
+  // Phaser 는 숨긴 대상에 POINTER_OUT 을 보내지 않으므로 팝업을 숨기는 전이에서 그 버튼 hover 를 푼다.
+  const unhovered = withHover(
+    list,
+    unhoverButton(unhoverButton(list.hover, 'failureCancel'), 'failureRetry'),
+  );
   return unhovered.isLoadMoreFailureCancelled === isCancelled
     ? unhovered
     : {
         ...unhovered,
         isLoadMoreFailureCancelled: isCancelled,
       };
-}
-
-// Phaser 는 숨긴 대상에 POINTER_OUT 을 보내지 않으므로 팝업을 숨기는 전이에서 그 버튼 hover 를 푼다.
-function withoutFailureHover(list: SongListState): SongListState {
-  return withHover(list, unhoverButton(unhoverButton(list.hover, 'failureCancel'), 'failureRetry'));
 }
 
 export type SongListKey = Pick<KeyboardEvent, 'code' | 'repeat' | 'isComposing' | 'keyCode'>;
@@ -261,12 +260,12 @@ export function readSongListCommand(
     case 'up':
       return {
         kind: 'move',
-        delta: -1,
+        direction: 'previous',
       };
     case 'down':
       return {
         kind: 'move',
-        delta: 1,
+        direction: 'next',
       };
     case 'confirm':
       return { kind: 'edit' };

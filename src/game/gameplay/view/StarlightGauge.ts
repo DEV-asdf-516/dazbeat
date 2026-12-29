@@ -3,7 +3,12 @@ import { MAX_HP } from '../../../rhythm/starlight.js';
 import { getStarlightBand } from '../state/starlightBand.js';
 import type { StarlightBand } from '../state/starlightBand.js';
 import { ensureCrescentTexture, ensureStarlightFillTexture } from './gameplayTextures.js';
-import { HUD_LABEL, HUD_SHADOW_COLOR, addHudText, withHudOutline } from './hudObjects.js';
+import {
+  HUD_LABEL,
+  HUD_SHADOW_COLOR,
+  addHudText,
+  withHudOutline,
+} from '../../ui/view/widgets/hudObjects.js';
 import { LIGHT_TEXTURES, addLight } from '../../ui/view/textures/lightTextures.js';
 import { COLORS, GAMEPLAY_DEPTH, STATUS_COLORS, typeStyle } from '../../ui/view/theme.js';
 import { MOTION } from '../../ui/state/motion.js';

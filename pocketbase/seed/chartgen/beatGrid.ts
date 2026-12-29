@@ -1,5 +1,6 @@
+import { JUDGMENT_WINDOWS } from '../../../src/rhythm/judgment.js';
 import { requireDefined } from '../../../src/invariant.js';
-import { getDistance, isInRange } from '../../../src/range.js';
+import { clamp, getDistance, isInRange } from '../../../src/range.js';
 import type {
   AttackWitness,
   ChartFeatures,
@@ -50,9 +51,10 @@ export type SnapResult =
   | { readonly kind: 'raw'; readonly reason: 'ambiguous' | 'spread' | 'free' };
 
 export interface EventAttack {
+  readonly isEntrance?: boolean;
   readonly voice: SoundLayer;
   readonly source: EventSource;
-  readonly corroboratedBy: AttackWitness | null;
+  readonly corroboratedBy: AttackWitness | 'vocalEnergy' | 'instrument' | null;
   readonly timeMs: number;
   readonly confidence: number;
   readonly audibilityDb: number;
@@ -67,6 +69,7 @@ export function isEligibleAttack(attack: EventAttack): boolean {
 }
 
 export interface ChartEvent {
+  readonly intensity?: number;
   readonly timeMs: number;
   readonly measuredTimeMs: number;
   readonly bar: number;
@@ -396,9 +399,30 @@ export function isWithinChartBounds(bounds: ChartTimeBounds, videoMs: number): b
   );
 }
 
+function stageOnset(
+  first: EventAttack,
+  attacks: readonly EventAttack[],
+  peaks: readonly number[],
+  frameMs: number,
+): number {
+  const t = first.timeMs;
+  const index = countAtOrBefore(peaks, t);
+  const earlier = peaks[index - 1] ?? -Infinity;
+  const later = peaks[index] ?? Infinity;
+  const peak = t - earlier < later - t ? earlier : later;
+  const window = JUDGMENT_WINDOWS.perfectMs;
+  if (frameMs <= 0 || getDistance(peak, t) > window) return t;
+  const span = Math.min(2 * frameMs, window);
+  const last = attacks.findLast(isEligibleAttack) ?? first;
+  const target = peak < t - frameMs ? peak : Math.max(t, peak - frameMs);
+  const lower = Math.max(t - span, Math.min(t, last.timeMs - span));
+  return clamp(target, lower, t + span);
+}
+
 export function buildChartTimeline(
   features: ChartFeatures,
   bounds: ChartTimeBounds,
+  timing: 'attack' | 'stage' = 'attack',
 ): ChartTimeline {
   const toVideoMs = (audioMs: number): number => audioMs + features.audioToVideoOffsetMs;
   const beatTimesMs: number[] = [];
@@ -450,6 +474,10 @@ export function buildChartTimeline(
     barStartTimesMs,
   };
 
+  const peaks =
+    timing === 'stage'
+      ? features.mixAttacks.filter((x) => x.strength > 0).map((x) => toVideoMs(x.timeMs))
+      : [];
   const groups = new Map<number, FeatureEvent[]>();
   features.events.forEach((event) =>
     groups.set(event.groupId, [...(groups.get(event.groupId) ?? []), event]),
@@ -470,10 +498,14 @@ export function buildChartTimeline(
           sustainConfidence: event.sustainConfidence,
         }))
         .toSorted((a, b) => a.timeMs - b.timeMs || a.voice.localeCompare(b.voice));
-      const measuredTimeMs = requireDefined(
+      const first = requireDefined(
         attacks.find((attack) => isEligibleAttack(attack)) ?? attacks[0],
         'Event without attacks',
-      ).timeMs;
+      );
+      const measuredTimeMs =
+        first.corroboratedBy === 'mixAttack' && peaks.length
+          ? stageOnset(first, attacks, peaks, features.frameMs['mixOnset'] ?? 0)
+          : first.timeMs;
       const layers: Partial<Record<SoundLayer, number>> = {};
       attacks.forEach(
         (attack) => (layers[attack.voice] = Math.max(layers[attack.voice] ?? 0, attack.confidence)),

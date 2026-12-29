@@ -30,7 +30,10 @@ type GameClock =
   | { readonly kind: 'flowing'; readonly fromAtMs: number; readonly fromSec: number }
   | { readonly kind: 'stopped'; readonly sec: number };
 
-type PositionReport = { readonly atMs: number; readonly positionSec: number };
+interface PositionReport {
+  readonly atMs: number;
+  readonly positionSec: number;
+}
 
 type StableReports = readonly [PositionReport, PositionReport, PositionReport];
 
@@ -46,7 +49,10 @@ type ReportGate =
 
 // 일시정지 순간 정한 재개 방법: 영상 종료 뒤면 시계만, 곡 시작 전이면 최초 시작 절차로, 그 밖은 재동기화.
 // 허용 범위를 같은 방향으로 벗어난 보고가 이어지는 중. 첫 보고의 수신 시각부터 잰다.
-type Drift = { readonly isAhead: boolean; readonly fromAtMs: number };
+interface Drift {
+  readonly isAhead: boolean;
+  readonly fromAtMs: number;
+}
 
 type ResumeRoute = 'videoEnded' | 'beforeStart' | 'resync';
 

@@ -3,6 +3,8 @@ import { createCanvasTexture } from '../../ui/view/textures/canvasTexture.js';
 import { applyGrain } from '../../ui/view/textures/grain.js';
 import { rgba, white } from '../../ui/view/textures/lightTextures.js';
 import { COLORS, cssColor } from '../../ui/view/theme.js';
+import { TAP_LANE_LOOK } from '../../ui/view/widgets/ControlsHelpCard.js';
+import { requireDefined } from '../../../invariant.js';
 import type { VolumeMeterView } from '../state/settingsEditorState.js';
 import type { ListDirection } from '../../../range.js';
 
@@ -20,12 +22,15 @@ const SPEAKER_WAVE_CENTER = {
 } as const;
 const SPEAKER_WAVE_RADII = [4, 7.4] as const;
 const SPEAKER_WAVE_HALF_ANGLE_RAD = 0.78;
+const METRONOME_GRID_UNITS = 24;
+const METRONOME_STROKE_UNITS = 2;
 const METER_SEGMENT_WIDTH_PX = 10;
 const METER_SEGMENT_HEIGHT_PX = 22;
 const METER_SEGMENT_GAP_PX = 5;
 const METER_SEGMENT_RADIUS_PX = 3;
 const METER_STROKE_PX = 1.5;
 const METER_MUTED_EMPTY_ALPHA = 0.5;
+const LANE_PREVIEW_FADE_END = 0.35;
 const METER_GRAIN = {
   cellPx: 1,
   minAlpha: 0.5,
@@ -171,6 +176,87 @@ export function ensureChevronTexture(scene: Phaser.Scene, direction: ListDirecti
       context.lineTo(tipXPx, sizePx / 2);
       context.lineTo(tailXPx, sizePx - insetPx);
       context.stroke();
+    },
+  );
+  return key;
+}
+
+export function ensureMetronomeTexture(scene: Phaser.Scene, sizePx: number): string {
+  const key = `ui:metronome:${sizePx}`;
+  const texturePx = sizePx * CHEVRON_TEXTURE_SCALE;
+  createCanvasTexture(
+    scene,
+    {
+      key,
+      widthPx: texturePx,
+      heightPx: texturePx,
+    },
+    (context) => {
+      const unitPx = texturePx / METRONOME_GRID_UNITS;
+      context.scale(unitPx, unitPx);
+      context.strokeStyle = white(1);
+      context.lineWidth = METRONOME_STROKE_UNITS;
+      context.lineCap = 'round';
+      context.lineJoin = 'round';
+      context.beginPath();
+      context.moveTo(9, 3);
+      context.lineTo(15, 3);
+      context.lineTo(19, 21);
+      context.lineTo(5, 21);
+      context.closePath();
+      context.moveTo(6.5, 16);
+      context.lineTo(17.5, 16);
+      context.moveTo(12, 16);
+      context.lineTo(17, 5.5);
+      context.stroke();
+    },
+  );
+  return key;
+}
+
+interface LanePreviewTextureLook {
+  readonly widthPx: number;
+  readonly heightPx: number;
+  readonly boundaries: readonly { readonly topXPx: number; readonly bottomXPx: number }[];
+}
+
+export function ensureLanePreviewTexture(
+  scene: Phaser.Scene,
+  { widthPx, heightPx, boundaries }: LanePreviewTextureLook,
+): string {
+  const key = 'settings:lanePreview';
+  createCanvasTexture(
+    scene,
+    {
+      key,
+      widthPx,
+      heightPx,
+    },
+    (context) => {
+      const left = requireDefined(boundaries[0], 'Missing left lane boundary', 0);
+      const right = requireDefined(boundaries.at(-1), 'Missing right lane boundary', -1);
+      const createFade = (color: number, alpha: number): CanvasGradient => {
+        const fade = context.createLinearGradient(0, 0, 0, heightPx);
+        fade.addColorStop(0, rgba(color, 0));
+        fade.addColorStop(LANE_PREVIEW_FADE_END, rgba(color, alpha));
+        return fade;
+      };
+      context.fillStyle = createFade(TAP_LANE_LOOK.fill, 1);
+      context.beginPath();
+      context.moveTo(left.topXPx, 0);
+      context.lineTo(right.topXPx, 0);
+      context.lineTo(right.bottomXPx, heightPx);
+      context.lineTo(left.bottomXPx, heightPx);
+      context.closePath();
+      context.fill();
+      context.strokeStyle = createFade(TAP_LANE_LOOK.edgeColor, TAP_LANE_LOOK.edgeAlpha);
+      context.lineWidth = 1;
+      for (const { topXPx, bottomXPx } of boundaries) {
+        context.beginPath();
+        context.moveTo(topXPx, 0);
+        context.lineTo(bottomXPx, heightPx);
+        context.stroke();
+      }
     },
   );
   return key;

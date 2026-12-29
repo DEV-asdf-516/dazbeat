@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { PLAY_REJECTION_RESPONSES } from '../../../../pocketbase/lib/session/dto.js';
 import type { VerificationSong } from '../../../../pocketbase/lib/session/dto.js';
-import { getSessionExpiresAtMs } from '../../../../pocketbase/lib/session/service/issue.js';
 import { checkPlay } from '../../../../pocketbase/lib/session/service/verify.js';
 import type {
   PlayVerification,
@@ -19,6 +18,7 @@ const song: VerificationSong = {
   gameEndMs: 10000,
 };
 const ISSUED_AT_MS = 1_800_000_000_000;
+const EXPIRES_AT_MS = ISSUED_AT_MS + 9000 + 43_200_000;
 const MIN_ELAPSED_MS = 8100;
 const REVISION = 'rev-1';
 // 기존 케이스의 짧은 채보는 표본이 최소 수에 못 미친다. 검사 지표는 아래 autoplay 케이스가 확인한다.
@@ -92,7 +92,7 @@ function makeInput(overrides: Partial<PlayVerificationInput> = {}): PlayVerifica
     session: {
       chartRevision: REVISION,
       issuedAtMs: ISSUED_AT_MS,
-      expiresAtMs: getSessionExpiresAtMs(song, ISSUED_AT_MS),
+      expiresAtMs: EXPIRES_AT_MS,
     },
     submission: {
       inputOffsetMs: 0,
@@ -102,22 +102,6 @@ function makeInput(overrides: Partial<PlayVerificationInput> = {}): PlayVerifica
     ...overrides,
   };
 }
-
-describe('getSessionExpiresAtMs', () => {
-  it('adds the play duration from the lead-in and a 12 hour grace', () => {
-    expect(getSessionExpiresAtMs(song, ISSUED_AT_MS)).toBe(ISSUED_AT_MS + 9000 + 43_200_000);
-  });
-
-  it('includes the lead-in wait when gameStartMs is shorter than the lead-in', () => {
-    const earlySong = {
-      key: 'early',
-      gameStartMs: 500,
-      gameEndMs: 8000,
-    };
-
-    expect(getSessionExpiresAtMs(earlySong, ISSUED_AT_MS)).toBe(ISSUED_AT_MS + 9500 + 43_200_000);
-  });
-});
 
 describe('checkPlay', () => {
   it('returns the replayed result for a finished play', () => {
@@ -226,10 +210,8 @@ describe('checkPlay', () => {
   });
 
   it('accepts a submission exactly at expiresAtMs and rejects 1ms later', () => {
-    const expiresAtMs = getSessionExpiresAtMs(song, ISSUED_AT_MS);
-
-    expect(checkPlay(makeInput({ nowMs: expiresAtMs })).kind).toBe('verified');
-    expect(checkPlay(makeInput({ nowMs: expiresAtMs + 1 }))).toEqual({
+    expect(checkPlay(makeInput({ nowMs: EXPIRES_AT_MS })).kind).toBe('verified');
+    expect(checkPlay(makeInput({ nowMs: EXPIRES_AT_MS + 1 }))).toEqual({
       kind: 'rejected',
       code: 'session_expired',
     });
@@ -349,13 +331,12 @@ describe('checkPlay', () => {
       submission: 'not a submission',
       nowMs: ISSUED_AT_MS,
     };
-    const expiresAtMs = getSessionExpiresAtMs(song, ISSUED_AT_MS);
 
     expect(
       checkPlay(
         makeInput({
           ...broken,
-          nowMs: expiresAtMs + 1,
+          nowMs: EXPIRES_AT_MS + 1,
         }),
       ),
     ).toMatchObject({
@@ -557,7 +538,6 @@ function pressAll(notes: readonly Note[], offsetMs: (note: Note, index: number) 
 }
 
 function verifyLongPlay(notes: Note[], playEvents: InputEvent[]): PlayVerification {
-  const expiresAtMs = getSessionExpiresAtMs(longSong, ISSUED_AT_MS);
   return checkPlay(
     makeInput({
       song: longSong,
@@ -568,13 +548,13 @@ function verifyLongPlay(notes: Note[], playEvents: InputEvent[]): PlayVerificati
       session: {
         chartRevision: REVISION,
         issuedAtMs: ISSUED_AT_MS,
-        expiresAtMs,
+        expiresAtMs: EXPIRES_AT_MS,
       },
       submission: {
         inputOffsetMs: 0,
         events: playEvents,
       },
-      nowMs: expiresAtMs,
+      nowMs: EXPIRES_AT_MS,
     }),
   );
 }

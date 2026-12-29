@@ -17,7 +17,7 @@ import {
   NOTICE_VIEWPORT_HEIGHT_PX,
 } from '../../../src/game/main/state/noticeBoard.js';
 import { requireDefined } from '../../../src/invariant.js';
-import type { SoundEffect } from '../../../src/game/ui/view/soundEffects.js';
+import type { SoundEffect } from '../../../src/game/ui/state/soundEffect.js';
 
 function nickname(input: string): Nickname {
   return requireDefined(parseNickname(input), 'Invalid test nickname', input);

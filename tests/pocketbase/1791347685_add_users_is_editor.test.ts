@@ -139,7 +139,7 @@ async function loadMigration(): Promise<{ up: MigrationStep; down: MigrationStep
     migrate(up: MigrationStep, down: MigrationStep) {
       steps.push(up, down);
     },
-    BoolField: function BoolField(this: FakeField, options: Record<string, unknown>) {
+    BoolField: function (this: FakeField, options: Record<string, unknown>) {
       this.name = String(options.name);
       this.options = options;
     },

@@ -1,3 +1,4 @@
+import type { TextTabItem } from '../../state/tabAppearance.js';
 import type Phaser from 'phaser';
 import { requireDefined } from '../../../../invariant.js';
 import { DEFAULT_CURSOR, DISABLED_CURSOR, HOVER_CURSOR } from '../input/cursor.js';
@@ -5,11 +6,6 @@ import { bindHoverTarget } from '../input/hoverTarget.js';
 import { COLORS, setTextColor, setTextWeight, typeStyle } from '../theme.js';
 import { addTextUnderline } from './cometUnderline.js';
 import type { TabAppearance } from '../../state/tabAppearance.js';
-
-export interface TextTabItem<T extends string> {
-  readonly key: T;
-  readonly label: string;
-}
 
 export interface TextTabsLayout {
   readonly xPx: number;

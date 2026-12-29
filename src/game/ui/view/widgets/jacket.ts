@@ -5,7 +5,7 @@ import { getCenteredSquare } from '../../state/jacketCrop.js';
 import { queueImageLoads } from '../textures/imageLoad.js';
 import { LIGHT_TEXTURES, addLight, ensureLightTextures } from '../textures/lightTextures.js';
 import { getBrushRectTexture } from '../textures/brushRect.js';
-import { addGlassPanel, getGlassPanelLook } from './songDetailLayout.js';
+import { getGlassPanelLook } from './songDetailLayout.js';
 import { RADIUS } from '../theme.js';
 import { MOTION } from '../../state/motion.js';
 
@@ -97,28 +97,22 @@ abstract class SongCrossfade extends Phaser.GameObjects.Container {
 
 export class JacketView extends SongCrossfade {
   private readonly sizePx: number;
+  private readonly panelTextureKey: string;
 
   constructor(scene: Phaser.Scene, xPx: number, yPx: number, sizePx: number) {
     super(scene, xPx, yPx);
     this.sizePx = sizePx;
+    this.panelTextureKey = getBrushRectTexture(
+      scene,
+      getGlassPanelLook(sizePx, sizePx, RADIUS.mediumPx),
+    );
     ensureLightTextures(scene);
   }
 
   // 곡이 없어도 재킷 자리임을 알 수 있어야 한다.
   setEmptySlot(isCrossfaded = false): this {
     return this.showContent(
-      [
-        addGlassPanel(
-          this.scene,
-          {
-            xPx: 0,
-            yPx: 0,
-            widthPx: this.sizePx,
-            heightPx: this.sizePx,
-          },
-          RADIUS.mediumPx,
-        ),
-      ],
+      [this.scene.add.image(0, 0, this.panelTextureKey).setOrigin(0, 0)],
       isCrossfaded,
     );
   }
@@ -141,13 +135,7 @@ export class JacketView extends SongCrossfade {
     }
     const center = this.sizePx / 2;
     return [
-      scene.add
-        .image(
-          0,
-          0,
-          getBrushRectTexture(scene, getGlassPanelLook(this.sizePx, this.sizePx, RADIUS.mediumPx)),
-        )
-        .setOrigin(0, 0),
+      scene.add.image(0, 0, this.panelTextureKey).setOrigin(0, 0),
       addLight(scene, LIGHT_TEXTURES.glow, center, center)
         .setDisplaySize(this.sizePx, this.sizePx)
         .setTint(song.accentColor)

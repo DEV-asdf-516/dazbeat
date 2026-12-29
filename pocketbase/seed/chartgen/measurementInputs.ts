@@ -66,7 +66,7 @@ export async function readAlignedReferences(
           entry['songKey'],
           {
             youtubeVideoId: entry['youtubeVideoId'],
-            laneCount: typeof laneCount === 'number' ? laneCount : LEGACY_ALIGNED_LANE_COUNT,
+            laneCount: isFiniteNumber(laneCount) ? laneCount : LEGACY_ALIGNED_LANE_COUNT,
             difficulties: new Set(
               Array.isArray(difficulties) ? difficulties.filter(isDifficulty) : DIFFICULTIES,
             ),

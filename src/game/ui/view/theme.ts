@@ -341,4 +341,5 @@ export const GAMEPLAY_DEPTH = {
   holdBody: 7,
   note: 8,
   hitFx: 9,
+  failedTitle: 10,
 } as const;

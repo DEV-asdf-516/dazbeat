@@ -29,6 +29,13 @@ const MIN_LOAD: Record<ChartLevel, number> = {
   4.5: 5.5,
   5: 6.68,
 };
+const STAGE_MIN_LOAD: Record<ChartLevel, number> = {
+  ...MIN_LOAD,
+  3.5: 5.0,
+  4: 6.3,
+  4.5: 7.6,
+  5: 9.4,
+};
 const LEFT_SHARE: Record<Hand, number> = {
   left: 1,
   center: 0.5,
@@ -91,7 +98,11 @@ export function measureFullLoad(chart: Chart): number {
   return load * LEVEL_LANE_FACTORS[chart.laneCount];
 }
 
-export function rateFullLevels(charts: Parameters<typeof rateSongLevels>[0]): SeedLevels {
+export function rateFullLevels(
+  charts: Parameters<typeof rateSongLevels>[0],
+  mode: 'standard' | 'performance' = 'standard',
+): SeedLevels {
+  const thresholds = mode === 'performance' ? STAGE_MIN_LOAD : MIN_LOAD;
   const result: SeedLevels = {};
   for (const lanes of LANE_COUNTS) {
     const levels: Partial<Record<Difficulty, ChartLevel>> = {};
@@ -102,7 +113,7 @@ export function rateFullLevels(charts: Parameters<typeof rateSongLevels>[0]): Se
       const load = measureFullLoad(entry.chart);
       const ladder = ALLOWED[difficulty];
       const raw =
-        ladder.findLast((level) => MIN_LOAD[level] <= load) ??
+        ladder.findLast((level) => thresholds[level] <= load) ??
         requireDefined(ladder[0], 'Missing baseline level', difficulty);
       const minimum =
         previous === undefined ? raw : Math.max(raw, previous + LEVEL_FORMULA.tierStep);

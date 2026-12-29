@@ -35,11 +35,11 @@ import {
   unhoverToast,
   unhoverToastClose,
 } from './state/resultState.js';
-import type { ResultButton, ResultState } from './state/resultState.js';
+import type { GuestNoticeButton, ResultButton, ResultState } from './state/resultState.js';
 import type { AuthUser } from '../../data/account.js';
 import type { RankingSubmission } from '../../data/playSession.js';
 import type { PlaySubmission } from '../../data/playSubmission.js';
-import type { SoundEffect } from '../ui/view/soundEffects.js';
+import type { SoundEffect } from '../ui/state/soundEffect.js';
 import type { ListDirection } from '../../range.js';
 
 export interface ResultScreen {
@@ -79,8 +79,8 @@ export class ResultController {
 
   // 씬의 render 가 생성자 뒤에 만드는 위젯을 그리므로 생성자가 아니라 생성 뒤에 시작한다.
   start(): void {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return;
     }
     this.screen.render(null, state);
@@ -99,16 +99,16 @@ export class ResultController {
   }
 
   hoverDifficulty(difficulty: Difficulty): void {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return;
     }
     this.apply(hoverDifficulty(state, difficulty));
   }
 
   unhoverDifficulty(difficulty: Difficulty): void {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return;
     }
     this.apply(unhoverDifficulty(state, difficulty));
@@ -119,8 +119,8 @@ export class ResultController {
     if (this.screen.isLeaving()) {
       return;
     }
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return;
     }
     const next = applyMenuInput(state, (current) => selectRetryDifficulty(current, difficulty));
@@ -131,8 +131,8 @@ export class ResultController {
   }
 
   stepDifficulty(direction: ListDirection): void {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return;
     }
     const next = applyMenuInput(state, (current) => stepRetryChart(current, direction));
@@ -143,8 +143,8 @@ export class ResultController {
   }
 
   moveFocus(direction: ListDirection): void {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return;
     }
     const next = applyMenuInput(state, (current) => moveResultFocus(current, direction));
@@ -156,32 +156,32 @@ export class ResultController {
   }
 
   pointerOver(button: ResultButton): void {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return;
     }
     this.apply(hoverResultButton(state, button));
   }
 
   pointerOut(button: ResultButton): void {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return;
     }
     this.apply(unhoverResultButton(state, button));
   }
 
   pointerDown(button: ResultButton): void {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return;
     }
     this.apply(pressResultButton(state, button));
   }
 
   pointerUp(button: ResultButton): void {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return;
     }
     const released = releaseResultButton(state, button);
@@ -230,13 +230,9 @@ export class ResultController {
         this.screen.playSound('click');
         return;
       case 'guestNoticeLater':
-        this.apply(closeGuestNotice(released));
-        this.screen.playSound('close');
-        return;
       case 'guestNoticeSignIn':
-        this.screen.playSound('click');
-        this.signIn();
         this.apply(closeGuestNotice(released));
+        this.runGuestNoticeButton(button);
         return;
       case 'signInFailureClose':
         this.apply(closeSignInFailure(released));
@@ -246,8 +242,8 @@ export class ResultController {
   }
 
   captureKey(event: Pick<KeyboardEvent, 'code' | 'repeat'>): boolean {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return false;
     }
     switch (readSignInFailureKey(state.signInFailure, event)) {
@@ -263,8 +259,8 @@ export class ResultController {
   }
 
   handleControlsKey(event: Pick<KeyboardEvent, 'code' | 'repeat'>): boolean {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return false;
     }
     switch (readResultControlsKey(state, event)) {
@@ -284,23 +280,15 @@ export class ResultController {
   }
 
   confirm(): void {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return;
     }
     const guestNoticeButton = readGuestNoticeKey(state, 'confirm');
-    switch (guestNoticeButton) {
-      case 'guestNoticeLater':
-        this.apply(closeGuestNotice(state));
-        this.screen.playSound('close');
-        return;
-      case 'guestNoticeSignIn':
-        this.screen.playSound('click');
-        this.signIn();
-        this.apply(closeGuestNotice(state));
-        return;
-      case null:
-        break;
+    if (guestNoticeButton !== null) {
+      this.apply(closeGuestNotice(state));
+      this.runGuestNoticeButton(guestNoticeButton);
+      return;
     }
     this.screen.playSound('click');
     const outcome = pressResultMenu(state, state.focus);
@@ -312,23 +300,15 @@ export class ResultController {
   }
 
   back(): void {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return;
     }
     const guestNoticeButton = readGuestNoticeKey(state, 'back');
-    switch (guestNoticeButton) {
-      case 'guestNoticeLater':
-        this.apply(closeGuestNotice(state));
-        this.screen.playSound('close');
-        return;
-      case 'guestNoticeSignIn':
-        this.screen.playSound('click');
-        this.signIn();
-        this.apply(closeGuestNotice(state));
-        return;
-      case null:
-        break;
+    if (guestNoticeButton !== null) {
+      this.apply(closeGuestNotice(state));
+      this.runGuestNoticeButton(guestNoticeButton);
+      return;
     }
     this.screen.playSound('close');
     const outcome = pressResultMenu(state, 'songSelect');
@@ -340,40 +320,40 @@ export class ResultController {
   }
 
   hoverToast(toastId: number): void {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return;
     }
     this.apply(hoverToast(state, toastId));
   }
 
   unhoverToast(toastId: number): void {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return;
     }
     this.apply(unhoverToast(state, toastId));
   }
 
   hoverToastClose(toastId: number): void {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return;
     }
     this.apply(hoverToastClose(state, toastId));
   }
 
   unhoverToastClose(toastId: number): void {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return;
     }
     this.apply(unhoverToastClose(state, toastId));
   }
 
   closeToast(toastId: number): void {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return;
     }
     this.apply(dismissToast(state, toastId));
@@ -381,16 +361,16 @@ export class ResultController {
   }
 
   dismissToast(toastId: number): void {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return;
     }
     this.apply(dismissToast(state, toastId));
   }
 
   removeToast(toastId: number): void {
-    const state = this.open;
-    if (state === null) {
+    const { state } = this;
+    if (state.kind === 'closed') {
       return;
     }
     this.apply(removeToast(state, toastId));
@@ -400,14 +380,23 @@ export class ResultController {
     this.state = { kind: 'closed' };
   }
 
+  private runGuestNoticeButton(button: GuestNoticeButton): void {
+    if (button === 'guestNoticeLater') {
+      this.screen.playSound('close');
+      return;
+    }
+    this.screen.playSound('click');
+    this.signIn();
+  }
+
   /** popup 이 사용자 입력에 이어지도록 signIn 호출 앞에 await 를 두지 않는다. */
   private signIn(): void {
     const token = {};
     this.signInToken = token;
     void this.guest.signIn().then(
       (user) => {
-        const state = this.open;
-        if (user === null || state === null) {
+        const { state } = this;
+        if (user === null || state.kind === 'closed') {
           return;
         }
         this.screen.renderAccount();
@@ -415,8 +404,8 @@ export class ResultController {
       },
       (error: unknown) => {
         console.error('Failed to sign in with Google', error);
-        const state = this.open;
-        if (state === null || token !== this.signInToken) {
+        const { state } = this;
+        if (state.kind === 'closed' || token !== this.signInToken) {
           return;
         }
         this.apply(failAccountSignIn(state, error));
@@ -424,13 +413,9 @@ export class ResultController {
     );
   }
 
-  private get open(): ResultState | null {
-    return 'kind' in this.state ? null : this.state;
-  }
-
   private apply(next: ResultState): void {
-    const previous = this.open;
-    if (previous === null || next === previous) {
+    const previous = this.state;
+    if (previous.kind === 'closed' || next === previous) {
       return;
     }
     this.state = next;
@@ -457,8 +442,8 @@ export class ResultController {
 
   private awaitSubmission(submission: Promise<RankingSubmission>): void {
     void submission.then((answer) => {
-      const current = this.open;
-      if (current === null) {
+      const current = this.state;
+      if (current.kind === 'closed') {
         return;
       }
       this.apply(applyRankingSubmission(current, answer));

@@ -28,7 +28,12 @@ export const ROW_X_PX = LIST_PANEL.xPx + 72;
 export const ROW_Y_PX = 200;
 export const ROW_WIDTH_PX = 640;
 export const ROW_HEIGHT_PX = 81;
-export const VISIBLE_ROW_COUNT = 8;
+export const ROW_FILL_X_PX = LIST_PANEL.xPx + 8;
+export const ROW_FILL_WIDTH_PX = LIST_PANEL.widthPx - 16;
+// 마우스 휠 한 칸의 이동량(브라우저 기본 100px)에 한 줄씩 넘어가게 한다.
+export const LIST_WHEEL_STEP_PX = 100;
+export const TITLE_CATEGORY_GAP_PX = 8;
+export const MY_RANK_VALUE_WEIGHT = 700;
 export const PAGE_X_PX = ROW_X_PX;
 export const PAGE_Y_PX = 872;
 // 바깥 여백을 넓히고 목록·자켓·정보 사이는 좁혀 화면 가운데로 한 덩어리처럼 모이게 한다.

@@ -1,3 +1,4 @@
+import { isFiniteNumber } from '../../../src/typeGuards.js';
 import { DIFFICULTIES } from '../../../src/data/songs.js';
 import { requireDefined } from '../../../src/invariant.js';
 import type { Chart } from '../../../src/rhythm/types.js';
@@ -215,7 +216,7 @@ export function formatChartFile(chart: Chart): string {
 }
 
 export function roundReportValue(key: string, value: unknown): unknown {
-  if (typeof value !== 'number') {
+  if (!isFiniteNumber(value)) {
     return value;
   }
   if (key === 'nps') {

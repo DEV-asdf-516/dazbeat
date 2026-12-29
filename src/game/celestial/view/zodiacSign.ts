@@ -72,7 +72,7 @@ export function getZodiacSign(scene: Phaser.Scene, zodiac: Zodiac, spanPx: numbe
   const widthPx = figureWidthPx + GLOW_RADIUS_PX.bright * 2;
   const heightPx = figureHeightPx + GLOW_RADIUS_PX.bright * 2;
   const points = fitZodiacFigure(figure, widthPx / 2, heightPx / 2, spanPx);
-  const accentIndex = requireDefined(figure.accentNodeIndices[0], 'Zodiac without accent', zodiac);
+  const accentIndex = figure.mainNodeIndex;
   const textureKey = `zodiac-sign:${zodiac}:${spanPx}`;
   createCanvasTexture(
     scene,
@@ -83,19 +83,12 @@ export function getZodiacSign(scene: Phaser.Scene, zodiac: Zodiac, spanPx: numbe
     },
     (context) => {
       for (const [index, [x, y]] of points.entries()) {
-        const magnitude = requireDefined(
-          figure.magnitudes[index],
-          'Zodiac star without magnitude',
+        const { magnitude, spectralClass } = requireDefined(
+          figure.nodes[index],
+          'Missing zodiac node',
           index,
         );
-        const color =
-          SPECTRAL_COLORS[
-            requireDefined(
-              figure.spectralClasses[index],
-              'Zodiac star without spectral class',
-              index,
-            )
-          ];
+        const color = SPECTRAL_COLORS[spectralClass];
         const brightness = getProgress(magnitude, FAINTEST_MAGNITUDE, BRIGHTEST_MAGNITUDE);
         // 겉보기 밝기 차이가 크기에서 더 벌어져 보이도록 크기는 제곱으로 키운다.
         const spread = brightness ** 2;

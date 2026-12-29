@@ -2,7 +2,7 @@ import type Phaser from 'phaser';
 import { requireDefined } from '../../../invariant.js';
 import { getNoteY } from '../../../rhythm/notePosition.js';
 import type { HoldNote, Lane, Note } from '../../../rhythm/types.js';
-import { ensureNoteTexture } from './editorTextures.js';
+import { NOTE_HEIGHT_PX, NOTE_WIDTH_PX, ensureNoteTexture } from './editorTextures.js';
 import {
   LIGHT_TEXTURES,
   addLight,
@@ -12,8 +12,6 @@ import { CELESTIAL_COLORS, GAMEPLAY_DEPTH } from '../../ui/view/theme.js';
 import { addBakedRoundedRect } from '../../ui/view/textures/bakedTexture.js';
 import { isInRange } from '../../../range.js';
 
-const NOTE_WIDTH_PX = 108;
-const NOTE_HEIGHT_PX = 24;
 const HOLD_END_CAP_HEIGHT_PX = 10;
 const HOLD_RIBBON_ALPHA = 0.5;
 const SELECTION_PADDING_PX = 8;
@@ -41,6 +39,7 @@ export interface EditorNotesView {
 /** 편집·되감기가 자유로우므로 판정 상태를 모른다. */
 export class EditorNoteLayer {
   private readonly views = new Map<Note, NoteView>();
+  private shownNotes: readonly Note[] | null = null;
   private readonly selectionOutline: Phaser.GameObjects.NineSlice;
 
   constructor(
@@ -72,21 +71,22 @@ export class EditorNoteLayer {
   /** 노트는 불변 값이라 같은 객체면 같은 모양이다. 레인 수·accent 가 바뀌면 노트도 모두 새것이라 뷰가 다시 만들어진다. */
   render(view: EditorNotesView): void {
     const { notes, currentTimeMs } = view;
-    const present = new Set(notes);
-    for (const note of this.views.keys()) {
-      if (!present.has(note)) {
-        this.destroyView(requireDefined(this.views.get(note), 'Unknown note view'));
-        this.views.delete(note);
+    if (notes !== this.shownNotes) {
+      const present = new Set(notes);
+      for (const note of this.views.keys()) {
+        if (!present.has(note)) {
+          this.destroyView(requireDefined(this.views.get(note), 'Unknown note view'));
+          this.views.delete(note);
+        }
       }
+      for (const note of notes) {
+        if (!this.views.has(note)) {
+          this.views.set(note, this.createView(note, view));
+        }
+      }
+      this.shownNotes = notes;
     }
     this.views.forEach((noteView, note) => this.place(note, noteView, currentTimeMs));
-    for (const note of notes) {
-      if (!this.views.has(note)) {
-        const noteView = this.createView(note, view);
-        this.place(note, noteView, currentTimeMs);
-        this.views.set(note, noteView);
-      }
-    }
     this.highlight(view);
   }
 

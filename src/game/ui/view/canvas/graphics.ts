@@ -203,7 +203,7 @@ function alphaPlaneStyle(
   const gy =
     ((p2.alpha - p0.alpha) * (p1.xPx - p0.xPx) - (p1.alpha - p0.alpha) * (p2.xPx - p0.xPx)) /
     determinant;
-  const lengthSq = gx * gx + gy * gy;
+  const lengthSq = gx ** 2 + gy ** 2;
   if (lengthSq < MIN_GRADIENT_LENGTH_SQ) {
     return rgba(color, p0.alpha);
   }

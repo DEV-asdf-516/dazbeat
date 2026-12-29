@@ -1,6 +1,6 @@
 import type { Difficulty, LaneCount } from '../rhythm/types.js';
 import { requireDefined } from '../invariant.js';
-import { clamp, DIRECTION_STEPS } from '../range.js';
+import { stepItem } from '../range.js';
 import type { ListDirection } from '../range.js';
 import { isShallowEqual } from '../shallowEqual.js';
 
@@ -145,10 +145,15 @@ export function findChart(
 }
 
 export function stepChart(current: ChartRef, direction: ListDirection): ChartRef {
-  const charts = getAvailableCharts(current.song, current.laneCount);
-  const index = charts.findIndex((chart) => chart.difficulty === current.difficulty);
-  const next = charts[clamp(index + DIRECTION_STEPS[direction], 0, charts.length - 1)] ?? current;
-  return next.difficulty === current.difficulty ? current : next;
+  const { song, laneCount } = current;
+  const difficulty = stepItem(
+    getAvailableDifficulties(song, laneCount),
+    current.difficulty,
+    direction,
+  );
+  return difficulty === current.difficulty
+    ? current
+    : requireDefined(findChart(song, laneCount, difficulty), 'Missing listed chart', difficulty);
 }
 
 export function withSavedChart(

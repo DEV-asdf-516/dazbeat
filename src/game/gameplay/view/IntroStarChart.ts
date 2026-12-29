@@ -99,7 +99,14 @@ export class IntroStarChart {
     this.addSign(1);
 
     // 게임 화면 폭이 창 비율을 따라 바뀌므로 밤하늘도 그때마다 화면을 덮게 다시 맞춘다.
-    const fitToView = (): void => this.fitToView();
+    const fitToView = (): void => {
+      const { width, height } = scene.scale;
+      const { frame } = this.backdrop;
+      this.backdrop
+        .setPosition(width / 2, height / 2)
+        .setScale(Math.max(width / frame.width, height / frame.height));
+      this.grain.setSize(width, height);
+    };
     fitToView();
     scene.scale.on(Phaser.Scale.Events.RESIZE, fitToView);
     scene.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
@@ -236,15 +243,6 @@ export class IntroStarChart {
   private removeLineTextures({ linesTexture, tipTexture }: ChartSign): void {
     this.scene.textures.remove(linesTexture);
     this.scene.textures.remove(tipTexture);
-  }
-
-  private fitToView(): void {
-    const { width, height } = this.scene.scale;
-    const frame = this.backdrop.frame;
-    this.backdrop
-      .setPosition(width / 2, height / 2)
-      .setScale(Math.max(width / frame.width, height / frame.height));
-    this.grain.setSize(width, height);
   }
 
   private applyPan(): void {

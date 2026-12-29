@@ -60,7 +60,8 @@ export function evaluateAchievements(snapshot: AchievementSnapshot): Achievement
   };
   for (const mark of snapshot.marks) {
     const tally = tallies[mark.kind];
-    const key = getChartKey(mark.song, mark.difficulty);
+    // 서로 다른 채보는 곡+난이도다(키 수, revision 무관).
+    const key = `${mark.song}:${mark.difficulty}`;
     tally.songs.add(mark.song);
     tally.charts.add(key);
     if (mark.difficulty === 'expert') {
@@ -131,12 +132,14 @@ export function evaluateAchievements(snapshot: AchievementSnapshot): Achievement
       rule.mark === 'clear' &&
       (snapshot.earned.has(id) || measure(rule).isMet),
   ).length;
-  const measured = activeDefinitions.map(({ id, rule }) => ({
-    id,
-    ...(rule.kind === 'zodiacCompletions'
-      ? measureFixed(completedZodiacCount, rule.target)
-      : measure(rule)),
-  }));
+  const measured = activeDefinitions.map(({ id, rule }) =>
+    Object.assign(
+      { id },
+      rule.kind === 'zodiacCompletions'
+        ? measureFixed(completedZodiacCount, rule.target)
+        : measure(rule),
+    ),
+  );
 
   return {
     newSongMarks,
@@ -166,11 +169,6 @@ function createTally(): MarkTally {
     zodiacs: new Set(),
     currentDifficulties: new Map(),
   };
-}
-
-/** 서로 다른 채보는 곡+난이도다(키 수, revision 무관). */
-function getChartKey(song: string, difficulty: Difficulty): string {
-  return `${song}:${difficulty}`;
 }
 
 /** 표시 분자는 목표를 넘지 않고, 분모는 목표로 고정한다. */

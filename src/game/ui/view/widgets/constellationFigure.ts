@@ -37,7 +37,12 @@ const RANDOM_SEED = 'dazbee-constellation';
 const DISSOLVE_START = 0.62;
 const DISSOLVE_END_ALPHA = 0.08;
 
-type Star = { x: number; y: number; sizePx: number; color: number };
+interface Star {
+  x: number;
+  y: number;
+  sizePx: number;
+  color: number;
+}
 const STAR_GOLD = 0xf3e2ae;
 const STAR_WHITE = 0xe9f2fa;
 const STAR_BLUE = 0xacd9f0;

@@ -13,6 +13,7 @@ export const SCENE_KEYS = {
   gameplay: 'Gameplay',
   result: 'Result',
   settings: 'Settings',
+  calibration: 'Calibration',
   credits: 'Credits',
   profile: 'Profile',
   ranking: 'Ranking',
@@ -129,11 +130,14 @@ export interface ChartEditorSceneData {
   readonly resumeTimeMs?: number;
 }
 
-export type SettingsReturn =
-  | { readonly key: 'main'; readonly data: undefined }
-  | { readonly key: 'songSelect'; readonly data: SongSelectSceneData };
+export type SettingsReturn = Extract<SceneRequest, { readonly key: 'main' | 'songSelect' }>;
 
 export interface SettingsSceneData {
+  readonly returnTo: SettingsReturn;
+  readonly focusedRow?: 'calibrate';
+}
+
+export interface CalibrationSceneData {
   readonly returnTo: SettingsReturn;
 }
 
@@ -143,6 +147,7 @@ export interface SceneDataMap {
   gameplay: GameplaySceneData;
   result: ResultSceneData;
   settings: SettingsSceneData;
+  calibration: CalibrationSceneData;
   credits: undefined;
   profile: ProfileSceneData;
   ranking: RankingSceneData;

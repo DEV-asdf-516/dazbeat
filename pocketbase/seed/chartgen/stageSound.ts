@@ -1,20 +1,36 @@
+import type { Texture, Touch } from './stageTexture.js';
 import { requireDefined } from '../../../src/invariant.js';
+import { JUDGMENT_WINDOWS } from '../../../src/rhythm/judgment.js';
 import { isInRange, getProgress } from '../../../src/range.js';
-import { isEligibleAttack, type ChartEvent, type EventAttack } from './beatGrid.js';
+import {
+  countAtOrBefore,
+  isEligibleAttack,
+  type ChartEvent,
+  type EventAttack,
+} from './beatGrid.js';
 import { measureOnset, type MeasureContext } from './chartMetrics.js';
 import { describeSlot, findPhrase, type Phrase } from './phrasePlan.js';
+import type { InstrumentPart, Voicing } from './stageBand.js';
 import type { StageShape, StageTheme } from './stageTypes.js';
 
 export type StageContext = Pick<
   MeasureContext,
   'timeline' | 'phrasePlan' | 'gameStartMs' | 'gameEndMs' | 'audioToVideoOffsetMs' | 'envelope'
->;
+> & {
+  readonly texture?: Texture;
+  readonly parts?: readonly InstrumentPart[];
+  readonly voicings?: readonly Voicing[];
+};
 
 export interface Sound {
+  readonly touch?: Touch;
+  readonly hasHarmony?: boolean;
+  readonly tones?: 2 | 3;
   readonly event: ChartEvent;
   readonly timeMs: number;
   readonly attacks: readonly EventAttack[];
   readonly power: number;
+  readonly alignment: number;
   readonly hook: string;
   readonly recurrence: number;
 }
@@ -36,6 +52,13 @@ export interface StageMusic {
 
 export function isMelodic(a: EventAttack): boolean {
   return a.voice === 'vocal' || a.voice === 'melody';
+}
+export function isPitchedAttack(a: EventAttack): boolean {
+  return (
+    (a.source === 'basicPitch' || a.corroboratedBy === 'vocalEnergy') &&
+    isEligibleAttack(a) &&
+    a.audibilityDb >= -24
+  );
 }
 export function isLow(a: EventAttack): boolean {
   return a.voice === 'bass' || a.voice === 'kick';
@@ -126,12 +149,18 @@ export function analyzeStage(context: StageContext): StageMusic {
   );
   const pool = new Map<number, Sound>();
   const anchors = new Map<number, number>();
-  const times = new Map<string, number>();
-  phrasePlan.phrases.forEach((p) =>
-    anchors.set(
-      p.firstBar,
-      anchors.get(p.source?.firstBar ?? p.firstBar) ?? p.source?.firstBar ?? p.firstBar,
-    ),
+  const barsBySlot = new Map<string, Set<number>>();
+  const ambiguous = new Set<string>();
+  for (const phrase of phrasePlan.phrases) {
+    for (let bar = phrase.firstBar; bar <= phrase.lastBar; bar++) {
+      const source = (phrase.source?.firstBar ?? phrase.firstBar) + (bar - phrase.firstBar);
+      anchors.set(bar, anchors.get(source) ?? source);
+    }
+  }
+  const mix = timeline.mixAttackTimesMs;
+  const frameMs = Math.min(
+    JUDGMENT_WINDOWS.perfectMs / 2,
+    timeline.frameMs['mixOnset'] ?? envelope.hopMs,
   );
   for (const e of timeline.events) {
     const timeMs = Math.round(e.timeMs);
@@ -140,12 +169,19 @@ export function analyzeStage(context: StageContext): StageMusic {
     if (!attacks.length) continue;
     const power = measureOnset(e.timeMs, envelope, audioToVideoOffsetMs);
     if (power < 0.14 && !e.isAccent) continue;
-    const p = findPhrase(phrasePlan, e.bar);
-    const slot = describeSlot(e, p.firstBar);
-    const hook = slot === undefined ? '' : String(anchors.get(p.firstBar)) + '/' + slot;
+    if (attacks.every((a) => a.corroboratedBy === 'vocalEnergy') && !e.isAccent && power < 0.39)
+      continue;
+    const anchor = requireDefined(anchors.get(e.bar), 'Missing bar anchor', e.bar);
+    const hook = e.position.kind === 'grid' ? (describeSlot(e, e.bar - anchor) ?? '') : '';
     const previous = pool.get(timeMs);
     if (previous && previous.event.score >= e.score) continue;
+    const index = countAtOrBefore(mix, timeMs);
+    const distance = Math.min(
+      timeMs - (mix[index - 1] ?? -Infinity),
+      (mix[index] ?? Infinity) - timeMs,
+    );
     pool.set(timeMs, {
+      alignment: getProgress(distance, JUDGMENT_WINDOWS.perfectMs, frameMs),
       timeMs,
       event: e,
       attacks,
@@ -154,11 +190,21 @@ export function analyzeStage(context: StageContext): StageMusic {
       recurrence: 0,
     });
   }
-  for (const s of pool.values()) if (s.hook) times.set(s.hook, (times.get(s.hook) ?? 0) + 1);
-  const all = Array.from(pool.values(), (s) => ({
-    ...s,
-    recurrence: times.get(s.hook) ?? 1,
-  })).toSorted((a, b) => a.timeMs - b.timeMs);
+  for (const { hook, event } of pool.values()) {
+    if (!hook) continue;
+    const bars = barsBySlot.get(hook) ?? new Set<number>();
+    if (bars.has(event.bar)) ambiguous.add(hook);
+    bars.add(event.bar);
+    barsBySlot.set(hook, bars);
+  }
+  const all = Array.from(pool.values(), (s) => {
+    const hook = ambiguous.has(s.hook) ? '' : s.hook;
+    return {
+      ...s,
+      hook,
+      recurrence: barsBySlot.get(hook)?.size ?? 1,
+    };
+  }).toSorted((a, b) => a.timeMs - b.timeMs);
   if (!all.length) throw new Error('No audible attacks inside playable interval');
   const profile = identity(all);
   const theme = winner(profile);
@@ -183,7 +229,10 @@ export function analyzeStage(context: StageContext): StageMusic {
       0.45,
       1.55,
     );
-    const energy = 0.74 * phrase.energy + 0.26 * motion;
+    const activity = 0.74 * phrase.energy + 0.26 * motion;
+    const intensity =
+      sounds.reduce((sum, s) => sum + (s.event.intensity ?? activity), 0) / sounds.length;
+    const energy = 0.62 * activity + 0.38 * intensity;
     scenes.push({
       phrase,
       startMs,

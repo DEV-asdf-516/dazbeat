@@ -1,3 +1,4 @@
+import { isShallowEqual } from '../../../shallowEqual.js';
 import type { Song } from '../../../data/songs.js';
 import type { JacketRange } from '../state/songSelectState.js';
 
@@ -13,10 +14,6 @@ type Lifecycle =
   | { readonly kind: 'idle'; readonly range: JacketRange }
   | { readonly kind: 'loading'; readonly range: JacketRange }
   | { readonly kind: 'closed' };
-
-function isSameSongs(next: readonly Song[], previous: readonly Song[]): boolean {
-  return next.length === previous.length && next.every((song, index) => song === previous[index]);
-}
 
 export class SongSelectJackets {
   private state: Lifecycle = { kind: 'unranged' };
@@ -35,8 +32,8 @@ export class SongSelectJackets {
     }
     if (
       state.kind !== 'unranged' &&
-      isSameSongs(range.visible, state.range.visible) &&
-      isSameSongs(range.adjacent, state.range.adjacent)
+      isShallowEqual(range.visible, state.range.visible) &&
+      isShallowEqual(range.adjacent, state.range.adjacent)
     ) {
       return;
     }

@@ -61,10 +61,10 @@ interface LabelType {
 export type ButtonOptions = ButtonContentOptions &
   (
     | {
-        variant: 'primary';
+        kind: 'primary';
       }
     | {
-        variant: 'secondary';
+        kind: 'secondary';
         // frame: 포커스·hover·눌림일 때만 테두리를 그려, 목록의 다른 행 버튼은 글자만 남긴다.
         focus: 'outline' | 'glow' | 'frame';
         colors?: Partial<SecondaryButtonColors>;
@@ -72,7 +72,7 @@ export type ButtonOptions = ButtonContentOptions &
         borderWidthPx?: number;
       }
     | {
-        variant: 'quiet';
+        kind: 'quiet';
         focus: 'outline' | 'slide';
         colors?: Partial<QuietButtonColors>;
         labelType?: LabelType;
@@ -120,9 +120,9 @@ export const SURFACE_BUTTON_COLORS = {
 } as const satisfies Partial<SecondaryButtonColors>;
 
 type ButtonPaint =
-  | { variant: 'primary'; colors: PrimaryButtonColors }
-  | { variant: 'secondary'; colors: SecondaryButtonColors; borderWidthPx: number }
-  | { variant: 'quiet'; colors: QuietButtonColors };
+  | { kind: 'primary'; colors: PrimaryButtonColors }
+  | { kind: 'secondary'; colors: SecondaryButtonColors; borderWidthPx: number }
+  | { kind: 'quiet'; colors: QuietButtonColors };
 
 interface BackgroundLook {
   readonly fill: number | null;
@@ -163,12 +163,12 @@ function resolveStyle(options: ButtonOptions): {
   paint: ButtonPaint;
   labelStyle: Phaser.Types.GameObjects.Text.TextStyle;
 } {
-  switch (options.variant) {
+  switch (options.kind) {
     case 'primary': {
       const colors = DEFAULT_COLORS.primary;
       return {
         paint: {
-          variant: 'primary',
+          kind: 'primary',
           colors,
         },
         labelStyle: typeStyle(
@@ -187,7 +187,7 @@ function resolveStyle(options: ButtonOptions): {
       };
       return {
         paint: {
-          variant: 'secondary',
+          kind: 'secondary',
           colors,
           borderWidthPx: options.borderWidthPx ?? SECONDARY_BORDER_PX,
         },
@@ -201,7 +201,7 @@ function resolveStyle(options: ButtonOptions): {
       };
       return {
         paint: {
-          variant: 'quiet',
+          kind: 'quiet',
           colors,
         },
         labelStyle: typeStyle(options.labelType ?? TYPE_SCALE.primary, colors.emphasizedLabel),
@@ -369,13 +369,13 @@ export class Button extends Phaser.GameObjects.Container {
     this.labelText = scene.add.text(0, 0, options.label, labelStyle).setOrigin(0.5);
     this.add([this.background, this.focusGlow, this.icon, this.labelText]);
     this.hoverUnderline =
-      paint.variant === 'quiet' && options.variant === 'quiet' && options.isHoverUnderlined === true
+      paint.kind === 'quiet' && options.kind === 'quiet' && options.isHoverUnderlined === true
         ? addTextUnderline(scene, this.labelText, paint.colors.emphasizedLabel).setVisible(false)
         : null;
     if (this.hoverUnderline !== null) {
       this.add(this.hoverUnderline);
     }
-    const focusKind = options.variant === 'primary' ? 'glow' : options.focus;
+    const focusKind = options.kind === 'primary' ? 'glow' : options.focus;
     if (focusKind === 'outline') {
       const rect = scene.add
         .image(-FOCUS_OUTLINE_GAP_PX, -FOCUS_OUTLINE_GAP_PX, '__DEFAULT')
@@ -404,7 +404,7 @@ export class Button extends Phaser.GameObjects.Container {
       this.focus.rect.setVisible(view.isFocused);
     }
     const paint = this.paint;
-    switch (paint.variant) {
+    switch (paint.kind) {
       case 'primary': {
         const { fill, label } = getPrimaryPaint(paint.colors, view.appearance);
         this.backgroundLook = {
@@ -523,7 +523,7 @@ export class Button extends Phaser.GameObjects.Container {
       this.icon.setVisible(false);
       this.labelText.setText(content.label).setVisible(true);
     }
-    const padding = PADDING_PX[this.paint.variant];
+    const padding = PADDING_PX[this.paint.kind];
     const paddingXPx = this.options.paddingXPx ?? padding.xPx;
     const shown = this.content();
     const widthPx =

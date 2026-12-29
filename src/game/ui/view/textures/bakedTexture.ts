@@ -36,6 +36,32 @@ export function bakeTexture(
   brushes.forEach((brush) => brush.destroy());
 }
 
+// bakeTexture 는 키가 있으면 굽지 않으므로 새 크기로 구우려면 먼저 지운다.
+export function rebakeTexture(
+  scene: Phaser.Scene,
+  spec: TextureSpec,
+  graphics: Phaser.GameObjects.Graphics,
+): void {
+  if (scene.textures.exists(spec.key)) {
+    scene.textures.remove(spec.key);
+  }
+  bakeTexture(scene, spec, (texture) => {
+    texture.draw(graphics, 0, 0);
+    return [graphics];
+  });
+}
+
+// 정적인 배경 Graphics 는 보이는 동안 매 프레임 명령 전체를 다시 처리하므로 한 번 구운 이미지로 바꿔 둔다.
+export function addBakedImage(
+  scene: Phaser.Scene,
+  spec: TextureSpec,
+  graphics: Phaser.GameObjects.Graphics,
+): Phaser.GameObjects.Image {
+  rebakeTexture(scene, spec, graphics);
+  scene.events.once(Phaser.Scenes.Events.SHUTDOWN, () => scene.textures.remove(spec.key));
+  return scene.add.image(0, 0, spec.key).setOrigin(0, 0);
+}
+
 export function addBakedRoundedRect(
   scene: Phaser.Scene,
   xPx: number,

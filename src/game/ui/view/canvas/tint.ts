@@ -1,4 +1,5 @@
 import type Phaser from 'phaser';
+import { requireSourceImage } from './sourceImage.js';
 import { getProgress, lerp } from '../../../../range.js';
 import { PIXEL_CHANNEL, getPixelIndex } from '../textures/imagePixels.js';
 
@@ -103,10 +104,7 @@ function bakeTintedCopy(
   rects: readonly PixelRect[],
   corners: TintCorners,
 ): HTMLCanvasElement {
-  const image = source.image;
-  if (image === null) {
-    throw new Error('Tinted texture source has no image');
-  }
+  const image = requireSourceImage(source);
   // Text 소스의 width·height 는 소수일 수 있어 원본 이미지의 정수 크기를 쓴다.
   const canvas = document.createElement('canvas');
   canvas.width = image.width;

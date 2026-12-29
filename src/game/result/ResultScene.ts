@@ -28,7 +28,7 @@ import type {
 import type { AchievementCatalog } from '../../data/achievements.js';
 import { getAchievementName } from '../ui/state/achievementName.js';
 import { AchievementToasts, PENDING_MOTE_ID, TOAST_RANK_BADGE } from './view/AchievementToasts.js';
-import type { ToastPresentation } from './view/AchievementToasts.js';
+import type { ToastPresentation, ToastSlot } from './view/AchievementToasts.js';
 import { FullComboShine } from './view/FullComboShine.js';
 import { ResultController } from './ResultController.js';
 import type { GuestPorts, ResultScreen } from './ResultController.js';
@@ -57,10 +57,11 @@ import { ConfirmDialog } from '../ui/view/widgets/ConfirmDialog.js';
 import {
   addSignInFailureDialog,
   getSignInFailureDialog,
-} from '../ui/view/widgets/SignInFailureDialog.js';
+} from '../ui/view/widgets/signInFailure.js';
 import { pointButton } from '../ui/view/input/hoverTarget.js';
 import { TextTabs } from '../ui/view/widgets/TextTabs.js';
-import type { TextTabItem, TextTabsLayout, TextTabsStyle } from '../ui/view/widgets/TextTabs.js';
+import type { TextTabsLayout, TextTabsStyle } from '../ui/view/widgets/TextTabs.js';
+import type { TextTabItem } from '../ui/state/tabAppearance.js';
 import {
   addCelestialSprite,
   playCelestialOnce,
@@ -88,6 +89,7 @@ import {
 } from '../ui/state/accountIdentity.js';
 import type { AccountSource } from '../ui/state/accountIdentity.js';
 import type { AccountAuth } from '../app/accountState.js';
+import { AccountCorner } from '../ui/view/widgets/accountCard.js';
 import { MenuSceneChrome, getMenuSceneTextureUses } from '../ui/view/widgets/MenuSceneChrome.js';
 import { GradeLetter } from '../ui/view/widgets/GradeLetter.js';
 import { LOADING_STAR_ID, LoadingStar } from '../ui/view/widgets/LoadingStar.js';
@@ -258,7 +260,7 @@ export class ResultScene extends Phaser.Scene {
               view.songSelectButton.playFocus(isResultFocused(next, 'songSelect'));
               break;
             case 'controlsEntry':
-              view.chrome.renderControlsEntry(isControlsEntryHovered(next.hover));
+              controlsEntry.render(isControlsEntryHovered(next.hover));
               break;
             case 'controlsClose':
               view.chrome.controls.closeButton.render(getControlsCloseView(next.hover));
@@ -271,20 +273,24 @@ export class ResultScene extends Phaser.Scene {
               break;
             case 'accountButton': {
               const views = getAccountPanelButtonView(next.hover);
-              view.chrome.accountCorner.nameplate.renderButton(views.accountProfile);
-              view.chrome.accountCorner.signInButton.render(views.accountSignIn);
+              accountCorner.nameplate.renderButton(views.accountProfile);
+              accountCorner.signInButton.render(views.accountSignIn);
               break;
             }
             case 'toasts': {
               const changes = getToastChanges(previous, next);
               for (const toast of changes.entered) {
                 const { content } = toast;
-                let badge: TopRankBadge | null = null;
-                if (content.kind === 'ranking') {
-                  badge = new TopRankBadge(this, this.celestial, TOAST_RANK_BADGE);
-                  badge.render(content.rank);
+                let slot: ToastContent | ToastSlot = content;
+                if (slot.kind === 'ranking') {
+                  const badge = new TopRankBadge(this, this.celestial, TOAST_RANK_BADGE);
+                  badge.render(slot.rank);
+                  slot = {
+                    kind: 'ranking',
+                    badge,
+                  };
                 }
-                view.toasts.enter(toast, view.presentToast(content), badge);
+                view.toasts.enter(toast, slot, view.presentToast(content));
               }
               changes.moved.forEach(({ id, slot }) => view.toasts.move(id, slot));
               changes.leaving.forEach((id) => view.toasts.leave(id));
@@ -390,8 +396,8 @@ export class ResultScene extends Phaser.Scene {
       },
       renderAccount: () => {
         const identity = this.account.getIdentity();
-        view.chrome.accountCorner.nameplate.render(identity);
-        view.chrome.accountCorner.renderSignIn(identity);
+        accountCorner.nameplate.render(identity);
+        accountCorner.renderSignIn(identity);
       },
       isLeaving: () => this.exit.kind === 'leaving',
     };
@@ -419,11 +425,6 @@ export class ResultScene extends Phaser.Scene {
       {
         celestial: this.celestial,
         screen: 'result',
-        account: {
-          kind: 'corner',
-          catalog: this.account.catalog,
-          pointer: controller,
-        },
       },
       {
         isLeaving: () => this.exit.kind === 'leaving',
@@ -455,9 +456,10 @@ export class ResultScene extends Phaser.Scene {
       },
       controller,
     );
+    const accountCorner = new AccountCorner(this, this.account.catalog, controller);
     const identity = this.account.getIdentity();
-    chrome.accountCorner.nameplate.render(identity);
-    chrome.accountCorner.renderSignIn(identity);
+    accountCorner.nameplate.render(identity);
+    accountCorner.renderSignIn(identity);
     const soundEffects = new SoundEffects(this, this.save.loadSettings());
     const presentation = getResultPresentation(origin.mode, result);
     this.cameras.main.fadeIn(MOTION.mediumMs);
@@ -512,7 +514,7 @@ export class ResultScene extends Phaser.Scene {
     const jacket = new JacketView(this, JACKET_X_PX, JACKET_Y_PX, JACKET_SIZE_PX).setSong(song);
 
     const retryButton = new Button(this, 0, BUTTON_Y_PX, {
-      variant: 'quiet',
+      kind: 'quiet',
       focus: 'slide',
       label: 'RETRY',
       // 화면의 기본 동작(Enter)이므로 TRACKS 보다 한 단계 크게 둔다.
@@ -533,7 +535,7 @@ export class ResultScene extends Phaser.Scene {
       },
     );
     const songSelectButton = new Button(this, LEFT_X_PX - QUIET_BUTTON_PADDING_X_PX, 0, {
-      variant: 'quiet',
+      kind: 'quiet',
       focus: 'slide',
       label: origin.kind === 'chartEditor' ? 'EDITOR' : 'TRACKS',
       isHoverUnderlined: true,
@@ -541,7 +543,7 @@ export class ResultScene extends Phaser.Scene {
     });
     // 글자 크기가 달라 아랫변을 맞춰야 RETRY 와 한 줄로 읽힌다.
     songSelectButton.setY(retryButton.y + retryButton.height - songSelectButton.height);
-    chrome.start(summary.focalBounds);
+    const controlsEntry = chrome.start(summary.focalBounds);
     summary.reveal();
 
     this.fadeInAt([jacket, ...headerTexts], 1, HEADER_REVEAL_DELAY_MS);

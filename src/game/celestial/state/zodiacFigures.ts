@@ -1,17 +1,23 @@
 import type { Zodiac } from '../../../data/songs.js';
 
+export interface ZodiacNode {
+  readonly x: number;
+  readonly y: number;
+  /** node 마다 실제 겉보기 등급. 작을수록 밝다. */
+  readonly magnitude: number;
+  /** node 마다 실제 분광형. 별빛 색을 정한다. */
+  readonly spectralClass: SpectralClass;
+}
+
 /**
  * node 는 긴 변을 1 로 정규화한 좌표(동쪽이 왼쪽, 북쪽이 위), edge 는 node index 쌍이다.
  * edge 목록은 첫 edge 를 빼면 한쪽 끝이 앞에서 이미 나온 node 이도록 이어진다.
  */
 export interface ZodiacFigure {
-  nodes: readonly (readonly [x: number, y: number])[];
+  nodes: readonly ZodiacNode[];
   edges: readonly (readonly [from: number, to: number])[];
+  mainNodeIndex: number;
   accentNodeIndices: readonly number[];
-  /** node 마다 실제 겉보기 등급. 작을수록 밝다. */
-  magnitudes: readonly number[];
-  /** node 마다 실제 분광형. 별빛 색을 정한다. */
-  spectralClasses: readonly SpectralClass[];
 }
 
 export type SpectralClass = 'B' | 'A' | 'F' | 'G' | 'K' | 'M';
@@ -21,32 +27,96 @@ export const ZODIAC_FIGURES: Readonly<Record<Zodiac, ZodiacFigure>> = {
   // 41 Ari, Hamal, Sheratan, Mesarthim
   aries: {
     nodes: [
-      [0.0, 0.0],
-      [0.758, 0.293],
-      [0.98, 0.497],
-      [1.0, 0.615],
+      {
+        x: 0.0,
+        y: 0.0,
+        magnitude: 3.6,
+        spectralClass: 'B',
+      },
+      {
+        x: 0.758,
+        y: 0.293,
+        magnitude: 2.0,
+        spectralClass: 'K',
+      },
+      {
+        x: 0.98,
+        y: 0.497,
+        magnitude: 2.65,
+        spectralClass: 'A',
+      },
+      {
+        x: 1.0,
+        y: 0.615,
+        magnitude: 3.9,
+        spectralClass: 'A',
+      },
     ],
     edges: [
       [0, 1],
       [1, 2],
       [2, 3],
     ],
+    mainNodeIndex: 1,
     accentNodeIndices: [1],
-    magnitudes: [3.6, 2.0, 2.65, 3.9],
-    spectralClasses: ['B', 'K', 'A', 'A'],
   },
   // Elnath, eps, delta, gamma, theta2, Aldebaran, zeta, lambda, omicron
   taurus: {
     nodes: [
-      [0.085, 0.0],
-      [0.52, 0.3],
-      [0.563, 0.352],
-      [0.586, 0.413],
-      [0.519, 0.405],
-      [0.465, 0.385],
-      [0.0, 0.238],
-      [0.73, 0.513],
-      [1.0, 0.623],
+      {
+        x: 0.085,
+        y: 0.0,
+        magnitude: 1.65,
+        spectralClass: 'B',
+      },
+      {
+        x: 0.52,
+        y: 0.3,
+        magnitude: 3.5,
+        spectralClass: 'K',
+      },
+      {
+        x: 0.563,
+        y: 0.352,
+        magnitude: 3.8,
+        spectralClass: 'K',
+      },
+      {
+        x: 0.586,
+        y: 0.413,
+        magnitude: 3.65,
+        spectralClass: 'K',
+      },
+      {
+        x: 0.519,
+        y: 0.405,
+        magnitude: 3.4,
+        spectralClass: 'A',
+      },
+      {
+        x: 0.465,
+        y: 0.385,
+        magnitude: 0.85,
+        spectralClass: 'K',
+      },
+      {
+        x: 0.0,
+        y: 0.238,
+        magnitude: 3.0,
+        spectralClass: 'B',
+      },
+      {
+        x: 0.73,
+        y: 0.513,
+        magnitude: 3.4,
+        spectralClass: 'B',
+      },
+      {
+        x: 1.0,
+        y: 0.623,
+        magnitude: 3.6,
+        spectralClass: 'G',
+      },
     ],
     edges: [
       [5, 4],
@@ -58,23 +128,72 @@ export const ZODIAC_FIGURES: Readonly<Record<Zodiac, ZodiacFigure>> = {
       [3, 7],
       [7, 8],
     ],
+    mainNodeIndex: 5,
     accentNodeIndices: [5, 0],
-    magnitudes: [1.65, 3.5, 3.8, 3.65, 3.4, 0.85, 3.0, 3.4, 3.6],
-    spectralClasses: ['B', 'K', 'K', 'K', 'A', 'K', 'B', 'B', 'G'],
   },
   // Castor, Pollux, tau, eps, mu, eta, iota, delta, zeta, Alhena
   gemini: {
     nodes: [
-      [0.118, 0.0],
-      [0.0, 0.187],
-      [0.378, 0.08],
-      [0.679, 0.328],
-      [0.91, 0.455],
-      [1.0, 0.455],
-      [0.216, 0.198],
-      [0.279, 0.48],
-      [0.456, 0.549],
-      [0.747, 0.751],
+      {
+        x: 0.118,
+        y: 0.0,
+        magnitude: 1.6,
+        spectralClass: 'A',
+      },
+      {
+        x: 0.0,
+        y: 0.187,
+        magnitude: 1.15,
+        spectralClass: 'K',
+      },
+      {
+        x: 0.378,
+        y: 0.08,
+        magnitude: 4.4,
+        spectralClass: 'K',
+      },
+      {
+        x: 0.679,
+        y: 0.328,
+        magnitude: 3.0,
+        spectralClass: 'G',
+      },
+      {
+        x: 0.91,
+        y: 0.455,
+        magnitude: 2.9,
+        spectralClass: 'M',
+      },
+      {
+        x: 1.0,
+        y: 0.455,
+        magnitude: 3.3,
+        spectralClass: 'M',
+      },
+      {
+        x: 0.216,
+        y: 0.198,
+        magnitude: 3.8,
+        spectralClass: 'K',
+      },
+      {
+        x: 0.279,
+        y: 0.48,
+        magnitude: 3.5,
+        spectralClass: 'F',
+      },
+      {
+        x: 0.456,
+        y: 0.549,
+        magnitude: 3.9,
+        spectralClass: 'G',
+      },
+      {
+        x: 0.747,
+        y: 0.751,
+        magnitude: 1.9,
+        spectralClass: 'A',
+      },
     ],
     edges: [
       [0, 2],
@@ -87,18 +206,42 @@ export const ZODIAC_FIGURES: Readonly<Record<Zodiac, ZodiacFigure>> = {
       [7, 8],
       [8, 9],
     ],
+    mainNodeIndex: 1,
     accentNodeIndices: [1, 0],
-    magnitudes: [1.6, 1.15, 4.4, 3.0, 2.9, 3.3, 3.8, 3.5, 3.9, 1.9],
-    spectralClasses: ['A', 'K', 'K', 'G', 'M', 'M', 'K', 'F', 'G', 'A'],
   },
   // iota, gamma, delta, Acubens, Altarf
   cancer: {
     nodes: [
-      [0.143, 0.0],
-      [0.184, 0.373],
-      [0.167, 0.542],
-      [0.0, 0.864],
-      [0.507, 1.0],
+      {
+        x: 0.143,
+        y: 0.0,
+        magnitude: 4.0,
+        spectralClass: 'G',
+      },
+      {
+        x: 0.184,
+        y: 0.373,
+        magnitude: 4.65,
+        spectralClass: 'A',
+      },
+      {
+        x: 0.167,
+        y: 0.542,
+        magnitude: 3.9,
+        spectralClass: 'K',
+      },
+      {
+        x: 0.0,
+        y: 0.864,
+        magnitude: 4.25,
+        spectralClass: 'A',
+      },
+      {
+        x: 0.507,
+        y: 1.0,
+        magnitude: 3.5,
+        spectralClass: 'K',
+      },
     ],
     edges: [
       [0, 1],
@@ -106,22 +249,66 @@ export const ZODIAC_FIGURES: Readonly<Record<Zodiac, ZodiacFigure>> = {
       [2, 3],
       [2, 4],
     ],
+    mainNodeIndex: 4,
     accentNodeIndices: [4],
-    magnitudes: [4.0, 4.65, 3.9, 4.25, 3.5],
-    spectralClasses: ['G', 'A', 'K', 'A', 'K'],
   },
   // eps, mu, zeta, Algieba, eta, Regulus, Chertan, Denebola, Zosma
   leo: {
     nodes: [
-      [1.0, 0.077],
-      [0.944, 0.0],
-      [0.75, 0.089],
-      [0.723, 0.212],
-      [0.826, 0.318],
-      [0.817, 0.482],
-      [0.283, 0.363],
-      [0.0, 0.393],
-      [0.284, 0.188],
+      {
+        x: 1.0,
+        y: 0.077,
+        magnitude: 3.0,
+        spectralClass: 'G',
+      },
+      {
+        x: 0.944,
+        y: 0.0,
+        magnitude: 3.9,
+        spectralClass: 'K',
+      },
+      {
+        x: 0.75,
+        y: 0.089,
+        magnitude: 3.4,
+        spectralClass: 'F',
+      },
+      {
+        x: 0.723,
+        y: 0.212,
+        magnitude: 2.0,
+        spectralClass: 'K',
+      },
+      {
+        x: 0.826,
+        y: 0.318,
+        magnitude: 3.5,
+        spectralClass: 'A',
+      },
+      {
+        x: 0.817,
+        y: 0.482,
+        magnitude: 1.35,
+        spectralClass: 'B',
+      },
+      {
+        x: 0.283,
+        y: 0.363,
+        magnitude: 3.3,
+        spectralClass: 'A',
+      },
+      {
+        x: 0.0,
+        y: 0.393,
+        magnitude: 2.1,
+        spectralClass: 'A',
+      },
+      {
+        x: 0.284,
+        y: 0.188,
+        magnitude: 2.55,
+        spectralClass: 'A',
+      },
     ],
     edges: [
       [0, 1],
@@ -134,22 +321,66 @@ export const ZODIAC_FIGURES: Readonly<Record<Zodiac, ZodiacFigure>> = {
       [7, 8],
       [8, 3],
     ],
+    mainNodeIndex: 5,
     accentNodeIndices: [5, 7, 3],
-    magnitudes: [3.0, 3.9, 3.4, 2.0, 3.5, 1.35, 3.3, 2.1, 2.55],
-    spectralClasses: ['G', 'K', 'F', 'K', 'A', 'B', 'A', 'A', 'A'],
   },
   // Zavijava, Zaniah, Porrima, Minelauva, Vindemiatrix, Spica, Heze, iota, mu
   virgo: {
     nodes: [
-      [1.0, 0.213],
-      [0.83, 0.27],
-      [0.704, 0.288],
-      [0.623, 0.175],
-      [0.585, 0.0],
-      [0.452, 0.513],
-      [0.397, 0.268],
-      [0.157, 0.394],
-      [0.0, 0.386],
+      {
+        x: 1.0,
+        y: 0.213,
+        magnitude: 3.6,
+        spectralClass: 'F',
+      },
+      {
+        x: 0.83,
+        y: 0.27,
+        magnitude: 3.9,
+        spectralClass: 'A',
+      },
+      {
+        x: 0.704,
+        y: 0.288,
+        magnitude: 2.7,
+        spectralClass: 'F',
+      },
+      {
+        x: 0.623,
+        y: 0.175,
+        magnitude: 3.4,
+        spectralClass: 'M',
+      },
+      {
+        x: 0.585,
+        y: 0.0,
+        magnitude: 2.8,
+        spectralClass: 'G',
+      },
+      {
+        x: 0.452,
+        y: 0.513,
+        magnitude: 0.97,
+        spectralClass: 'B',
+      },
+      {
+        x: 0.397,
+        y: 0.268,
+        magnitude: 3.4,
+        spectralClass: 'A',
+      },
+      {
+        x: 0.157,
+        y: 0.394,
+        magnitude: 4.1,
+        spectralClass: 'F',
+      },
+      {
+        x: 0.0,
+        y: 0.386,
+        magnitude: 3.9,
+        spectralClass: 'F',
+      },
     ],
     edges: [
       [0, 1],
@@ -161,18 +392,42 @@ export const ZODIAC_FIGURES: Readonly<Record<Zodiac, ZodiacFigure>> = {
       [6, 7],
       [7, 8],
     ],
+    mainNodeIndex: 5,
     accentNodeIndices: [5],
-    magnitudes: [3.6, 3.9, 2.7, 3.4, 2.8, 0.97, 3.4, 4.1, 3.9],
-    spectralClasses: ['F', 'A', 'F', 'M', 'G', 'B', 'A', 'F', 'F'],
   },
   // Zubeneschamali, Zubenelgenubi, Zubenelakrab, sigma, upsilon
   libra: {
     nodes: [
-      [0.253, 0.0],
-      [0.583, 0.355],
-      [0.019, 0.289],
-      [0.416, 0.848],
-      [0.0, 1.0],
+      {
+        x: 0.253,
+        y: 0.0,
+        magnitude: 2.6,
+        spectralClass: 'B',
+      },
+      {
+        x: 0.583,
+        y: 0.355,
+        magnitude: 2.75,
+        spectralClass: 'A',
+      },
+      {
+        x: 0.019,
+        y: 0.289,
+        magnitude: 3.9,
+        spectralClass: 'K',
+      },
+      {
+        x: 0.416,
+        y: 0.848,
+        magnitude: 3.3,
+        spectralClass: 'M',
+      },
+      {
+        x: 0.0,
+        y: 1.0,
+        magnitude: 3.6,
+        spectralClass: 'K',
+      },
     ],
     edges: [
       [0, 1],
@@ -181,26 +436,90 @@ export const ZODIAC_FIGURES: Readonly<Record<Zodiac, ZodiacFigure>> = {
       [1, 3],
       [2, 4],
     ],
+    mainNodeIndex: 0,
     accentNodeIndices: [0, 1],
-    magnitudes: [2.6, 2.75, 3.9, 3.3, 3.6],
-    spectralClasses: ['B', 'A', 'K', 'M', 'K'],
   },
   // Acrab, Dschubba, pi, sigma, Antares, tau, eps, mu1, zeta2, eta, Sargas, kappa, Shaula
   scorpio: {
     nodes: [
-      [0.882, 0.0],
-      [0.929, 0.12],
-      [0.942, 0.269],
-      [0.739, 0.247],
-      [0.665, 0.283],
-      [0.606, 0.359],
-      [0.476, 0.618],
-      [0.46, 0.778],
-      [0.435, 0.962],
-      [0.276, 1.0],
-      [0.047, 0.99],
-      [0.0, 0.82],
-      [0.081, 0.738],
+      {
+        x: 0.882,
+        y: 0.0,
+        magnitude: 2.6,
+        spectralClass: 'B',
+      },
+      {
+        x: 0.929,
+        y: 0.12,
+        magnitude: 2.3,
+        spectralClass: 'B',
+      },
+      {
+        x: 0.942,
+        y: 0.269,
+        magnitude: 2.9,
+        spectralClass: 'B',
+      },
+      {
+        x: 0.739,
+        y: 0.247,
+        magnitude: 2.9,
+        spectralClass: 'B',
+      },
+      {
+        x: 0.665,
+        y: 0.283,
+        magnitude: 1.0,
+        spectralClass: 'M',
+      },
+      {
+        x: 0.606,
+        y: 0.359,
+        magnitude: 2.8,
+        spectralClass: 'B',
+      },
+      {
+        x: 0.476,
+        y: 0.618,
+        magnitude: 2.3,
+        spectralClass: 'K',
+      },
+      {
+        x: 0.46,
+        y: 0.778,
+        magnitude: 3.0,
+        spectralClass: 'B',
+      },
+      {
+        x: 0.435,
+        y: 0.962,
+        magnitude: 3.6,
+        spectralClass: 'K',
+      },
+      {
+        x: 0.276,
+        y: 1.0,
+        magnitude: 3.3,
+        spectralClass: 'F',
+      },
+      {
+        x: 0.047,
+        y: 0.99,
+        magnitude: 1.85,
+        spectralClass: 'F',
+      },
+      {
+        x: 0.0,
+        y: 0.82,
+        magnitude: 2.4,
+        spectralClass: 'B',
+      },
+      {
+        x: 0.081,
+        y: 0.738,
+        magnitude: 1.6,
+        spectralClass: 'B',
+      },
     ],
     edges: [
       [0, 1],
@@ -216,21 +535,60 @@ export const ZODIAC_FIGURES: Readonly<Record<Zodiac, ZodiacFigure>> = {
       [10, 11],
       [11, 12],
     ],
+    mainNodeIndex: 4,
     accentNodeIndices: [4, 12],
-    magnitudes: [2.6, 2.3, 2.9, 2.9, 1.0, 2.8, 2.3, 3.0, 3.6, 3.3, 1.85, 2.4, 1.6],
-    spectralClasses: ['B', 'B', 'B', 'B', 'M', 'B', 'K', 'B', 'K', 'F', 'F', 'B', 'B'],
   },
   // Alnasl, Kaus Media, Kaus Australis, Kaus Borealis, phi, Nunki, tau, Ascella
   sagittarius: {
     nodes: [
-      [1.0, 0.377],
-      [0.752, 0.333],
-      [0.7, 0.676],
-      [0.638, 0.0],
-      [0.348, 0.118],
-      [0.191, 0.066],
-      [0.0, 0.17],
-      [0.071, 0.337],
+      {
+        x: 1.0,
+        y: 0.377,
+        magnitude: 2.95,
+        spectralClass: 'K',
+      },
+      {
+        x: 0.752,
+        y: 0.333,
+        magnitude: 2.7,
+        spectralClass: 'K',
+      },
+      {
+        x: 0.7,
+        y: 0.676,
+        magnitude: 1.8,
+        spectralClass: 'B',
+      },
+      {
+        x: 0.638,
+        y: 0.0,
+        magnitude: 2.8,
+        spectralClass: 'K',
+      },
+      {
+        x: 0.348,
+        y: 0.118,
+        magnitude: 3.2,
+        spectralClass: 'B',
+      },
+      {
+        x: 0.191,
+        y: 0.066,
+        magnitude: 2.05,
+        spectralClass: 'B',
+      },
+      {
+        x: 0.0,
+        y: 0.17,
+        magnitude: 3.3,
+        spectralClass: 'K',
+      },
+      {
+        x: 0.071,
+        y: 0.337,
+        magnitude: 2.6,
+        spectralClass: 'A',
+      },
     ],
     edges: [
       [0, 1],
@@ -245,22 +603,66 @@ export const ZODIAC_FIGURES: Readonly<Record<Zodiac, ZodiacFigure>> = {
       [5, 6],
       [6, 7],
     ],
+    mainNodeIndex: 2,
     accentNodeIndices: [2, 5],
-    magnitudes: [2.95, 2.7, 1.8, 2.8, 3.2, 2.05, 3.3, 2.6],
-    spectralClasses: ['K', 'K', 'B', 'K', 'B', 'B', 'K', 'A'],
   },
   // Algedi, Dabih, psi, omega, zeta, Deneb Algedi, Nashira, iota, theta
   capricorn: {
     nodes: [
-      [1.0, 0.0],
-      [0.966, 0.107],
-      [0.685, 0.608],
-      [0.621, 0.686],
-      [0.229, 0.471],
-      [0.0, 0.171],
-      [0.078, 0.197],
-      [0.278, 0.205],
-      [0.462, 0.224],
+      {
+        x: 1.0,
+        y: 0.0,
+        magnitude: 3.6,
+        spectralClass: 'G',
+      },
+      {
+        x: 0.966,
+        y: 0.107,
+        magnitude: 3.05,
+        spectralClass: 'K',
+      },
+      {
+        x: 0.685,
+        y: 0.608,
+        magnitude: 4.1,
+        spectralClass: 'F',
+      },
+      {
+        x: 0.621,
+        y: 0.686,
+        magnitude: 4.1,
+        spectralClass: 'M',
+      },
+      {
+        x: 0.229,
+        y: 0.471,
+        magnitude: 3.75,
+        spectralClass: 'G',
+      },
+      {
+        x: 0.0,
+        y: 0.171,
+        magnitude: 2.85,
+        spectralClass: 'A',
+      },
+      {
+        x: 0.078,
+        y: 0.197,
+        magnitude: 3.7,
+        spectralClass: 'A',
+      },
+      {
+        x: 0.278,
+        y: 0.205,
+        magnitude: 4.3,
+        spectralClass: 'G',
+      },
+      {
+        x: 0.462,
+        y: 0.224,
+        magnitude: 4.1,
+        spectralClass: 'A',
+      },
     ],
     edges: [
       [0, 1],
@@ -273,26 +675,90 @@ export const ZODIAC_FIGURES: Readonly<Record<Zodiac, ZodiacFigure>> = {
       [7, 8],
       [8, 1],
     ],
+    mainNodeIndex: 5,
     accentNodeIndices: [5, 0],
-    magnitudes: [3.6, 3.05, 4.1, 4.1, 3.75, 2.85, 3.7, 4.3, 4.1],
-    spectralClasses: ['G', 'K', 'F', 'M', 'G', 'A', 'A', 'G', 'A'],
   },
   // Albali, Sadalsuud, Sadalmelik, Sadachbia, zeta, eta, pi, theta, lambda, tau, Skat, phi, psi1
   aquarius: {
     nodes: [
-      [1.0, 0.319],
-      [0.704, 0.212],
-      [0.473, 0.069],
-      [0.395, 0.121],
-      [0.317, 0.061],
-      [0.247, 0.065],
-      [0.356, 0.0],
-      [0.398, 0.272],
-      [0.157, 0.267],
-      [0.177, 0.43],
-      [0.143, 0.491],
-      [0.011, 0.225],
-      [0.0, 0.308],
+      {
+        x: 1.0,
+        y: 0.319,
+        magnitude: 3.8,
+        spectralClass: 'A',
+      },
+      {
+        x: 0.704,
+        y: 0.212,
+        magnitude: 2.9,
+        spectralClass: 'G',
+      },
+      {
+        x: 0.473,
+        y: 0.069,
+        magnitude: 2.95,
+        spectralClass: 'G',
+      },
+      {
+        x: 0.395,
+        y: 0.121,
+        magnitude: 3.85,
+        spectralClass: 'A',
+      },
+      {
+        x: 0.317,
+        y: 0.061,
+        magnitude: 3.65,
+        spectralClass: 'F',
+      },
+      {
+        x: 0.247,
+        y: 0.065,
+        magnitude: 4.0,
+        spectralClass: 'B',
+      },
+      {
+        x: 0.356,
+        y: 0.0,
+        magnitude: 4.8,
+        spectralClass: 'B',
+      },
+      {
+        x: 0.398,
+        y: 0.272,
+        magnitude: 4.2,
+        spectralClass: 'G',
+      },
+      {
+        x: 0.157,
+        y: 0.267,
+        magnitude: 3.7,
+        spectralClass: 'M',
+      },
+      {
+        x: 0.177,
+        y: 0.43,
+        magnitude: 4.0,
+        spectralClass: 'M',
+      },
+      {
+        x: 0.143,
+        y: 0.491,
+        magnitude: 3.3,
+        spectralClass: 'A',
+      },
+      {
+        x: 0.011,
+        y: 0.225,
+        magnitude: 4.2,
+        spectralClass: 'M',
+      },
+      {
+        x: 0.0,
+        y: 0.308,
+        magnitude: 4.2,
+        spectralClass: 'K',
+      },
     ],
     edges: [
       [0, 1],
@@ -308,28 +774,102 @@ export const ZODIAC_FIGURES: Readonly<Record<Zodiac, ZodiacFigure>> = {
       [8, 11],
       [11, 12],
     ],
+    mainNodeIndex: 1,
     accentNodeIndices: [1, 2],
-    magnitudes: [3.8, 2.9, 2.95, 3.85, 3.65, 4.0, 4.8, 4.2, 3.7, 4.0, 3.3, 4.2, 4.2],
-    spectralClasses: ['A', 'G', 'G', 'A', 'F', 'B', 'B', 'G', 'M', 'M', 'A', 'M', 'K'],
   },
   // gamma, kappa, lambda, iota, theta, omega, delta, eps, nu, Alrescha, omicron, eta, phi, upsilon, tau
   pisces: {
     nodes: [
-      [1.0, 0.676],
-      [0.941, 0.726],
-      [0.849, 0.713],
-      [0.862, 0.616],
-      [0.934, 0.597],
-      [0.744, 0.585],
-      [0.445, 0.567],
-      [0.358, 0.559],
-      [0.125, 0.62],
-      [0.0, 0.689],
-      [0.101, 0.527],
-      [0.185, 0.371],
-      [0.293, 0.139],
-      [0.258, 0.071],
-      [0.306, 0.0],
+      {
+        x: 1.0,
+        y: 0.676,
+        magnitude: 3.7,
+        spectralClass: 'G',
+      },
+      {
+        x: 0.941,
+        y: 0.726,
+        magnitude: 4.9,
+        spectralClass: 'A',
+      },
+      {
+        x: 0.849,
+        y: 0.713,
+        magnitude: 4.5,
+        spectralClass: 'A',
+      },
+      {
+        x: 0.862,
+        y: 0.616,
+        magnitude: 4.1,
+        spectralClass: 'F',
+      },
+      {
+        x: 0.934,
+        y: 0.597,
+        magnitude: 4.3,
+        spectralClass: 'K',
+      },
+      {
+        x: 0.744,
+        y: 0.585,
+        magnitude: 4.0,
+        spectralClass: 'F',
+      },
+      {
+        x: 0.445,
+        y: 0.567,
+        magnitude: 4.4,
+        spectralClass: 'K',
+      },
+      {
+        x: 0.358,
+        y: 0.559,
+        magnitude: 4.3,
+        spectralClass: 'K',
+      },
+      {
+        x: 0.125,
+        y: 0.62,
+        magnitude: 4.4,
+        spectralClass: 'K',
+      },
+      {
+        x: 0.0,
+        y: 0.689,
+        magnitude: 3.8,
+        spectralClass: 'A',
+      },
+      {
+        x: 0.101,
+        y: 0.527,
+        magnitude: 4.25,
+        spectralClass: 'G',
+      },
+      {
+        x: 0.185,
+        y: 0.371,
+        magnitude: 3.6,
+        spectralClass: 'G',
+      },
+      {
+        x: 0.293,
+        y: 0.139,
+        magnitude: 4.65,
+        spectralClass: 'K',
+      },
+      {
+        x: 0.258,
+        y: 0.071,
+        magnitude: 4.75,
+        spectralClass: 'A',
+      },
+      {
+        x: 0.306,
+        y: 0.0,
+        magnitude: 4.5,
+        spectralClass: 'K',
+      },
     ],
     edges: [
       [0, 1],
@@ -349,9 +889,8 @@ export const ZODIAC_FIGURES: Readonly<Record<Zodiac, ZodiacFigure>> = {
       [13, 14],
       [14, 12],
     ],
+    mainNodeIndex: 9,
     accentNodeIndices: [9, 11],
-    magnitudes: [3.7, 4.9, 4.5, 4.1, 4.3, 4.0, 4.4, 4.3, 4.4, 3.8, 4.25, 3.6, 4.65, 4.75, 4.5],
-    spectralClasses: ['G', 'A', 'A', 'F', 'K', 'F', 'K', 'K', 'K', 'A', 'G', 'G', 'K', 'A', 'K'],
   },
 };
 
@@ -364,14 +903,14 @@ export function fitZodiacFigure(
   centerY: number,
   span: number,
 ): FigurePoint[] {
-  const xs = figure.nodes.map(([x]) => x);
-  const ys = figure.nodes.map(([, y]) => y);
+  const xs = figure.nodes.map(({ x }) => x);
+  const ys = figure.nodes.map(({ y }) => y);
   const minX = Math.min(...xs);
   const maxX = Math.max(...xs);
   const minY = Math.min(...ys);
   const maxY = Math.max(...ys);
   const scale = span / Math.max(maxX - minX, maxY - minY);
-  return figure.nodes.map(([x, y]) => [
+  return figure.nodes.map(({ x, y }) => [
     centerX + (x - (minX + maxX) / 2) * scale,
     centerY + (y - (minY + maxY) / 2) * scale,
   ]);

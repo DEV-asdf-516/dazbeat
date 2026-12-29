@@ -1,4 +1,8 @@
+import { META } from 'pb-query';
 import { HTTP_STATUS } from '../../../src/httpStatus.js';
+import { USERS } from '../../../src/pbSchema.js';
+
+export const USERS_COLLECTION = USERS[META].name;
 
 export type AccountRejectionCode =
   | 'rejoin_block_unavailable'

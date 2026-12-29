@@ -1,4 +1,3 @@
-import { META } from 'pb-query';
 import type PocketBase from 'pocketbase';
 import { z } from 'zod';
 import type { Notice, NoticeCursor, NoticePage } from '../data/notices.js';
@@ -52,20 +51,18 @@ export async function loadNoticePage(
 }
 
 function parseNoticeRecord(record: RecordFields): Notice {
-  const collection = NOTICES[META].name;
-  const field = (name: string): string => readRecordField(record, collection, name, isString);
   return {
-    id: field('id'),
-    createdAtMs: readRecordDateMs(record, collection, 'created'),
+    id: readRecordField(record, NOTICES.id, isString),
+    createdAtMs: readRecordDateMs(record, NOTICES.created),
     title: {
-      ko: field('titleKo'),
-      ja: field('titleJa'),
-      en: field('titleEn'),
+      ko: readRecordField(record, NOTICES.titleKo, isString),
+      ja: readRecordField(record, NOTICES.titleJa, isString),
+      en: readRecordField(record, NOTICES.titleEn, isString),
     },
     body: {
-      ko: field('bodyKo'),
-      ja: field('bodyJa'),
-      en: field('bodyEn'),
+      ko: readRecordField(record, NOTICES.bodyKo, isString),
+      ja: readRecordField(record, NOTICES.bodyJa, isString),
+      en: readRecordField(record, NOTICES.bodyEn, isString),
     },
   };
 }

@@ -7,6 +7,8 @@ import { requireDefined } from '../../../src/invariant.js';
 import { DELETED_ACCOUNT_IDENTITIES, EXTERNAL_AUTHS, USERS } from '../../../src/pbSchema.js';
 import type { JsvmApp } from '../jsvm.js';
 
+export const GOOGLE_PROVIDER = 'google';
+
 export function hasUnknownKeyRows(ctx: JsvmContext, keyIds: readonly string[]): boolean {
   const { keyId } = DELETED_ACCOUNT_IDENTITIES;
   const gapRows = (gap: SqlCondition<'deleted_account_identities'>) =>
@@ -59,7 +61,7 @@ export function readGoogleProviderId(app: JsvmApp, userId: string): string | und
       and(
         EXTERNAL_AUTHS.collectionRef.eq(createCollections(app).get(USERS).id),
         EXTERNAL_AUTHS.recordRef.eq(userId),
-        EXTERNAL_AUTHS.provider.eq('google'),
+        EXTERNAL_AUTHS.provider.eq(GOOGLE_PROVIDER),
       ),
     )
     .fetchFirst();

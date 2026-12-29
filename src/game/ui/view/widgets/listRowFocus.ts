@@ -1,5 +1,6 @@
 import type Phaser from 'phaser';
 import type {
+  CelestialAtlasId,
   CelestialAtlasPresentation,
   CelestialStaticPresentation,
 } from '../../../celestial/state/celestialCatalog.js';
@@ -11,6 +12,8 @@ import {
 import { MOTION } from '../../state/motion.js';
 import { addBakedRoundedRect } from '../textures/bakedTexture.js';
 import { LIST_ROW, RADIUS } from '../theme.js';
+
+export const SELECTED_HALO_ID: CelestialAtlasId = 'R29';
 
 export interface ListRowMarkerLayout {
   readonly topYPx: number;

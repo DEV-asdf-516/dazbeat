@@ -17,3 +17,11 @@ export function getNoteTimeAtY(
 ): number {
   return songTimeMs + secToMs((judgeLineYPx - yPx) / scrollSpeedPxPerSecond);
 }
+
+export function getNoteEntryPlaybackMs(
+  noteTimeMs: number,
+  approachMs: number,
+  offsets: { readonly renderMs: number; readonly chartMs: number },
+): number {
+  return noteTimeMs - approachMs - offsets.renderMs - offsets.chartMs;
+}

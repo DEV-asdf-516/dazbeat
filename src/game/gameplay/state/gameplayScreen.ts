@@ -2,7 +2,7 @@ import type { PlaybackChange, PlaybackStatus } from '../../../audio/LeadInPlayba
 import { filterChangedRegions } from '../../../changedRegions.js';
 import type { StateReader } from '../../../changedRegions.js';
 import type { GameplaySession } from '../../../rhythm/GameplaySession.js';
-import type { GameplayState } from '../../../rhythm/types.js';
+import type { GameplayState, JudgmentCounts } from '../../../rhythm/types.js';
 import type { MvMode } from '../../../storage/settings.js';
 import {
   BUTTON_REGION_SOURCES,
@@ -11,6 +11,7 @@ import {
   getPlayingStatus,
   isCountdownPopped,
   isMvVisibleIn,
+  withQuitConfirmClosed,
   withQuitConfirmOpen,
 } from './gameplayStatus.js';
 import type {
@@ -27,11 +28,8 @@ import type { GameplayFrame, HudRegion } from './gameplayHud.js';
 interface GameplayScreenFields {
   readonly status: GameplayStatus;
   readonly buttons: GameplayButtons;
-  // 확인 창이 닫혀 있는 동안은 읽지 않는다.
-  readonly quitConfirmReason: QuitConfirmReason;
   readonly mvMode: MvMode;
   readonly isMvVisible: boolean;
-  readonly loadError: GameplayLoadError | null;
   readonly isIntroVisible: boolean;
 }
 
@@ -46,7 +44,10 @@ type EndingScreenState = GameplayScreenFields & GameplayFrame & { readonly kind:
 export type PlayScreenState = ReadyScreenState | PlayingScreenState;
 // tick 의 실패 결과는 오류 단계로 따로 간다.
 type TickPlaybackChange = Exclude<PlaybackChange, { readonly kind: 'failed' }>;
-export type ErrorScreenState = GameplayScreenFields & { readonly kind: 'error' };
+export type ErrorScreenState = GameplayScreenFields & {
+  readonly kind: 'error';
+  readonly loadError: GameplayLoadError;
+};
 type LeavingScreenState = GameplayScreenFields & { readonly kind: 'leaving' };
 type ClosedScreenState = GameplayScreenFields & { readonly kind: 'closed' };
 
@@ -61,6 +62,10 @@ export type GameplayScreenState =
   | LeavingScreenState
   | ClosedScreenState;
 
+export function getLoadError(state: GameplayScreenState): GameplayLoadError | null {
+  return state.kind === 'error' ? state.loadError : null;
+}
+
 // 그릴 프레임 값이 있는 단계에서만 프레임을 돌려준다.
 export function getFrame(state: GameplayScreenState): GameplayFrame | null {
   return state.kind === 'playing' || state.kind === 'ending' ? state : null;
@@ -72,10 +77,8 @@ export function getInitialGameplayScreen(mvMode: MvMode): LoadingScreenState {
     kind: 'loading',
     status: { kind: 'loading' },
     buttons: INITIAL_GAMEPLAY_BUTTONS,
-    quitConfirmReason: 'userPaused',
     mvMode,
     isMvVisible: false,
-    loadError: null,
     isIntroVisible: true,
   };
 }
@@ -129,8 +132,9 @@ export function withFrame(
     status: change.kind === 'none' ? state.status : getPlayingStatus(change.status),
     isMvVisible: change.kind === 'none' ? state.isMvVisible : isMvVisibleIn(change.status),
     buttons:
-      change.kind === 'resyncFailed' ? withQuitConfirmOpen(state.buttons, true) : state.buttons,
-    quitConfirmReason: change.kind === 'resyncFailed' ? 'resyncFailed' : state.quitConfirmReason,
+      change.kind === 'resyncFailed'
+        ? withQuitConfirmOpen(state.buttons, 'resyncFailed')
+        : state.buttons,
     session,
     songTimeMs,
     state: gameState,
@@ -145,12 +149,11 @@ export function withFrame(
 export function withFailure(
   state: PlayScreenState,
   change: TickPlaybackChange,
+  counts: JudgmentCounts,
 ): ReadyEndingScreenState | EndingScreenState {
   const status = change.kind === 'none' ? state.status : getPlayingStatus(change.status);
   const isMvVisible = change.kind === 'none' ? state.isMvVisible : isMvVisibleIn(change.status);
-  const buttons = withQuitConfirmOpen(state.buttons, false);
-  const quitConfirmReason =
-    change.kind === 'resyncFailed' ? 'resyncFailed' : state.quitConfirmReason;
+  const buttons = withQuitConfirmClosed(state.buttons);
   // eslint-disable-next-line dazbeat/two-way-switch -- 끝낼 수 있는 단계가 늘면 함께 는다.
   switch (state.kind) {
     case 'ready':
@@ -160,7 +163,6 @@ export function withFailure(
         status,
         isMvVisible,
         buttons,
-        quitConfirmReason,
       };
     case 'playing':
       return {
@@ -169,7 +171,10 @@ export function withFailure(
         status,
         isMvVisible,
         buttons,
-        quitConfirmReason,
+        state: {
+          ...state.state,
+          counts,
+        },
       };
   }
 }
@@ -214,13 +219,12 @@ export function openQuitConfirm<State extends GameplayScreenState>(
 ): State {
   return {
     ...state,
-    buttons: withQuitConfirmOpen(state.buttons, true),
-    quitConfirmReason: reason,
+    buttons: withQuitConfirmOpen(state.buttons, reason),
   };
 }
 
 export function closeQuitConfirm<State extends GameplayScreenState>(state: State): State {
-  return withButtons(state, withQuitConfirmOpen(state.buttons, false));
+  return withButtons(state, withQuitConfirmClosed(state.buttons));
 }
 
 export function withMvMode<State extends GameplayScreenState>(state: State, mvMode: MvMode): State {
@@ -238,7 +242,7 @@ export function withLoadError(
   return {
     ...state,
     kind: 'error',
-    buttons: withQuitConfirmOpen(state.buttons, false),
+    buttons: withQuitConfirmClosed(state.buttons),
     status: { kind: 'none' },
     loadError,
     isIntroVisible: false,
@@ -259,7 +263,7 @@ export type GameplayScreenRegion =
 
 type ScreenReader = StateReader<GameplayScreenState>;
 
-const readQuitConfirmOpen: ScreenReader = (state) => state.buttons.isQuitConfirmOpen;
+const readQuitConfirmOpen: ScreenReader = (state) => state.buttons.quitConfirm.kind;
 
 function readStatus(readers: readonly StateReader<GameplayStatus>[]): readonly ScreenReader[] {
   return readers.map((read) => (state) => read(state.status));
@@ -295,17 +299,13 @@ const REGION_SOURCES: Readonly<
 > = {
   notice: [...readStatus(STATUS_REGION_SOURCES.notice), readQuitConfirmOpen],
   countdown: [...readStatus(STATUS_REGION_SOURCES.countdown), readQuitConfirmOpen],
-  backButton: [
-    ...readButtons(BUTTON_REGION_SOURCES.backButton),
-    (state) => state.loadError !== null,
-  ],
+  backButton: [...readButtons(BUTTON_REGION_SOURCES.backButton), (state) => state.kind === 'error'],
   quitDialog: [
-    readQuitConfirmOpen,
-    (state) => state.quitConfirmReason,
+    (state) => state.buttons.quitConfirm,
     ...readButtons(BUTTON_REGION_SOURCES.quitDialog),
   ],
   mvVisible: [(state) => state.isMvVisible],
-  loadError: [(state) => state.loadError],
+  loadError: [getLoadError],
   // 활동도는 tick 마다 새로 구하므로 새 프레임 값이 들어온 때만 고른다.
   frame: [(state) => getFrame(state)?.activation ?? null],
   combo: readFrame(HUD_REGION_SOURCES.combo),
@@ -334,7 +334,7 @@ export function getChangedGameplayRegions(
   if (isCountdownPopped(previous?.status ?? null, next.status)) {
     regions.push('countdownPop');
   }
-  if ((previous?.loadError ?? null) === null && next.loadError !== null) {
+  if (previous?.kind !== 'error' && next.kind === 'error') {
     regions.push('backButtonFocus');
   }
   if (previous === null) {

@@ -108,6 +108,16 @@ export function loadYouTubeIframeApi(): Promise<void> {
   return pendingLoad;
 }
 
+export type PlaybackPlayer = Pick<
+  YouTubePlayer,
+  'requestPlay' | 'pause' | 'resume' | 'setVolume' | 'getBufferedEndSec' | 'destroy'
+>;
+
+export interface PlaybackPlayerFactory {
+  loadApi(): Promise<void>;
+  create(videoId: string, handlers: YouTubePlayerHandlers): PlaybackPlayer;
+}
+
 export class YouTubePlayer {
   private readonly placeholder: HTMLDivElement;
   private readonly player: YTPlayer;

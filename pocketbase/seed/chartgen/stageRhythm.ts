@@ -1,7 +1,10 @@
+import { featureWeight } from './stageDynamics.js';
+import { sectionOf } from './stageTexture.js';
 import { requireDefined } from '../../../src/invariant.js';
+import { JUDGMENT_WINDOWS } from '../../../src/rhythm/judgment.js';
 import { clamp, getDistance, getProgress } from '../../../src/range.js';
 import type { Difficulty, LaneCount } from '../../../src/rhythm/types.js';
-import { msToSec } from '../../../src/time.js';
+import { hasElapsed, msToSec } from '../../../src/time.js';
 import type { EventAttack } from './beatGrid.js';
 import type { DifficultyLimits } from './calibration.js';
 import { LAYER_GROUPS } from './chartPolicy.js';
@@ -9,7 +12,7 @@ import { driveExpert } from './stageExpert.js';
 import { isLow, isMelodic, onBeat, type Scene, type Sound, type StageMusic } from './stageSound.js';
 import { spotlight, articulate, type Picked } from './stageSpotlight.js';
 import type { StageHit, StageShape, StageTheme } from './stageTypes.js';
-import { hasRoom } from './stageWindow.js';
+import { hasRoom, hasRoomForPress } from './stageWindow.js';
 
 const DRIVE: Record<Difficulty, number> = {
   easy: 0.65,
@@ -34,6 +37,7 @@ function voiceWeight(a: EventAttack, theme: StageTheme, k: LaneCount): number {
   if (v === 'mix' || v === 'hat' || v === 'cymbal') w -= 0.49;
   if (a.corroboratedBy === 'mixAttack') w += 0.24;
   if (v === 'vocal') w += 0.31;
+  if (a.corroboratedBy === 'vocalEnergy') w += a.isAccent ? 1.8 : 0.95;
   if (k === 4 && isDrum) w += 0.7;
   if (k === 5 && isLowPart) w += 0.82;
   if (k === 6 && isNote) w += 0.66;
@@ -56,13 +60,75 @@ function voiceWeight(a: EventAttack, theme: StageTheme, k: LaneCount): number {
 function scoreSound(s: Sound, scene: Scene, k: LaneCount, d: Difficulty): Picked {
   const { event: e, attacks } = s;
   const { theme } = scene;
-  const pref = (a: EventAttack): number => voiceWeight(a, theme, k);
+  const pref = (a: EventAttack): number =>
+    voiceWeight(a, theme, k) +
+    (s.touch && a.voice !== 'mix'
+      ? Number(sectionOf(a) === s.touch.part) * 0.82 +
+        Number(s.touch.isEntrance && sectionOf(a) === s.touch.layer) * 0.9
+      : 0) -
+    1.6 *
+      getProgress(
+        getDistance(a.timeMs, s.timeMs),
+        JUDGMENT_WINDOWS.perfectMs / 2,
+        JUDGMENT_WINDOWS.perfectMs,
+      );
   const attack = attacks.reduce((a, b) => (pref(b) > pref(a) ? b : a));
   const grid = e.position.kind === 'grid' ? e.position.division : null;
   const isEasy = d === 'easy';
   const isSimple = isEasy || d === 'normal';
   let score =
-    0.55 * pref(attack) + 1.16 * Math.min(1.7, s.power) + 0.8 * e.score + Number(e.isAccent) * 0.71;
+    featureWeight(scene, s) +
+    0.55 * pref(attack) +
+    1.16 * Math.min(1.7, s.power) +
+    0.8 * e.score +
+    Number(e.isAccent) * 0.71;
+  score += 1.85 * s.alignment;
+  score += 1.4 * ((e.intensity ?? 0.5) - 0.5);
+  if (s.touch) {
+    const x = s.touch;
+    const isPrincipal = attack.voice !== 'mix' && sectionOf(attack) === x.part;
+    score +=
+      Number(isPrincipal) * (isSimple ? 0.68 : 0.48) +
+      Number(x.isEntrance) * 1.5 +
+      Number(x.isPeak) * 0.58 +
+      Number(x.isBoundary) * 0.24 +
+      Math.max(-0.22, x.rise) * 1.28;
+    const isSung = isMelodic(attack) && attack.pitchMidi !== null;
+    if (x.isDirected && isPrincipal) score += isSimple ? 1.04 : 1.6;
+    if (x.shape === 'legato' && isSung && attack.sustainMs >= (e.beatIntervalMs ?? 500))
+      score += 1.25;
+    if (x.shape === 'contour' && isSung && isPrincipal) score += 0.65;
+    if (x.shape === 'response' && (x.layer === 'vocal' || x.layer === 'melody')) score += 0.45;
+    if (x.shape === 'pulse' && isPrincipal && e.isAccent) score += 0.65;
+    if (x.shape === 'swell' && s.attacks.length >= 3 && x.isPeak) score += 0.6;
+    if (x.shape === 'swing' && ['third', 'sixth'].includes(grid ?? '')) score += 0.95;
+    if (attack.voice === 'mix') score -= 1.15;
+    if (
+      s.attacks.some((a) => a.voice === 'vocal' && a.isAccent && a.corroboratedBy === 'vocalEnergy')
+    )
+      score += 0.9;
+    score +=
+      (isSimple ? 0.75 : 0.38) * (s.alignment - 0.5) +
+      (isSimple ? 0.37 : 0.2) * (Math.min(1.6, s.power) - 0.8);
+    if (s.power < 0.42 && s.alignment < 0.62 && !x.isEntrance) score -= 1.2;
+    if (e.position.kind === 'grid' && s.recurrence > 1 && s.hook) score += 0.4;
+    if (isSimple && x.isBacking && !onBeat(e)) score -= 0.48;
+    if (
+      isSimple &&
+      e.position.kind === 'grid' &&
+      e.position.division === 'third' &&
+      scene.theme === 'swing'
+    )
+      score += 0.9;
+  }
+  if (attacks.some((a) => a.isEntrance)) score += 4.4;
+  if (attacks.some((a) => a.corroboratedBy === 'vocalEnergy' && a.isAccent)) score += 3.9;
+  else if (
+    attacks.some(
+      (a) => a.corroboratedBy === 'vocalEnergy' && a.sustainMs >= (e.beatIntervalMs ?? Infinity),
+    )
+  )
+    score += 1.5;
   if (onBeat(e)) score += isSimple ? 0.94 : 0.39;
   if (grid === 'downbeat') score += isEasy ? 1.34 : 0.78;
   if (grid === 'half') score += isSimple ? 0.44 : 0.25;
@@ -95,6 +161,13 @@ function describe(group: readonly Picked[], d: Difficulty): StageShape {
   const rise = pitches
     .map((p, i) => Math.sign(p - (pitches[i - 1] ?? p)))
     .filter((delta) => delta !== 0);
+  if (
+    first.touch?.shape === 'response' &&
+    first.touch.layer !== tail.touch?.layer &&
+    group.length >= 2
+  )
+    return 'reply';
+  if (first.touch?.shape === 'swing' && group.length > 1) return 'orbit';
   if (group.length <= 1 || scene.energy < 0.16) return 'break';
   if (rise.length >= 2 && new Set(rise).size === 1) return rise[0] === 1 ? 'lift' : 'stair';
   const low = group.filter((x) => isLow(x.attack)).length;
@@ -148,11 +221,13 @@ function gestures(
         timeMs: s.timeMs,
         event: s.event,
         attack: s.attack,
+        ...(s.touch ? { touch: s.touch } : {}),
         phrase: s.scene.phrase,
         energy: s.scene.energy,
         theme: s.scene.theme,
         shape,
         hook,
+        motifSlot: s.recurrence > 1 ? s.hook : null,
         step,
         groupLength: group.length,
         response,
@@ -174,6 +249,32 @@ function accents(
   if (d === 'easy') return chords;
   const times = hits.map((h) => h.timeMs);
   const doubles: number[] = [];
+  const answering = new Set<Picked>();
+  for (const [i, h] of hits.entries()) {
+    const beat = h.event.beatIntervalMs;
+    if (d === 'normal' || !beat || answering.has(h)) continue;
+    const line = h.attacks.find(
+      (a) =>
+        isMelodic(a) &&
+        a.pitchMidi !== null &&
+        a.audibilityDb >= -17 &&
+        (a.sustainConfidence ?? 0) >= 0.43 &&
+        a.sustainMs >= Math.max(beat, 400),
+    );
+    if (!line) continue;
+    let last = h;
+    for (const n of hits.slice(i + 1, i + 5)) {
+      if (
+        n.timeMs >= h.timeMs + Math.min(2.5 * beat, line.sustainMs) + 145 ||
+        !hasElapsed(last.timeMs, n.timeMs, 180) ||
+        n.attacks.some((a) => a.voice === line.voice && a.pitchMidi !== null)
+      )
+        break;
+      if (n.power > 1.5 && n.event.isAccent) break;
+      answering.add(n);
+      last = n;
+    }
+  }
   const weight = (s: Picked): number =>
     s.score +
     1.35 * s.scene.energy +
@@ -181,24 +282,60 @@ function accents(
     Number(s.scene.shape === 'lift') * 0.4;
   for (const s of hits.toSorted((a, b) => weight(b) - weight(a))) {
     const { event: e, scene, timeMs: t } = s;
+    if (answering.has(s)) continue;
     const isNormal = d === 'normal';
     const beat = e.beatIntervalMs ?? 480;
     const isDown = e.position.kind === 'grid' && e.position.division === 'downbeat';
+    const intensity = e.intensity ?? scene.energy;
     const isClimax = d === 'expert' && scene.energy >= 0.76;
     const isBurst =
       d === 'expert' &&
       (s.power >= 1.15 ||
         (scene.energy > 0.3 && (s.power >= 0.61 || e.score >= 0.54)) ||
         (s.power >= 0.6 && s.attacks.some(isLow) && s.attacks.some(isMelodic)));
-    const isStacked = isClimax && s.attacks.length >= 3 && s.power >= 0.72;
-    if (!e.isAccent && !isDown && !isBurst && !isStacked) continue;
-    if (isNormal && (!isDown || scene.energy < 0.54)) continue;
+    const isStacked =
+      isClimax && new Set(s.attacks.map((a) => a.voice)).size >= 3 && s.power >= 0.72;
+    const isEntrance = s.attacks.some((a) => a.corroboratedBy === 'vocalEnergy' && a.isAccent);
+    if (
+      s.attack.voice === 'mix' ||
+      s.attack.confidence < 0.32 ||
+      s.attack.audibilityDb < -24 ||
+      getDistance(t, s.attack.timeMs) > JUDGMENT_WINDOWS.perfectMs
+    )
+      continue;
+    if (
+      !e.isAccent &&
+      !isDown &&
+      !isBurst &&
+      !isStacked &&
+      !(d === 'hard' && intensity > 0.7 && onBeat(e) && s.power >= 1.12)
+    )
+      continue;
+    const isCadence =
+      s.touch &&
+      (s.touch.isPeak || s.touch.isEntrance) &&
+      s.power >= 0.84 &&
+      (s.touch.rise > 0.1 || s.touch.isBoundary || s.touch.isEntrance) &&
+      intensity >= 0.35;
+    const isLeadAccent =
+      s.touch &&
+      (s.touch.isPeak || s.touch.isEntrance || s.touch.rise > 0.1 || s.power > 1.18) &&
+      intensity >= 0.37;
+    if (
+      isNormal &&
+      !isCadence &&
+      !isLeadAccent &&
+      (!isDown || intensity < 0.44 || scene.energy < 0.38)
+    )
+      continue;
+    if (intensity < 0.32 && !isEntrance && !isDown && !e.isAccent && s.power < 1.35) continue;
     if (!isNormal && scene.energy < 0.32 && !e.isAccent && !isBurst) continue;
     const layers = s.attacks.filter(
       (a) =>
         (LAYER_GROUPS[a.voice] !== LAYER_GROUPS[s.attack.voice] ||
           (d === 'expert' && a.voice !== s.attack.voice)) &&
         a.voice !== 'mix' &&
+        getDistance(t, a.timeMs) <= JUDGMENT_WINDOWS.perfectMs &&
         (a.voice !== 'hat' || isStacked || (isBurst && s.power >= 1.1)) &&
         a.audibilityDb >= (d === 'expert' ? -24 : -19) &&
         a.confidence >= (d === 'expert' ? 0.32 : 0.39),
@@ -208,17 +345,36 @@ function accents(
     );
     if (!other) continue;
     const expertSpace = isClimax || isBurst ? 0.31 : 0.62;
-    const spacing = beat * (d === 'hard' ? 2.2 : expertSpace);
+    const hardSpace = intensity >= 0.65 ? 1.55 : 2.2;
+    const spacing = beat * (d === 'hard' ? hardSpace : expertSpace);
     const isClose = Array.from(chords.keys()).some((x) =>
-      isNormal ? getDistance(x.event.bar, e.bar) < 4 : getDistance(x.timeMs, t) < spacing,
+      isNormal
+        ? getDistance(x.timeMs, t) < beat * (isCadence || isLeadAccent ? 2.4 : 4.25)
+        : getDistance(x.timeMs, t) < spacing,
     );
-    if (isClose || times.some((x) => x !== t && getDistance(x, t) < 182) || !hasRoom(times, t, cap))
-      continue;
+    if (isClose || times.some((x) => x !== t && getDistance(x, t) < 182)) continue;
     // Leave room between stacked accents for an independent response.
-    if (d === 'expert' && (!hasRoom(times, t, 10, 1000) || !hasRoom(doubles, t, 4, 1000))) continue;
+    if (!hasRoomForPress(times, t, d, cap)) continue;
+    if (d === 'expert' && !hasRoom(doubles, t, 4, 1000)) continue;
     doubles.push(t);
     chords.set(s, other);
     times.push(t);
+  }
+  let run: Picked[] = [];
+  for (const h of hits) {
+    if (!chords.has(h)) {
+      run = [];
+      continue;
+    }
+    if (h.timeMs - (run.at(-1)?.timeMs ?? h.timeMs) > 500) run = [];
+    run.push(h);
+    if (run.length < 4) continue;
+    const weak = run
+      .filter((n) => !n.event.isAccent && !onBeat(n.event))
+      .toSorted((a, b) => weight(a) - weight(b))[0];
+    if (!weak) continue;
+    chords.delete(weak);
+    run = run.slice(run.indexOf(weak) + 1);
   }
   return chords;
 }
@@ -230,6 +386,7 @@ export function selectStageHits(
   k: LaneCount,
   d: Difficulty,
   limits: DifficultyLimits,
+  previous: ReadonlySet<number> = new Set(),
 ): StageHit[] {
   const chosen: Picked[] = [];
   const pool: Picked[] = [];
@@ -248,10 +405,17 @@ export function selectStageHits(
     const capacity: number[] = [];
     for (const s of sounds)
       if (s.timeMs - (capacity.at(-1) ?? -Infinity) >= gap) capacity.push(s.timeMs);
-    const lift = scene.energy - 0.5;
-    const restraint = d === 'expert' ? 1.24 : 0.85;
+    const lift = scene.energy - 0.5 - (first.event.intensity === undefined ? 0 : 0.065);
+    const restraint = d === 'expert' ? 1.44 : 1;
+    const isFocus = scene.theme === 'flow' || scene.theme === 'spark' || scene.theme === 'swing';
+    const variation = first.touch
+      ? (Number(isFocus) - 0.43) * 0.11 +
+        (scene.energy - 0.52) * 0.16 +
+        Number(!!scene.phrase.source) * 0.035
+      : 0;
     const rate =
       DRIVE[d] +
+      variation +
       Math.min(0, lift) * restraint +
       Math.max(0, lift) * (isSimple ? 0.59 : 0.7) +
       (k - 5) * 0.027;
@@ -310,25 +474,93 @@ export function selectStageHits(
         for (const x of tail) if (isSimple || x.power < 0.92) featured.rest.add(x);
       }
     }
+    if (isSimple && first.touch) {
+      for (const s of singing) {
+        const x = s.touch;
+        if (!x || s.power < 0.52 || s.alignment < 0.34) continue;
+        const durationMs = Math.max(
+          limits.minHoldMs,
+          (s.event.beatIntervalMs ?? Infinity) * limits.minHoldSpanBeats,
+        );
+        const voice = s.attacks.find(
+          (a) =>
+            isMelodic(a) &&
+            a.pitchMidi !== null &&
+            a.audibilityDb >= -17 &&
+            (a.sustainConfidence ?? 0) >= 0.48 &&
+            a.timeMs + a.sustainMs >= s.timeMs + durationMs &&
+            getDistance(a.timeMs, s.timeMs) <= 40,
+        );
+        if (!voice) continue;
+        const near = sounds.filter(
+          (y) => y.timeMs > s.timeMs && y.timeMs < s.timeMs + durationMs + 170,
+        );
+        if (
+          near.some(
+            (y) =>
+              y.attacks.some(
+                (a) =>
+                  a.voice === voice.voice &&
+                  a.pitchMidi !== null &&
+                  !hasElapsed(s.timeMs, a.timeMs, durationMs),
+              ) ||
+              (y.event.isAccent && y.score > s.score) ||
+              y.touch?.isEntrance,
+          )
+        )
+          continue;
+        if (near.length > 3 && x.part !== 'vocal') continue;
+        if (x.part !== voice.voice && !x.isPeak && !x.isEntrance && !onBeat(s.event)) continue;
+        const bonus =
+          1.8 +
+          Number(x.isPeak) +
+          Number(voice.voice === 'vocal') +
+          Number(near.length === 0) * 1.5;
+        featured.weights.set(s, Math.max(bonus, featured.weights.get(s) ?? 0));
+        featured.rest.delete(s);
+        if (near.length <= 2 && x.part === voice.voice && x.level < 0.74)
+          near.forEach((y) => featured.rest.add(y));
+      }
+    }
     const place = (s: Picked): boolean => {
       if (featured.rest.has(s)) return false;
       if (
         selected.length >= target ||
         recent.some((t) => getDistance(t, s.timeMs) < gap) ||
-        !hasRoom(recent, s.timeMs, windowCap)
+        !hasRoomForPress(recent, s.timeMs, d, windowCap)
       )
         return false;
       selected.push(s);
       recent.push(s.timeMs);
       return true;
     };
-    const value = (x: Picked): number =>
-      x.score + Number(recalled.has(x.hook)) * 1.7 + (featured.weights.get(x) ?? 0);
+    const value = (x: Picked): number => {
+      const continuity = x.event.isAccent || onBeat(x.event) ? 1.9 : 1.05;
+      return (
+        x.score +
+        Number(previous.has(x.timeMs)) * continuity +
+        Number(recalled.has(x.hook)) * (x.touch ? 1.6 : 2.2) +
+        (featured.weights.get(x) ?? 0)
+      );
+    };
     const ranked = sounds.toSorted((a, b) => value(b) - value(a));
     const barLeads = new Map<number, Picked>();
     for (const s of ranked) if (!barLeads.has(s.event.bar)) barLeads.set(s.event.bar, s);
     // State the hook on the first attack of a returning bar. Cover the
     // remaining bars before extending any of the quick runs.
+    for (const s of ranked) {
+      if (
+        !s.attacks.some(
+          (a) =>
+            a.corroboratedBy === 'vocalEnergy' &&
+            a.isAccent &&
+            (s.alignment > 0 || s.power >= 0.42 || a.confidence >= 0.56),
+        )
+      )
+        continue;
+      featured.rest.delete(s);
+      place(s);
+    }
     barLeads.forEach(place);
     featured.solos.forEach(place);
     const runTarget = Math.floor(target * (isSimple ? 0.71 : 0.81));
@@ -359,8 +591,11 @@ export function selectStageHits(
         isSimple ? 1700 : 1200,
         (s.event.beatIntervalMs ?? 460) * (isSimple ? 3.0 : 2.2),
       );
-      if (s.score < 2.1 || recent.some((t) => getDistance(t, s.timeMs) < room)) continue;
-      if (!featured.rest.has(s) && hasRoom(recent, s.timeMs, windowCap)) {
+      const isLandmark =
+        s.power >= 0.92 && s.alignment >= 0.65 && (onBeat(s.event) || s.event.isAccent);
+      const clearance = isLandmark ? Math.min(room, isSimple ? 1075 : 925) : room;
+      if (s.score < 2.1 || recent.some((t) => getDistance(t, s.timeMs) < clearance)) continue;
+      if (!featured.rest.has(s) && hasRoomForPress(recent, s.timeMs, d, windowCap)) {
         selected.push(s);
         recent.push(s.timeMs);
       }

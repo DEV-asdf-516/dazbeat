@@ -75,7 +75,7 @@ describe('createSongList', () => {
       hover: null,
       isLoadMoreFailureCancelled: false,
     });
-    expect(moveSongListFocus(empty, 1)).toBe(empty);
+    expect(moveSongListFocus(empty, 'next')).toBe(empty);
     expect(scrollSongList(empty, 1)).toBe(empty);
     expect(getSongListRows(empty, [])).toEqual([]);
   });
@@ -83,19 +83,19 @@ describe('createSongList', () => {
 
 describe('moveSongListFocus', () => {
   it('moves inside the visible rows without scrolling', () => {
-    expect(moveSongListFocus(list(4, 3), 1)).toEqual(list(5, 3));
+    expect(moveSongListFocus(list(4, 3), 'next')).toEqual(list(5, 3));
   });
 
   it('scrolls just enough to keep the focus visible', () => {
-    expect(moveSongListFocus(list(6, 3), 1)).toEqual(list(7, 4));
-    expect(moveSongListFocus(list(3, 3), -1)).toEqual(list(2, 2));
+    expect(moveSongListFocus(list(6, 3), 'next')).toEqual(list(7, 4));
+    expect(moveSongListFocus(list(3, 3), 'previous')).toEqual(list(2, 2));
   });
 
   it('stops at both ends and returns the same state', () => {
     const first = list(0, 0);
     const last = list(9, 6);
-    expect(moveSongListFocus(first, -1)).toBe(first);
-    expect(moveSongListFocus(last, 1)).toBe(last);
+    expect(moveSongListFocus(first, 'previous')).toBe(first);
+    expect(moveSongListFocus(last, 'next')).toBe(last);
   });
 });
 

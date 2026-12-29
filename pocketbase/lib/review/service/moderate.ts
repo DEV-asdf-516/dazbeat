@@ -1,8 +1,7 @@
-import { createContext, getField, setField } from 'pb-query/jsvm';
-import type { NativeRecord } from 'pb-query/jsvm';
+import { getField, setField } from 'pb-query/jsvm';
+import type { JsvmContext, NativeRecord } from 'pb-query/jsvm';
 import { requireDefined } from '../../../../src/invariant.js';
 import { PLAY_RESULTS } from '../../../../src/pbSchema.js';
-import type { JsvmApp } from '../../jsvm.js';
 import { parseReviewUpdate } from '../dto.js';
 import type { ReviewDecision } from '../dto.js';
 import { findPlayResultRecord, parsePlayResultRecord, savePlayReview } from '../repository.js';
@@ -29,7 +28,7 @@ export function fillReviewUpdate(
 
 /** 플레이 레코드의 상태 저장은 호출자가 같은 트랜잭션에서 한다. */
 export function applyPlayDecision(
-  txApp: JsvmApp,
+  tx: JsvmContext,
   request: {
     readonly playId: string;
     readonly decision: ReviewDecision;
@@ -38,7 +37,6 @@ export function applyPlayDecision(
   },
 ): PlayDecision {
   const { playId, decision } = request;
-  const tx = createContext(txApp);
   // 요청이 읽은 레코드가 아니라 트랜잭션 안에서 다시 읽어, 동시에 결정해도 하나만 통과한다.
   const record = requireDefined(findPlayResultRecord(tx, playId), 'Play result is missing', playId);
   if (getField(record, PLAY_RESULTS.reviewStatus) !== 'pending') {

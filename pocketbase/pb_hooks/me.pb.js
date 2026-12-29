@@ -7,7 +7,7 @@ routerAdd(
     const { loadProfileAchievements } = require(`${__hooks}/lib/achievement/service/grant.cjs`);
     const { parseUserProfileRecord } = require(`${__hooks}/lib/profile/repository.cjs`);
     const { HTTP_STATUS } = require(`${__hooks}/lib/httpStatus.cjs`);
-    const toDefinition = ({ fields, names }) => ({ ...fields, names });
+    const toDefinition = ({ fields, names }) => Object.assign({}, fields, { names });
 
     const profile = parseUserProfileRecord(e.auth);
     const { stats, newAchievements, progress, retired, featured, albums } = loadProfileAchievements(
@@ -110,10 +110,9 @@ routerAdd(
     }
     const { items, next } = loadMyRankings(createContext(e.app), e.auth.id, query);
     return e.json(HTTP_STATUS.ok, {
-      items: items.map(({ achievedAtMs, ...chart }) => ({
-        ...chart,
-        achievedAt: new Date(achievedAtMs).toISOString(),
-      })),
+      items: items.map(({ achievedAtMs, ...chart }) =>
+        Object.assign(chart, { achievedAt: new Date(achievedAtMs).toISOString() }),
+      ),
       next,
     });
   },

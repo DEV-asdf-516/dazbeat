@@ -146,7 +146,7 @@ function getRatio(count: number, total: number): number | null {
   return total === 0 ? null : getProgress(count, 0, total);
 }
 
-export function checkAutoplay(hits: readonly ReplayHit[]): AutoplayCheck {
+function checkAutoplay(hits: readonly ReplayHit[]): AutoplayCheck {
   const sampleCount = hits.length;
   const chords = new Map<
     number,

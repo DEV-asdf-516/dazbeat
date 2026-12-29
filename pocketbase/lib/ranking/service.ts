@@ -22,6 +22,10 @@ import type { ScorePartition } from './repository.js';
 
 const MY_RANKINGS_PAGE_SIZE = 20;
 
+function parseFeaturedAchievement(value: string): string | null {
+  return value === '' ? null : value;
+}
+
 /**
  * 서버 기록이 없는 플레이어 하나를 지금 revision 의 순위표 플레이어 수에 더한다. 로그인 없이 부르는
  * 라우트라 공개 곡 채보의 지금 revision 만 세고, 다른 경우도 알리지 않는다.
@@ -65,7 +69,7 @@ export function loadLeaderboard(
   const top = readTopScores(ctx, partition, TOP_RANK_LIMIT).map((row, index) => ({
     rank: index + 1,
     nickname: row.nickname,
-    featuredAchievement: row.featuredAchievement === '' ? null : row.featuredAchievement,
+    featuredAchievement: parseFeaturedAchievement(row.featuredAchievement),
     score: row.score,
     accuracy: row.accuracy,
     isMe: row.user === userId,
@@ -77,8 +81,7 @@ export function loadLeaderboard(
       ? null
       : {
           ...myRank,
-          featuredAchievement:
-            myRank.featuredAchievement === '' ? null : myRank.featuredAchievement,
+          featuredAchievement: parseFeaturedAchievement(myRank.featuredAchievement),
         };
   return {
     kind: 'loaded',

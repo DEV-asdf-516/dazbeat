@@ -207,6 +207,18 @@ describe('per-user session issue limit', () => {
     expect(windowStartedAtMs).toBeLessThanOrEqual(Date.now());
   });
 
+  it('opens a new window when the stored window starts in the future', async () => {
+    const player = await newPlayer();
+    await issueUpToLimit(player);
+    await moveWindowStart(player.id, -60_000);
+
+    await issueSession(player.client);
+
+    const quota = await requireQuota(player.id);
+    expect(quota['issuedCount']).toBe(1);
+    expect(Date.parse(String(quota['windowStartedAt']))).toBeLessThanOrEqual(Date.now());
+  });
+
   it('keeps limiting while the window is still active', async () => {
     const player = await newPlayer();
     await issueUpToLimit(player);

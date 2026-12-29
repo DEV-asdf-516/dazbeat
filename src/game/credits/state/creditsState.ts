@@ -46,6 +46,7 @@ export type CreditsButton =
   'back' | CreditsLink | ControlsButton | AccountPanelButton | SignInFailureButton;
 
 export interface CreditsState {
+  readonly kind: 'open';
   readonly entries: readonly CreditEntry[];
   readonly readSongCount: number;
   readonly topRow: number;
@@ -55,6 +56,7 @@ export interface CreditsState {
 }
 
 export const INITIAL_CREDITS_STATE: CreditsState = {
+  kind: 'open',
   controls: 'closed',
   hover: null,
   signInFailure: 'none',
