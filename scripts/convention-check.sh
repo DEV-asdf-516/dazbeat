@@ -56,6 +56,16 @@ case "$tsc_status" in
   *) exit 2 ;;
 esac
 
+node scripts/project-check.mjs
+project_status=$?
+[ "$project_status" -le 1 ] || exit "$project_status"
+[ "$project_status" -eq 0 ] || status=1
+
+node scripts/folder-rules.mjs --check
+rules_status=$?
+[ "$rules_status" -le 1 ] || exit "$rules_status"
+[ "$rules_status" -eq 0 ] || status=1
+
 for mode in "" --controller-shape; do
   node scripts/call-depth.mjs $mode
   depth_status=$?

@@ -1,8 +1,8 @@
 import tseslint from 'typescript-eslint';
-import { bareUnitName, booleanName, requiredTestCall } from './eslint.config.mjs';
+import { requiredTestCall } from './scripts/lint/flow.mjs';
+import { bareUnitName, booleanName } from './scripts/lint/names.mjs';
 
 // 피처 러너의 FAST_CHECK_CMD(scripts/convention-check.sh)가 리뷰 전에 바뀐 파일만 돌리는 검사다.
-// 규칙은 eslint.config.mjs 에 있고 npm run lint 도 같은 규칙을 검사한다.
 export default tseslint.config(
   {
     ignores: [
@@ -10,6 +10,7 @@ export default tseslint.config(
       'dist/**',
       'coverage/**',
       '.agent-work/**',
+      'audio-check/**',
       '.claude/**',
       '.codex/**',
       'pocketbase/pb_hooks/lib/**',
