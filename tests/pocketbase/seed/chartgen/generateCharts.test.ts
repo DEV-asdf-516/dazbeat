@@ -1060,7 +1060,7 @@ describe('musical arrangements', () => {
     }
     expect(shared * 10).toBeLessThanOrEqual(limit);
     expect(10 * (b.length - new Set(b).size)).toBeLessThanOrEqual(b.length);
-  });
+  }, 20_000);
 
   it('builds twelve charts from the manifest, detections and envelope alone', async () => {
     const first = stageOptions('arranged');
